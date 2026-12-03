@@ -1,4 +1,4 @@
-Result: CHANGES_REQUESTED
+Result: APPROVE
 
 # Code review: task 4ed (close 4e, old secrets removed, gate.yml Actions policy), round 1
 
@@ -56,3 +56,30 @@ Result: CHANGES_REQUESTED
 
 One should-fix, so CHANGES_REQUESTED. Every checked fact (merge time and commit of PR #25, Preview and drift times on
 `c9bdf8f`, all four run ids with event, head, conclusion, job count and times, the three log lines) matches the record.
+
+## Round 2
+
+- **Role:** code-reviewer, 2026-12-03. Commit reviewed: `4d3dff6` (judged as `git diff e33481a HEAD`: 4 files, 16+/4-,
+  docs only: `specs/4e/post-deploy.md`, `tasks/4ea/TASK_BRIEF.md`, `tasks/4ed/TASK_BRIEF.md`, the 4e decision).
+- **GitHub (REST only):** `actions/runs/46006097124` and its `/jobs`, `pulls/24`, `pulls/23`,
+  `contents/.github/workflows/drift.yml?ref=5266897`.
+
+| Round-1 item | Status | Evidence |
+|--------------|--------|----------|
+| S1 4ea DONE note lacked live proof | Fixed | `tasks/4ea/TASK_BRIEF.md:237` now cites run 46006097124. REST: workflow `gate` (`.github/workflows/gate.yml`), `pull_request_target`, branch `ci/4e-drift-readonly`, head `5266897…` (= `pulls/23` head), created 2026-11-27T13:19:19Z, success; one job `merge-gate`, success, completed 13:19:35Z. `pulls/24`: `merged_at` 2026-11-27T12:36:47Z, `merge_commit_sha` `fd13c77…`, so the run is after the merge. `drift.yml` at `5266897` has `issues: write` (line 37). PR #23 merged 13:43:06Z. The remark that the issue path runs only on real drift is kept. See nit R2-N1. |
+| N1 bootstrap-check (full) not re-run | Recorded | `tasks/4ed/TASK_BRIEF.md` handoff quotes a full run on the person's PC: commit `14e3cfc`, date, the three S19 lines and the summary `bootstrap-check: PASS 33/33 (0 skipped)`, exit 0. The quoted check names match `scripts/bootstrap-check.sh:102-104` verbatim, and the summary format matches `:273` with no accepted-risk note, which is what a closed S19 decision gives. `scripts/` is unchanged from `14e3cfc` to HEAD, so the run applies to HEAD. Not re-runnable here (secrets API 403); judged on the record. |
+| N2 revocation as fact; read-back ordering | Fixed | Decision item 1 adds "(the person's report; agents can't see the token list)"; the Source line now says the read-back came after the deletion, with "deleted" (10:00:22) answering the token step. |
+| N3 env-table OK not cited | Fixed | `specs/4e/post-deploy.md:59-60` names the card ("Update the project's environment table to show only the new drift secret?"), the option "Yes, update it" and the time 10:00:54 UTC. |
+
+**Re-run checks:** `bash scripts/lessons.sh`: 6 open (L11, L24, L4c.1, L4d.3, L4e.3, L4ed.1), unchanged.
+`bash scripts/board.sh`: 4e, 4ea, 4ec `DONE`; 4ed `IN_REVIEW`. Diff search for `sbp_`, `eyJ`, `ghp_`, `postgres://`
+and 20-letter refs: no hits. Scope still docs only.
+
+**New finding**
+
+- **R2-N1, tasks/4ea/TASK_BRIEF.md:237, nit, owner: orchestrator.** "succeeded at 2026-11-27 13:19:19 UTC" is the run's
+  start time; the `merge-gate` job completed at 13:19:35Z. Optional: say "started 13:19:19, succeeded 13:19:35". The
+  ordering argument (after the 12:36:47 merge) holds either way. Also, the run is the `gate` workflow's `merge-gate` job;
+  "merge-gate run" is understandable.
+
+All round-1 items are fixed or properly recorded; the one new item is a nit. APPROVE for `4d3dff6`.
