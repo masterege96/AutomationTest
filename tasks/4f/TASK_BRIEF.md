@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | SPEC_READY |
+| State | IN_REVIEW |
 | Owner role | devops-cicd (build: `scripts/prod-auth.mjs`, `supabase/production/auth.json`, the Q3 rules text); qa-test (tests: `tests/integration/**`) |
 | Branch | `ci/4f-prod-auth-as-code` |
 | Worktree | `../wt-4f-devops-cicd` |
@@ -348,7 +348,8 @@ Supabase stack is needed. Temp files go in a per-run temp dir (`fs.mkdtemp`), ne
 - `package.json` (protected; no npm script, no dependency), `supabase/config.toml`, `.github/**`,
   `scripts/verify.sh`, `scripts/bootstrap-check.sh`, `roles/**`, `AGENTS.md`, migrations.
 - `roles/README.md` ownership entry for `supabase/production/**` (the person's file; Q4).
-- The rule 4 sentence "Agents get read-only database access to production" (see Handoff notes, the person).
+- (Superseded: the rule 4 sentence "Agents get read-only database access to production" is replaced in this PR, per
+  the person's decision `tasks/decisions/2026-12-03-4f-agents-no-production-access.md`.)
 
 ## Inputs
 
@@ -422,8 +423,9 @@ None blocks the build; the defaults apply unless the person says otherwise befor
   `AI_AGENT`, `CLAUDECODE` except in the AC11 tests.
 - **security:** threat model before the build (Security rows a-d).
 - **The person (rules, not this task):** `rules/database-and-deploy.md` rule 4 says "Agents get read-only database
-  access to production", while decision item 3 and the orchestrator's practice say agents never call production. Worth
-  aligning in a later framework PR.
+  access to production", while decision item 3 and the orchestrator's practice say agents never call production.
+  Done in this PR after the person's card answer (`tasks/decisions/2026-12-03-4f-agents-no-production-access.md`);
+  AGENT_RULES 12-13 and baseline row 14 still need aligning in a later framework PR.
 - **Orchestrator:** after AC29-AC31, record the decision file with the pasted block; add `Closes: L24` in
   `tasks/4f/lessons.md` (L24's second question, a post-deploy record for docs-only tasks, stays open or moves).
 
@@ -441,7 +443,8 @@ None blocks the build; the defaults apply unless the person says otherwise befor
   (Win+V > Clear all) if it's on, and close the window.
 - **C4:** send only the text block starting `<!-- prod-auth.mjs result -->`, never a screenshot.
 - **C5 (`--apply` only):** before typing `yes`, compare every `current -> new` row with the merged PR's change to
-  `auth.json`; anything extra or different: type anything else and tell the orchestrator.
+  `auth.json`; anything extra or different: type anything else and tell the orchestrator. Type nothing until the
+  question appears; if you typed early, press Ctrl+C and start again.
 
 1. **Get the code.** On your computer: `git checkout main`, `git pull`, `npm ci` (the script checks that the pinned
    Supabase CLI 3.2.0 is installed).
@@ -460,7 +463,9 @@ None blocks the build; the defaults apply unless the person says otherwise befor
 6. **Revoke the token right away:** Dashboard > Access Tokens > Revoke. Close the terminal window.
 7. **Later, for a change:** a reviewed PR changes a `target` in `auth.json`. After it merges, repeat steps 1-2 (with
    write permission), run the same command with `--apply`, read the `current -> new` table, type `yes` only if it
-   matches the PR, send the block to the orchestrator, revoke the token.
+   matches the PR, send the block to the orchestrator, revoke the token. If `--apply` prints `FAILED` or
+   `production state unknown`: change nothing in the dashboard, revoke the token, send the block; the orchestrator
+   plans the next check run.
 
 ---
 
@@ -647,6 +652,16 @@ None blocks the build; the defaults apply unless the person says otherwise befor
   only when the value is one of the two fixed `MSG` texts, so nothing token-derived is ever printed.
 - **Verified:** `npx --no-install vitest run tests/integration/prod-auth.test.ts tests/integration/auth-config.test.ts`:
   `Test Files  2 passed (2)`, `Tests  267 passed (267)`. ESLint clean. Tests not edited.
+
+### git-release (orchestrator), 2026-12-03
+
+- **Gates:** security PASS (`af3ed2f`, findings 1-5 not blocking), review APPROVE (`b3ea103`, R1-R6 nits). Both ran
+  the two test files on Node 24.11.0: 267/267 passed. Both gate files are committed after `6229c14`, the last
+  protected-path change.
+- **Nits applied here (tasks/** only, gates stay current):** R1 (type nothing before the confirm question, in C5), R4
+  (rule 4 sentence marked as replaced by this PR), R5 (State IN_REVIEW; step 7 says what to do after FAILED or
+  "production state unknown"). R2, R3 and security findings 1-5 go to `tasks/4f/lessons.md` L4f.1.
+- **verify.sh:** not run locally (the full suite runs on GitHub CI).
 
 ## Blocked (fill in only when BLOCKED)
 
