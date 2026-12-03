@@ -62,13 +62,18 @@ usage() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$SELF" >&2
   exit 2
 }
-usage_error() { printf 'usage error: %s\n' "$1" >&2; exit 2; }
+usage_error() { printf 'usage error: %s\n' "$1" >&2; drop_unused_log_dir; exit 2; }
+# verify mode: the log dir verify.sh made for this run is removed again (rmdir: only while still empty) when the
+# run stops before verify.sh's checks start (busy, unusable lock, usage error).
+VERIFY_LOG_DIR=""
+drop_unused_log_dir() { [ -n "$VERIFY_LOG_DIR" ] && rmdir -- "${VERIFY_LOG_DIR:?}" 2>/dev/null; return 0; }
 say() { printf '%s\n' "$*" >&"$OUT_FD"; }
 
 # A FAIL that stops the script: in verify mode it ends with verify.sh's summary line and exit 1.
 fatal() {
   say "$1"
   if [ "$MODE" = verify ]; then say ""; say "verify.sh: FAIL ${2:-could not take the local test lock}"; fi
+  drop_unused_log_dir
   exit 1
 }
 
@@ -302,8 +307,8 @@ break_stale() {
 }
 
 try_take() {    # $1 = masked command, $2 = log dir
-  local attempt
-  for attempt in 1 2; do
+  local attempt vanished=0
+  for attempt in 1 2 3; do
     check_lock_paths
     if (umask 077; mkdir -- "$LOCK") 2>/dev/null; then
       OWN=1
@@ -314,11 +319,17 @@ try_take() {    # $1 = masked command, $2 = log dir
       fi
       return 0
     fi
-    [ -d "$LOCK" ] || fatal "could not create the local test lock at $LOCK"
+    if [ ! -d "$LOCK" ]; then
+      # The holder released between our mkdir and this check: try again. Nothing at the path twice in a row
+      # means mkdir itself fails (permissions).
+      [ "$vanished" = 0 ] || fatal "could not create the local test lock at $LOCK"
+      vanished=1
+      continue
+    fi
+    vanished=0
     read_record
     is_stale || return 1
     break_stale || return 1
-    [ "$attempt" = 1 ] || return 1
   done
   return 1
 }
@@ -337,7 +348,7 @@ busy() {
       say "database busy: the local test lock is held (no holder record yet)"
       SUMMARY="database busy (held by an unknown job)" ;;
   esac
-  if [ "$MODE" = verify ]; then say ""; say "verify.sh: FAIL $SUMMARY"; exit 1; fi
+  if [ "$MODE" = verify ]; then say ""; say "verify.sh: FAIL $SUMMARY"; drop_unused_log_dir; exit 1; fi
   exit 75
 }
 
@@ -457,6 +468,7 @@ cmd_run() {
     esac
   done
   [ $# -ge 1 ] || usage
+  [ "$MODE" = verify ] && VERIFY_LOG_DIR=$log_dir
   validate_wait
   resolve_paths
   check_lock_paths
