@@ -80,9 +80,7 @@ path may belong to two roles.
 | `NEXT_PUBLIC_SUPABASE_URL` | client | hosting provider |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | client | hosting provider |
 | `SUPABASE_SERVICE_ROLE_KEY` | **server only** | hosting provider, GitHub Secrets |
-| `SUPABASE_ACCESS_TOKEN` | CI only (drift check) | GitHub Environment `production` secret (main only) |
-| `SUPABASE_DB_PASSWORD` | CI only (drift check) | GitHub Environment `production` secret (main only) |
-| `SUPABASE_PROJECT_ID` | CI only (drift check) | GitHub Environment `production` secret (main only) |
+| `SUPABASE_DRIFT_DB_URL` | CI only (drift check) | GitHub Environment `production` secret (main only) |
 | `MAILPIT_URL` | tests only (local and CI `verify` job) | not stored: read at run time from `npx supabase status -o env` (local stack, task 3) |
 
 ## Security baseline: rows that don't apply

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | VERIFYING (AC32: next merge to main; then the person deletes the old SUPABASE_* secrets) |
+| State | DONE |
 | Owner role | devops-cicd (build: `.github/workflows/drift.yml`, `scripts/ci/drift-*`, `supabase/production/drift-role.sql`, `roles/devops-cicd.md` Outputs item 5); qa-test (tests: `tests/integration/**`) |
 | Branch | `ci/4e-drift-readonly` |
 | Worktree | `../wt-4e-devops-cicd` |
@@ -220,7 +220,7 @@ All URL-check output goes to the log; the value or any part of it is never print
   runs, Then the run succeeds, its log shows `URL check: session pooler URL for drift_reader (format OK)`,
   `diff: 0 non-comment lines, sha256 e3b0c44298fc` and `No drift.`, no drift issue is opened, and the log contains no
   `SUPABASE_ACCESS_TOKEN` and no unmasked part of the URL.
-- [ ] **AC32 (after-deploy run fires):** On the next merge to `main` after AC31, a drift run with event `check_run` starts
+- [x] **AC32 (after-deploy run fires):** On the next merge to `main` after AC31, a drift run with event `check_run` starts
   after that commit's `Supabase Preview` check completes, and is green (or skipped per AC22 if another merge followed).
   A `Supabase Preview` completion on a PR commit shows only a skipped drift run.
 - [x] **AC33 (nightly):** The next scheduled run (03:17 UTC) is green.
@@ -531,6 +531,14 @@ a shell variable, set via psql stdin; shown below as `<local>`.
 - "the `psql \password` route of step 2" above is imprecise: the password was set with an orchestrator-supplied Node
   script that hashes on the person's computer like `psql \password` does, an equivalent route, not that command. The
   person approved it on 2026-12-03: `tasks/decisions/2026-12-03-4e-drift-password-client-side-hash.md`.
+
+### orchestrator, 2026-12-03 (DONE)
+
+- AC32 green: run 47078477860 (`check_run` after `Supabase Preview` on `c9bdf8f`, the PR #25 merge), log `URL check:
+  ... (format OK)`, `diff: 0 non-comment lines, sha256 e3b0c44298fc`, `No drift.`. All of H is green.
+- Step 6 done by the person: old repository secrets deleted, access token revoked; S19 closed
+  (`tasks/decisions/2026-12-03-4e-old-supabase-secrets-removed.md`). `Closes: L12, L13` and S26/S27 in L4e.4.
+  L4e.3 stays open (devops-cicd follow-ups). Recorded by task 4ed.
 
 ## Blocked (fill in only when BLOCKED)
 
