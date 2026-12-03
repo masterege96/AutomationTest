@@ -1,0 +1,406 @@
+# Task 4f: production auth settings as code (L24)
+
+| Field | Value |
+|-------|-------|
+| State | SPEC_READY (product-spec, 2026-12-03: no open question blocks the build, defaults below; security writes `specs/4f/threat-model.md` before the build starts) |
+| Owner role | devops-cicd (build: `scripts/prod-auth.mjs`, `supabase/production/auth.json`, the Q3 rules text); qa-test (tests: `tests/integration/**`) |
+| Branch | `ci/4f-prod-auth-as-code` |
+| Worktree | `../wt-4f-devops-cicd` |
+| Depends on | 4e (DONE, merged); base `origin/main` at `5e60e33` |
+
+## Request
+
+Orchestrator, step 4 plan row 4f (`tasks/4/PLAN.md`), with the person's decision
+`tasks/decisions/2026-11-25-4-step4-choices.md` item 3: "`supabase/production/auth.json` (values, no secrets) and
+`scripts/prod-auth.mjs`, which the person runs (current -> new, confirm with "yes", re-read). The rules allow the
+**person** (never an agent) to run read-only verification `SELECT`s against production."
+
+Plan row 4f: "key-scoped Management API PATCH, units taken from the pinned CLI schema, refuses when a current value
+isn't the expected one (default or last applied), shows current -> new, waits for "yes", re-reads and prints the
+result for `tasks/decisions/`. Never `supabase config push`."
+
+Sources: `tasks/lessons.md` L24; `tasks/decisions.md` row 2026-11-25 "Production auth settings" (runs 1-3);
+`tasks/2b/TASK_BRIEF.md` dashboard checklist items 1-22; `tasks/3/TASK_BRIEF.md` release checklist R1-R10;
+`specs/3/threat-model.md` section 4; `supabase/config.toml` `[auth*]`; the pinned Supabase CLI 3.2.0.
+
+## Goal
+
+The production auth settings that were applied by hand-run scripts in runs 1-3 live in the repo as one reviewed values
+file. The person can check at any time, read-only, that production still has exactly those values (a drift check for
+auth settings), and can apply a reviewed change to only the keys in that file, seeing every value with its unit before
+typing "yes". The script never runs in CI or from an agent, never prints or stores the token, and refuses to change
+anything when production holds a value nobody expected.
+
+## Definitions (used by every AC)
+
+- **The file**: `supabase/production/auth.json`. **The script**: `scripts/prod-auth.mjs` (Node 24, the pinned `.nvmrc`
+  version; built-in `fetch` and `readline` only, no new dependency).
+- **The endpoint**: `https://api.supabase.com/v1/projects/<ref>/config/auth`, `GET` (read) and `PATCH` (write). Named in
+  the pinned CLI 3.2.0 as `v1GetAuthServiceConfig` / `v1UpdateAuthServiceConfig`. The base URL is fixed in the script.
+- **Ref**: the production project ref, exactly 20 lowercase letters (`^[a-z]{20}$`, as in 4e's L12 check). Passed by
+  the person as `--project-ref <ref>`; never hard-coded, never in the file, never in the script's output.
+- **Token**: a Supabase personal access token, read from a hidden prompt or from the env var `SUPABASE_ACCESS_TOKEN`
+  (AC12). Never an argument.
+- **Managed key**: a key listed in the file's managed list. Each managed key has: the API key name, `expected` (the
+  value production should hold now: last applied or known default), `target` (the value wanted), `unit` (text shown
+  to the person), `cli_config_path` (the `config.toml` path the pinned CLI maps to this key, or `null` when there is
+  none) and `cli_description` (the pinned CLI schema's description, verbatim, or `null`), plus a `source` note
+  (2b checklist item, run number).
+- **Key states** (computed per managed key from the GET response):
+  - `at target`: current equals `target`.
+  - `pending`: current equals `expected`, and `expected` differs from `target`.
+  - `unexpected`: current equals neither `expected` nor `target`, or the key is missing, `null`, or of a different
+    JSON type than `target`.
+- **Check mode**: the default when no mode flag is given, or `--check`. Only GETs. **Apply mode**: `--apply`.
+- **Decision block**: the block the script prints at the end of every successful read (check and apply), made to be
+  pasted into a `tasks/decisions/` file (AC24).
+
+## Acceptance criteria
+
+Every AC from AC1 to AC28 is tested without production and without a network: Vitest tests under
+`tests/integration/` run the real script with a mocked `fetch` (no real request can leave the process; an unmocked
+call fails the test) and fixture tokens generated at run time (gitleaks scans history). Live ACs (AC29-AC32) are the
+person's, after merge.
+
+### A. The values file
+
+- [ ] **AC1 (location, no secrets):** Given the branch, When `git diff --name-status origin/main` is listed, Then
+  `supabase/production/auth.json` is added, it is valid JSON, and it contains no token, password, secret, key, SMTP
+  credential, URL with credentials, email address or project ref (no 20-lowercase-letter run next to `.`, `@`, `:` or
+  `/`). No file under `supabase/migrations/`, `supabase/tests/`, `supabase/seed.sql` or `supabase/config.toml` changes.
+- [ ] **AC2 (exactly the keys of runs 1-3):** Given the file, Then its managed list holds exactly these 16 keys, each
+  with `expected` = `target` = the value below (the value last applied, `tasks/decisions.md` row 2026-11-25), and the
+  `unit` shown:
+
+  | # | API key | Value | Unit (as shown) | `cli_config_path` | 2b item | Run |
+  |---|---------|-------|-----------------|-------------------|---------|-----|
+  | 1 | `rate_limit_sms_sent` | 30 | per hour | `auth.rate_limit.sms_sent` | 3 | 1 |
+  | 2 | `rate_limit_anonymous_users` | 30 | per hour per IP | `auth.rate_limit.anonymous_users` | 4 | 1 |
+  | 3 | `rate_limit_token_refresh` | 150 | per 5 minutes per IP | `auth.rate_limit.token_refresh` | 5 | 1, fixed in 2 |
+  | 4 | `rate_limit_otp` | 10 | per 5 minutes per IP (sign-ups and sign-ins) | `auth.rate_limit.sign_in_sign_ups` | 6 | 3 |
+  | 5 | `rate_limit_verify` | 5 | per 5 minutes per IP (OTP / magic link verifications) | `auth.rate_limit.token_verifications` | 7 | 1, fixed in 2 |
+  | 6 | `rate_limit_web3` | 30 | per 5 minutes per IP | `auth.rate_limit.web3` | 8 | 1, fixed in 2 |
+  | 7 | `password_min_length` | 12 | characters | `auth.minimum_password_length` | 10 | 1 |
+  | 8 | `password_required_characters` | `abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:0123456789` | character sets (letters and digits) | `auth.password_requirements` (`letters_digits`) | 11 | 1 |
+  | 9 | `password_hibp_enabled` | true | on/off (leaked-password check) | `null` (dashboard-only) | 12 | 1 |
+  | 10 | `mailer_autoconfirm` | false | on/off; false = "Confirm email" on | `auth.email.enable_confirmations` (inverted) | 13 | 1 |
+  | 11 | `security_update_password_require_reauthentication` | true | on/off | `auth.email.secure_password_change` | 14 | 1 |
+  | 12 | `mailer_otp_exp` | 900 | seconds | `auth.email.otp_expiry` | 15 | 1 |
+  | 13 | `mailer_otp_length` | 6 | characters | `auth.email.otp_length` | 16 | 1 |
+  | 14 | `external_anonymous_users_enabled` | false | on/off | `auth.enable_anonymous_sign_ins` | 18 | 1 |
+  | 15 | `security_manual_linking_enabled` | false | on/off | `auth.enable_manual_linking` | 19 | 1 |
+  | 16 | `external_phone_enabled` | false | on/off | `auth.sms.enable_signup` | 20 | 1 |
+
+  Numbers are JSON integers, on/off values JSON booleans, row 8 a JSON string.
+- [ ] **AC3 (units from the pinned CLI, recorded):** Given the file, Then it records `cli_version: "3.2.0"`, and every
+  managed key whose `cli_config_path` is not `null` has a `cli_description` copied verbatim from the pinned CLI 3.2.0
+  config schema (e.g. row 5: "Number of OTP or magic link verifications that can be made in a 5 minute interval per IP
+  address."). The `unit` text agrees with it: "per hour" only where the description says "per hour", "per 5 minutes"
+  only where it says "in a 5 minute interval", "seconds" only where it says "Number of seconds" (L24).
+- [ ] **AC4 (units proven against the pinned CLI):** Given the installed pinned CLI (`supabase` 3.2.0 and its
+  platform binary package in `node_modules`), When the test runs, Then for every managed key with a `cli_description`
+  the exact text is found in the pinned CLI, and the API key name is found in it as well; a text or key name missing
+  fails the test with the key's name. (How the test reads the CLI is qa-test's choice; it never runs a CLI command
+  that contacts Supabase.)
+- [ ] **AC5 (same values as local and CI):** Given the file and `supabase/config.toml`, Then for every managed key
+  whose `cli_config_path` is set in `config.toml`, the `target` equals the `config.toml` value after the CLI 3.2.0
+  mapping (row 8: `letters_digits` -> the string above; row 10: inverted boolean). A key whose path isn't set in
+  `config.toml` (row 16) or has none (row 9) is listed in the test as "no local value", by name. A future difference
+  between local and production must be written into the file as an `exception` note on that key, which the test
+  accepts only when present.
+- [ ] **AC6 (not managed, listed):** Given the file, Then it has a not-managed list naming, without values, at least:
+  custom SMTP and its keys (2b item 1, R2), `rate_limit_email_sent` (item 2, after SMTP), `smtp_max_frequency`
+  (item 17, with SMTP), CAPTCHA (item 9, R5, task 3b), `site_url` and the redirect allow list (item 21, R3), email
+  templates (R4), each with its reason and checklist item (Q1). The script never sends a not-managed key.
+
+### B. Refusals and guards (fail closed)
+
+- [ ] **AC7 (CLI version):** Given the installed `supabase` package version is not the file's `cli_version`, When the
+  script starts in any mode, Then it prints `REFUSED: Supabase CLI <installed> is installed, auth.json units were
+  checked against <cli_version>; re-check the units first` and exits 1 before any request. Same when the version can't
+  be read.
+- [ ] **AC8 (unexpected value, any mode):** Given a GET response in which any managed key is `unexpected`, When the
+  script runs in check or apply mode, Then it prints a table of every managed key (key, unit, expected, target,
+  current, state), then `REFUSED: production holds values nobody expected (<n> keys). Nothing was changed. Tell the
+  orchestrator; don't edit auth.json to match.`, sends no PATCH, prompts for nothing and exits 1. One test per cause:
+  other value, missing key, `null`, wrong type (e.g. `"5"` for 5, `1` for true).
+- [ ] **AC9 (file errors):** Given a file that is not valid JSON, has a duplicate managed key, a managed key that is
+  also not-managed, a `target` or `expected` of a different JSON type than the other, or a missing `unit`, Then the
+  script prints `REFUSED: auth.json is not valid: <reason>` and exits 1 before any request.
+- [ ] **AC10 (ref):** Given `--project-ref` missing, or not matching `^[a-z]{20}$`, Then it prints
+  `usage error: --project-ref must be the 20-letter project ref (Project Settings > General)` without echoing the given
+  value, and exits 2 before reading a token. Unknown flags, or `--check` with `--apply`, exit 2 the same way.
+- [ ] **AC11 (never CI, never an agent):** Given any of the env vars `CI`, `GITHUB_ACTIONS`, `AI_AGENT`, `CLAUDECODE`
+  is set (any value), When the script starts, Then it prints `REFUSED: prod-auth.mjs is run by the person on their own
+  computer, not in CI or by an agent` and exits 1 before reading a token. (A guard against accidents, not a security
+  boundary; security notes this.) No file under `.github/` references `prod-auth`.
+
+### C. The token
+
+- [ ] **AC12 (input):** Given `SUPABASE_ACCESS_TOKEN` is set and not empty, Then the script uses it and says
+  `token: from SUPABASE_ACCESS_TOKEN`. Otherwise, when stdin is a terminal, it asks `Supabase access token (input
+  hidden):` with echo off. When stdin is not a terminal and the env var is empty, it prints `REFUSED: no terminal for a
+  hidden prompt; run it in PowerShell or cmd, or set SUPABASE_ACCESS_TOKEN` and exits 1 (it never reads a token from a
+  pipe with echo on). The script reads no `.env` file and accepts no token argument (any `--token`-like flag: exit 2).
+- [ ] **AC13 (format, nothing printed):** Given an empty token or one containing whitespace or a control character,
+  Then it prints `REFUSED: the token is empty or has spaces or line breaks` and exits 1, without the value.
+- [ ] **AC14 (never shown, never stored):** Given each test of this brief run with a generated fixture token, When its
+  combined stdout and stderr are searched, Then the token, any 8-character slice of it and the `Authorization` header
+  value appear nowhere; this includes the 401, 403, 404, 429, 500, network-error, invalid-JSON and PATCH-failure
+  paths. The script writes no file (tests compare a temp working directory's file list before and after).
+- [ ] **AC15 (only the endpoint):** Given every mocked call of every test, Then each URL is exactly the endpoint with
+  the given ref, each method is `GET` or `PATCH`, the token is sent only as `Authorization: Bearer <token>`, and no
+  base-URL flag or env var exists.
+
+### D. Check mode (read-only drift check for auth settings)
+
+- [ ] **AC16 (all at target):** Given every managed key is `at target`, When the script runs with no mode flag, Then it
+  makes exactly one GET and no PATCH, prints one line per managed key (key, unit, current, `at target`), the
+  not-managed reminder line `not managed by auth.json: <names>`, `No change sent (check mode).` and the decision block,
+  and exits 0.
+- [ ] **AC17 (pending change):** Given at least one key `pending` and none `unexpected`, Then check mode prints the
+  same table with `pending: <expected> -> <target>` for those keys, `<n> change(s) pending; run with --apply to apply
+  them.`, sends no PATCH and exits 3.
+- [ ] **AC18 (the response stays private):** Given a GET response that also holds non-managed fields with
+  secret-looking values (fixture SMTP password, external provider secret, hook secret, `site_url`), When the script
+  runs in either mode, Then none of those fields' names or values appear in the output; only managed keys are printed.
+
+### E. Apply mode
+
+- [ ] **AC19 (current -> new, then "yes"):** Given some keys `pending` and none `unexpected`, When `--apply` runs, Then
+  it prints a table of only the `pending` keys as `key | unit | current -> new` (plus a count of keys already at
+  target), then asks `Type yes to change these <n> keys in production:`. Only the exact input `yes` (after trimming the
+  line end) continues; anything else (`y`, `YES`, empty, end of input) prints `Aborted. Nothing was changed.`, sends no
+  PATCH and exits 1. When stdin is not a terminal, apply mode refuses before the GET (`REFUSED: --apply needs a
+  terminal to confirm`), so "yes" can't be piped. There is no flag that skips the question.
+- [ ] **AC20 (key-scoped PATCH, then re-read):** Given the person typed `yes`, Then exactly one PATCH is sent whose JSON
+  body holds exactly the `pending` keys with their `target` values (never an `at target`, not-managed or unknown key),
+  then one more GET. The script prints, for each managed key, `before -> after` and `OK` when after equals `target`,
+  and exits 0 only when every managed key is `at target` after the re-read.
+- [ ] **AC21 (failed or partial write):** Given the PATCH returns a non-2xx status, or the re-read shows any managed key
+  not at `target`, Then the script still re-reads (when the PATCH failed), prints `FAILED: <n> keys not at target` with
+  the before/after table, prints the decision block marked `result: FAILED`, and exits 1. No retry.
+- [ ] **AC22 (nothing to do):** Given every key `at target`, When `--apply` runs, Then it prints `Nothing to change.`,
+  asks nothing, sends no PATCH, prints the decision block and exits 0.
+- [ ] **AC23 (never config push):** Given the script, Then it never runs the Supabase CLI or any child process (no
+  `supabase config push`, no `child_process`), and never reads `supabase/config.toml`.
+
+### F. Output for the decision file
+
+- [ ] **AC24 (decision block):** Given a successful read in either mode, Then the last lines are a Markdown block
+  starting `<!-- prod-auth.mjs result -->` that holds: the UTC date and time, mode, `result:` (`no change`, `applied`,
+  `pending` or `FAILED`), the CLI version, the first 12 hex characters of the file's sha256, and a table `key | unit |
+  before | after` for all managed keys. It contains no ref, no token, no host name and no field outside the managed
+  keys (AC14, AC18 apply to it).
+- [ ] **AC25 (errors are plain):** Given HTTP 401 or 403, Then the script prints `FAILED: the token was refused (HTTP
+  <code>): check that it is valid, not expired, and allowed to <read|change> auth settings`; 404: `FAILED: project not
+  found (HTTP 404): check --project-ref`; 429: `FAILED: rate limited by the Management API (HTTP 429): wait a minute`;
+  other non-2xx, a network error or a non-JSON body: `FAILED: <short reason>` with no response body. Each exits 1.
+
+### G. Docs, rules, no regression
+
+- [ ] **AC26 (header comment):** Given the script, Then its header comment says: who runs it (the person, on their own
+  computer; never an agent, never CI); the two modes and exit codes (0 ok, 1 refused/failed/aborted, 2 usage, 3
+  pending); how to pass the ref and the token; that it changes only the managed keys; to revoke the token after each
+  run; where the result goes (a `tasks/decisions/` file). It points to this brief's "After merge" for the steps.
+- [ ] **AC27 (rules text for decision item 3, Q3):** Given `rules/database-and-deploy.md`, Then only two places change:
+  (a) rule 4 gains one sentence allowing the person (never an agent) to run read-only `SELECT`s against production to
+  verify a change, and stating that production auth settings change only through the person running
+  `scripts/prod-auth.mjs --apply` with a reviewed `supabase/production/auth.json`; (b) the "Auth emails, rate limits,
+  CAPTCHA" row, Supabase-hosted column, names `supabase/production/auth.json` + `scripts/prod-auth.mjs` for the managed
+  keys and the dashboard for the rest (custom SMTP still mandatory for real users). Nothing else in the file changes.
+  This is the person's file: the `framework-change-approved` label approves the exact text (AGENT_RULES 18a).
+- [ ] **AC28 (CI):** The PR's required checks `verify`, `db-check`, `secrets`, `merge-gate` are green on the final
+  head; `tests/integration/auth-config.test.ts` still passes unchanged; gitleaks finds nothing in the file or the
+  tests.
+
+### H. Live checks after merge (the person; recorded by the orchestrator in a decision file)
+
+- [ ] **AC29 (first check run green):** After the person's steps 1-4 below, check mode against production prints 16
+  managed keys, all `at target`, `No change sent (check mode).`, exit 0. This also confirms the values of runs 1-3,
+  which so far are recorded only "as reported" (`tasks/decisions.md`). If it refuses (AC8), nothing changes; the
+  orchestrator and the person decide per key from the printed table.
+- [ ] **AC30 (no secret in the record):** The decision block the person pastes holds no token, ref or host; the
+  orchestrator checks it before committing the decision file.
+- [ ] **AC31 (token revoked):** The person revokes the token right after the run; the decision file says so.
+- [ ] **AC32 (first apply, when one is due):** Not now: production already matches the file, so there is no change to
+  apply. The first real `--apply` (e.g. the email rate limit after SMTP, or `mailer_otp_length` 8 if the person picks
+  R6 (b)) is the live proof of the write path; its decision file records the block. Until then the write path is
+  proven by AC19-AC22 with a mocked API only.
+
+## Security rows that apply
+
+From `rules/security-baseline.md`; security confirms in Design (`specs/4f/threat-model.md`).
+
+- [ ] Row 13 (secrets): AC1, AC12-AC15, AC18, AC24, AC30, AC31. abuse test: AC14 (token never in any output path),
+  AC18 (secret fields of the GET response never printed).
+- [ ] Row 9 (guess the login code): the managed rate limits, OTP length and expiry are row 9's controls. AC3, AC4, AC8
+  stop a repeat of L24 (wrong unit, or overwriting a value nobody expected). abuse test: AC8's four causes; AC20 (no
+  key outside the file is ever written).
+- [ ] Production-access control (AGENT_RULES 4, 12-14, not a numbered row): AC11, AC19 (no non-interactive write),
+  AC23 (no `config push`), AC15 (fixed host).
+- Security, please also check in Design: (a) the least token the person can create for check and for apply
+  (CLI 3.2.0 names the scopes `auth_config_read` and `auth_config_write`; whether the dashboard offers scoped,
+  expiring tokens is not verified by an agent); (b) whether a `fetch` error object or a redirect can carry the
+  `Authorization` header into output; (c) the AC11 guard is not a boundary: an agent with a token could unset the env
+  vars, so AGENT_RULES 12-14 stay the control; (d) the decision block goes into a public repo (AC24, AC30).
+- **Merge-gate note:** `scripts/**` and `rules/**` are protected paths: the PR needs the person's
+  `framework-change-approved` label, applied after the last push that changed a protected file (agents never add it,
+  AGENT_RULES 18a). `supabase/production/**` is not a protected path.
+
+## Scope
+
+**Allowed paths** (verify.sh fails the task if anything else changes). `tasks/**` is always allowed.
+
+```
+# devops-cicd (build)
+scripts/prod-auth.mjs
+supabase/production/auth.json      # new; values only (not in the ownership map yet, Q4)
+rules/database-and-deploy.md       # AC27 only; the person's text, approved via the label
+# qa-test (tests and fixtures)
+tests/integration/**
+```
+
+Ownership within the task: devops-cicd builds the script, the file and the AC27 text; qa-test writes
+`tests/integration/**` (suggested `tests/integration/prod-auth.test.ts`).
+
+**Tests the PC runs** (decision 2026-11-26: only the touched tests, one test job at a time; the full suite runs on
+GitHub CI): `npx vitest run tests/integration/prod-auth.test.ts tests/integration/auth-config.test.ts`. No local
+Supabase stack is needed. Temp files go in a per-run temp dir (`fs.mkdtemp`), never a fixed `/tmp` path (L4d.3).
+
+**Out of scope:**
+
+- Running the script against production, creating or revoking a token: the person only (steps below). Agents never
+  call the Management API or production (AGENT_RULES 12-13).
+- Changing any production value. The file's `target` equals `expected` for all 16 keys; a change is a later PR.
+- The not-managed settings (AC6): SMTP, the email rate limit, CAPTCHA (task 3b), site URL / redirect URLs, email
+  templates, Auth IP forwarding (R10). Also keys never applied by a run: `mailer_secure_email_change_enabled`,
+  `disable_signup`, `security_sb_forwarded_for_enabled` (Q2).
+- 2b item 22 / R6 (the live `verify` burst measurement) and the row 9 decision in threat model 4.5.
+- `package.json` (protected; no npm script, no dependency), `supabase/config.toml`, `.github/**`,
+  `scripts/verify.sh`, `scripts/bootstrap-check.sh`, `roles/**`, `AGENTS.md`, migrations.
+- `roles/README.md` ownership entry for `supabase/production/**` (the person's file; Q4).
+- The rule 4 sentence "Agents get read-only database access to production" (see Handoff notes, the person).
+
+## Inputs
+
+- `tasks/decisions.md` row 2026-11-25 "Production auth settings": runs 1-3, 16 keys, values "as reported to the
+  orchestrator from the person's script output". AC2 is built from it; AC29 confirms it.
+- **Pinned CLI 3.2.0, read by product-spec on 2026-12-03 (no Supabase contact):** `node_modules/supabase` is only a
+  launcher (`dist/supabase.js`) that starts the platform binary `@supabase/cli-<os>-<arch>/bin/supabase` (Linux x64:
+  ~140 MB; Windows: `@supabase/cli-windows-x64`). The config schema, its descriptions and the config-to-API mapping are
+  compiled into that binary; there is no schema file to read, and `supabase config convert --dry-run` points to the
+  remote `https://supabase.com/schemas/config/v1.json`. Hence AC3 (recorded in the file) + AC4 (proven by a test) +
+  AC7 (version check at run time) instead of reading the schema at run time.
+  - Descriptions found: `email_sent` "Number of emails that can be sent per hour."; `sms_sent` "Number of SMS messages
+    that can be sent per hour."; `anonymous_users` "Number of anonymous sign-ins that can be made per hour per IP
+    address."; `token_refresh` "... refreshed in a 5 minute interval per IP address."; `sign_in_sign_ups` "Number of
+    sign up and sign-in requests that can be made in a 5 minute interval per IP address."; `token_verifications`
+    "Number of OTP or magic link verifications that can be made in a 5 minute interval per IP address."; `web3`
+    "Number of Web3 logins that can be made in a 5 minute interval per IP address."; email `otp_expiry` "Number of
+    seconds before the email OTP expires."; email `otp_length` "Number of characters used in the email OTP.";
+    `minimum_password_length` "Passwords shorter than this value will be rejected as weak."; email
+    `enable_confirmations`, `secure_password_change`, `enable_manual_linking`, `enable_anonymous_sign_ins` have
+    descriptions too (devops-cicd copies the exact texts).
+  - Mapping found (config path -> API key): `auth.rate_limit.sign_in_sign_ups` -> `rate_limit_otp`,
+    `token_verifications` -> `rate_limit_verify`, `auth.email.enable_confirmations` -> `mailer_autoconfirm` (unit
+    "inverted boolean"), `auth.sms.enable_signup` -> `external_phone_enabled`, `auth.password_requirements` ->
+    `password_required_characters` with `letters_digits` =
+    `abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:0123456789`, `auth.email.max_frequency` ->
+    `smtp_max_frequency` ("seconds -> duration string"). `password_hibp_enabled` is an API key with no config path.
+  - Token permissions named in CLI 3.2.0 help: `auth_config_read`, `auth_config_write`.
+- **Assumption A1 (row 8):** production returns `password_required_characters` as the CLI's `letters_digits` string.
+  The decisions row says "letters+digits" without the raw value; if AC29 refuses only on row 8, it is this assumption.
+- `specs/3/threat-model.md` 4.1 says the Management API's units are "not stated"; L24 and the CLI descriptions above
+  settle it for the managed keys. Burst (30) is not a setting and isn't managed.
+- Example tests: `tests/integration/auth-config.test.ts` (reads `config.toml`, section-aware parser; AC5 can reuse
+  its approach), `tests/integration/drift-workflow.test.ts` and `verify-fixes.test.ts` (spawn a script, temp dirs,
+  generated fixture secrets, "nothing leaks" searches).
+- `rules/database-and-deploy.md` rule 4 and the "Auth emails, rate limits, CAPTCHA" row (AC27).
+- No `specs/4f/schema.md` (no migration). `specs/4f/threat-model.md` from security (Security rows a-d).
+
+## Destructive change?
+
+- [x] No (a values file equal to production today, a person-run script, a rules text and tests; no data or schema
+  change; the script writes only the listed keys and only after "yes")
+- [ ] Yes
+
+## Open questions
+
+None blocks the build; the defaults apply unless the person says otherwise before the gates.
+
+- **Q1 (not-managed settings):** list SMTP, email rate limit, CAPTCHA, URLs and templates in the file as "not
+  managed" (names and reasons, no values), or add them as managed keys with no value yet? **Default:** a not-managed
+  list (AC6); each moves to the managed list in the PR that sets it (SMTP first, R2).
+- **Q2 (check-only keys never applied):** also manage `security_sb_forwarded_for_enabled` = false (R10 "keep IP
+  forwarding off"), `mailer_secure_email_change_enabled` = true and `disable_signup` = false (config.toml values) so the
+  check covers them? Their production values were never read. **Default:** not in 4f (the file = what runs 1-3
+  applied); a later PR adds them after one check run shows their values.
+- **Q3 (where decision item 3 is written):** **Default:** in this PR, `rules/database-and-deploy.md` rule 4 and the
+  auth row (AC27), drafted by devops-cicd, approved by the label. Alternative: a separate framework PR.
+- **Q4 (ownership of `supabase/production/**`, carried from 4e Q4):** **Default:** devops-cicd via this brief's Allowed
+  paths; the `roles/README.md` entry in a later framework PR.
+- **Q5 (after an apply, `expected` in the file):** **Default:** the follow-up PR that adds the decision file also sets
+  `expected` = `target` for the applied keys (until then check mode shows them `at target`, so nothing breaks).
+
+## Handoff notes for others
+
+- **devops-cicd:** write a "contract for qa-test" Handoff entry before the build (how tests inject the mocked `fetch`,
+  a fake terminal for the prompt and the "yes", the exit codes, the exact output lines), as in 4e. Copy
+  `cli_description` texts from the pinned CLI, never from the docs site. Never run the script against production,
+  never with a real token.
+- **qa-test:** generate fixture tokens and refs at run time; AC14 searches every output for the token and its slices;
+  the mocked `fetch` throws on any URL or method not allowed by AC15. Spawned runs unset `CI`, `GITHUB_ACTIONS`,
+  `AI_AGENT`, `CLAUDECODE` except in the AC11 tests.
+- **security:** threat model before the build (Security rows a-d).
+- **The person (rules, not this task):** `rules/database-and-deploy.md` rule 4 says "Agents get read-only database
+  access to production", while decision item 3 and the orchestrator's practice say agents never call production. Worth
+  aligning in a later framework PR.
+- **Orchestrator:** after AC29-AC31, record the decision file with the pasted block; add `Closes: L24` in
+  `tasks/4f/lessons.md` (L24's second question, a post-deploy record for docs-only tasks, stays open or moves).
+
+### After merge, the person's steps (plain words)
+
+1. **Get the code.** On your computer: `git checkout main`, `git pull`, `npm ci` (the script checks that the pinned
+   Supabase CLI 3.2.0 is installed).
+2. **Make a short-lived token.** The old access token was revoked in 4e, so make a new one for this run only:
+   Supabase Dashboard > your account > Access Tokens > Generate new token, named e.g. `prod-auth 2026-12-03`. If the
+   page offers an expiry, pick the shortest; if it offers permissions, pick only auth config read (add auth config
+   write only for an `--apply` run). Copy it once; don't save it anywhere.
+3. **Run the check (changes nothing).** Open PowerShell (or cmd) in the repo folder, not Git Bash (Git Bash can't hide
+   the input). Run `node scripts/prod-auth.mjs --project-ref <your project ref>` and paste the token at the hidden
+   prompt.
+4. **Green looks like:** 16 lines `at target`, then `No change sent (check mode).`, then a block starting
+   `<!-- prod-auth.mjs result -->`. Copy that block into the chat for the orchestrator (it holds no token and no ref).
+5. **If it says `REFUSED: production holds values nobody expected`:** change nothing (not in the dashboard either);
+   send the printed table to the orchestrator. Any other `REFUSED` or `FAILED` line says what to fix (token, ref,
+   terminal).
+6. **Revoke the token right away:** Dashboard > Access Tokens > Revoke. Close the terminal window.
+7. **Later, for a change:** a reviewed PR changes a `target` in `auth.json`. After it merges, repeat steps 1-2 (with
+   write permission), run the same command with `--apply`, read the `current -> new` table, type `yes` only if it
+   matches the PR, send the block to the orchestrator, revoke the token.
+
+---
+
+## Handoff (each role appends; never delete earlier entries)
+
+### product-spec, 2026-12-03
+
+- **Changed:** `tasks/4f/TASK_BRIEF.md` (new).
+- **Verified:** read `tasks/4/PLAN.md` row 4f, decision `2026-11-25-4-step4-choices.md` item 3, `tasks/decisions.md`
+  row 2026-11-25 (runs 1-3), L24, the 2b checklist (items 1-22), task 3 R1-R10, threat model 3 section 4,
+  `supabase/config.toml` `[auth*]`, `rules/database-and-deploy.md`, `roles/README.md`, on `5e60e33`. Read the pinned
+  CLI 3.2.0 (help texts; descriptions and mapping by searching the installed Linux binary's text; `config convert
+  --dry-run` to stdout only; no Supabase contact). `bash scripts/lessons.sh`: 6 open; relevant to 4f: L24 (this task
+  fixes it), L4e.2 (agent-detection env vars; used by AC11, the script runs no CLI), L4d.3 (no fixed `/tmp` paths in
+  tests). No test suite or verify.sh run.
+- **Left to do:** security Design (threat model); devops-cicd contract for qa-test, then build (AC1-AC27); qa-test
+  tests; gates; the person's steps and AC29-AC31 after merge.
+- **Next role must know:** the CLI schema is inside a platform binary, not a file (Inputs); units are recorded in the
+  file and proven by AC4, with the AC7 version check at run time. All 16 keys have `expected` = `target`: this PR
+  changes nothing in production.
+
+## Blocked (fill in only when BLOCKED)
+
+- **Missing:**
+- **Who must provide it:**
