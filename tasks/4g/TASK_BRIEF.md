@@ -659,6 +659,40 @@ use their own temp repo (the real repo's lock is held by CI's verify.sh).
 - **Gates:** this is a code change after `review.md` and `security-gate.md`, so both gates and the
   `framework-change-approved` label are needed again (`scripts/**`).
 
+### devops-cicd, 2026-12-03 (review N1 fix)
+
+- **Changed:** `scripts/db-lock.sh` only.
+  - **N1:** a new flag `RECORD_WRITTEN` is set right after this job's holder record is moved into place.
+  - On exit, `release()` behaves as follows:
+    - The record carries this job's hash: the lock dir is removed as before.
+    - There is no holder record and this job never wrote one (a signal between its `mkdir` and its record): the
+      script removes its own `holder.tmp.*` temp files (plain `rm -f`, no `-r`), then the dir with
+      `rmdir -- "${LOCK:?}"`. A non-empty dir is never removed, and nothing is printed.
+    - Any other case (someone else's record, a malformed record, or a record that vanished after this job wrote
+      one): unchanged. It prints "the local test lock was replaced by another job ... left it in place" and leaves
+      the lock (AC7).
+- **Verified:**
+  - **N1 by hand:** a `mktemp` wrapper first on `PATH` sleeps 2 s when its template contains `holder.tmp.`, so the
+    job is held between `mkdir` and its record. SIGTERM to `db-lock.sh` during that sleep gives:
+    - this commit: exit 143, the lock dir is gone, stderr is empty, the command did not run;
+    - `cee6b89`: exit 143, the lock dir is left holding `holder.tmp.*`, and the "replaced by another job" line is
+      printed.
+  - `bash scripts/db-lock.sh run -- npx vitest run tests/integration/db-lock.test.ts`: 1 file, 62 tests passed.
+- **N1 regression test for qa-test (in `tests/integration/db-lock.test.ts`, Linux):**
+  - **Setup:** a temp repo. Put a stub `mktemp` first on `PATH`, for example:
+    `case "$*" in *holder.tmp.*) : > "$MKTEMP_GATE"; sleep 2 ;; esac; exec /usr/bin/mktemp "$@"`. Use the real
+    `mktemp`'s path, found with `command -v mktemp` before you change `PATH`.
+  - **Run:** spawn `db-lock.sh run -- <cmd writing a marker>`. Wait until the gate file exists, then send the
+    process SIGTERM.
+  - **Expect:** exit code 143, `<git common dir>/local-test-lock` does not exist, there is no marker, and stderr does
+    not contain `replaced by another job`.
+  - **Then:** a following `run` with `DB_LOCK_WAIT_SECONDS=0` takes the lock at once (no 60-second stale wait).
+  - **Negative control:** against `git show cee6b89:scripts/db-lock.sh`, the lock dir is left behind and stderr
+    holds the "replaced" line.
+  - **AC7 stays as it is:** a swapped `token_sha256` still leaves the lock in place with the "replaced" message.
+- **Gates:** code changed again after the gates, so security and review must run again. The person must re-label
+  `framework-change-approved` after the push.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
