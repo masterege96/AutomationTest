@@ -9,6 +9,12 @@
 #   --brief  task brief; its "Allowed paths" block drives the scope check.
 #            Default: tasks/<id>/TASK_BRIEF.md, with <id> taken from the branch name <type>/<id>-<name>
 #   --no-db  skip the database build/test step (never allowed in CI)
+#   --log-dir  (set by verify.sh itself when it re-runs under the local test lock)
+#
+# Local test lock (task 4g): verify.sh first takes the repository's local test lock through
+# scripts/db-lock.sh (busy: waits up to DB_LOCK_WAIT_SECONDS, then FAIL; nothing skips the lock), so only
+# one test job touches the shared local Supabase stack at a time. Each run writes its logs to its own new
+# dir under ${TMPDIR:-/tmp} (mktemp -d, private); old log dirs are never deleted by verify.sh.
 #
 # Env:
 #   DESTRUCTIVE_APPROVED=1   set by CI when the PR has the `destructive-approved` label
@@ -22,18 +28,46 @@
 
 set -uo pipefail
 
-BASE=""; BRIEF=""; NO_DB=0
+BASE=""; BRIEF=""; NO_DB=0; LOG_DIR_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --base)  BASE="$2"; shift 2 ;;
     --brief) BRIEF="$2"; shift 2 ;;
     --no-db) NO_DB=1; shift ;;
+    --log-dir) LOG_DIR_ARG="$2"; shift 2 ;;
     *) echo "unknown argument: $1"; exit 2 ;;
   esac
 done
 
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
+LOCK_SCRIPT="$SCRIPT_DIR/db-lock.sh"
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
 IN_CI=0; [ "${CI:-}" = "true" ] && IN_CI=1
+
+# ---------- 0. Local test lock and this run's log dir (task 4g) ----------
+# Not holding the lock: create the log dir, then run verify.sh again under `db-lock.sh run --verify`, which
+# takes the lock (or prints the busy line and the FAIL summary line), records the log dir in the holder
+# record, releases on every exit and keeps the exit code. Holding it (that re-run, or a job that already holds
+# the lock and calls verify.sh): go on. Holding is proven by DB_LOCK_TOKEN only; there is no other way in.
+new_log_dir() { (umask 077; mktemp -d "${TMPDIR:-/tmp}/verify.XXXXXXXXXX") 2>/dev/null; }
+no_log_dir() { echo; echo "verify.sh: FAIL could not create a log dir"; exit 1; }
+if "$BASH" "$LOCK_SCRIPT" held 2>/dev/null; then
+  if [ -n "$LOG_DIR_ARG" ] && [ -d "$LOG_DIR_ARG" ] && [ ! -L "$LOG_DIR_ARG" ] && [ -O "$LOG_DIR_ARG" ]; then
+    LOG_DIR="$LOG_DIR_ARG"; LOCK_NOTE="taken"
+  else
+    LOG_DIR=$(new_log_dir) && [ -n "$LOG_DIR" ] || no_log_dir
+    LOCK_NOTE="held by the calling job"
+  fi
+else
+  LOG_DIR=$(new_log_dir) && [ -n "$LOG_DIR" ] || no_log_dir
+  RERUN_ARGS=(--log-dir "$LOG_DIR")
+  [ -n "$BASE" ] && RERUN_ARGS+=(--base "$BASE")
+  [ -n "$BRIEF" ] && RERUN_ARGS+=(--brief "$BRIEF")
+  [ "$NO_DB" = 1 ] && RERUN_ARGS+=(--no-db)
+  exec "$BASH" "$LOCK_SCRIPT" run --verify --log-dir "$LOG_DIR" -- "$BASH" "$SCRIPT_DIR/verify.sh" "${RERUN_ARGS[@]}"
+fi
+# Every log file of this run is created private (0600) inside the private log dir.
+new_log() { (umask 077; : > "$1"); }
 
 PASS=0; FAIL=0; SKIP=0; FAILED_NAMES=""
 ok()   { echo "  PASS  $1"; PASS=$((PASS+1)); }
@@ -57,6 +91,7 @@ MIG_DIR=supabase/migrations
 NEW_MIGS=$(printf '%s\n' "$CHANGED" | grep -E "^$MIG_DIR/.*\.sql$" || true)
 
 echo "verify.sh (base: $BASE)"
+echo "  (local test lock: $LOCK_NOTE; logs: $LOG_DIR)"
 echo
 
 # ---------- 1. Scope ----------
@@ -299,21 +334,45 @@ if [ -d supabase ]; then
   echo "[database]"
   if [ "$NO_DB" = 1 ]; then
     skip "database build from scratch (--no-db)" required
+    # Only a warning (not counted) when the running stack was started from an unacceptable place (AC19).
+    "$BASH" "$LOCK_SCRIPT" origin-warn
   elif ! command -v supabase >/dev/null 2>&1 && ! npx --no-install supabase --version >/dev/null 2>&1; then
     skip "database build from scratch (Supabase CLI not installed)" required
   else
     SB="supabase"; command -v supabase >/dev/null 2>&1 || SB="npx --no-install supabase"
     # One log for every DB step, appended, so the real cause of a failure is never overwritten.
-    DB_LOG="${TMPDIR:-/tmp}/verify-db.log"
-    : > "$DB_LOG"
+    DB_LOG="$LOG_DIR/verify-db.log"
+    new_log "$DB_LOG"
     echo "  (database log: $DB_LOG)"
     db_step() { echo "===== $* =====" >>"$DB_LOG"; $SB "$@" >>"$DB_LOG" 2>&1; }
     DB_UP=1
-    if ! $SB status >/dev/null 2>&1; then
-      if ! db_step start; then
+    # Start (or restart) the stack from this worktree so its email templates exist (task 4g). The CLI
+    # output goes to the DB log only; the origin record is written by db-lock.sh while this run holds the lock.
+    db_start() {
+      if db_step start; then
+        "$BASH" "$LOCK_SCRIPT" record-origin || echo "  (could not record where the local stack was started from)"
+      else
         DB_UP=0
         bad "local database could not start" "$(tail -20 "$DB_LOG")"$'\n'"Check that Docker is running and that no other project uses the ports in supabase/config.toml (docker ps)."
       fi
+    }
+    db_restart() {   # $1: where the running stack was started from
+      db_step stop
+      db_start
+      [ "$DB_UP" = 1 ] && echo "  (restarted the local stack: it was started from $1)"
+    }
+    if ! $SB status >/dev/null 2>&1; then
+      db_start
+    else
+      ORIGIN=$("$BASH" "$LOCK_SCRIPT" stack-origin 2>/dev/null)
+      case "$ORIGIN" in
+        "ok "*) echo "  (local stack started from ${ORIGIN#ok })" ;;
+        "bad "*) db_restart "${ORIGIN#bad }" ;;
+        none)
+          if [ "$IN_CI" = 1 ]; then echo "  (local stack started by the CI workflow in this checkout)"
+          else db_restart "an unknown place"; fi ;;
+        *) db_restart "an unknown place" ;;
+      esac
     fi
     if [ "$DB_UP" = 1 ]; then
       if db_step db reset; then ok "all migrations apply to an empty database"
@@ -339,8 +398,10 @@ if [ -f package.json ]; then
   run_script() {   # name, required(yes/no); sets RUN_OK=1 only when the script ran and exited 0
     RUN_OK=0
     if has_script "$1"; then
-      if $PM run "$1" >/tmp/verify-"$1".log 2>&1; then ok "$PM run $1"; RUN_OK=1
-      else bad "$PM run $1" "$(tail -20 /tmp/verify-"$1".log)"; fi
+      RUN_LOG="$LOG_DIR/verify-$1.log"
+      new_log "$RUN_LOG"
+      if $PM run "$1" >"$RUN_LOG" 2>&1; then ok "$PM run $1"; RUN_OK=1
+      else bad "$PM run $1" "$(tail -20 "$RUN_LOG")"; fi
     elif [ "$2" = yes ]; then bad "script '$1' missing from package.json" "Add it. verify.sh needs a deterministic $1 command."
     else skip "$1 (no script)"; fi
   }
