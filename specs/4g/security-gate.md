@@ -1,5 +1,63 @@
 Result: PASS
 
+# Task 4g security gate, round 2 (head `2f22415`)
+
+Author: security (Gate), 2026-12-03, round 2. Fresh context. Reviewed `git diff abfde74..HEAD`: `scripts/db-lock.sh`
+(`0dfaae9` review S1 retry + N3 empty log dir removal, `0eb7ee5` N1 cleanup of the own record-less lock dir),
+`tests/integration/db-lock.test.ts` (`3a4a647`, `0874177`), `specs/4g/review.md`, `tasks/4g/TASK_BRIEF.md` (AC26).
+`scripts/verify.sh`, both runner configs and `verify-fixes.test.ts` are unchanged since round 1.
+
+## Round 2 results
+
+| Check | Result |
+|-------|--------|
+| `bash scripts/db-lock.sh run -- npx vitest run tests/integration/db-lock.test.ts` (Linux) | **65 passed**, rc 0, 46 s; `status` free afterwards; worktree clean. |
+| AC26 (brief, orchestrator handoff) | Git Bash on the person's PC at `0874177` (script as at head): 56 passed, 0 failed, 9 skipped (Linux-only); Ctrl+C on `run -- sleep 60`: exit 130, lock free, child gone. |
+| Static greps (head) | Unchanged: no `eval`/`source`, no data-destroying flags; new `rmdir` calls use `${VAR:?}`; still only `DB_LOCK_TOKEN` and `DB_LOCK_WAIT_SECONDS`. |
+
+## Round 2 review of the changes
+
+- **S1 retry (`try_take`, db-lock.sh ~311-337): bounded, no second holder.** The loop is a fixed `for attempt in 1 2 3`;
+  "mkdir failed and nothing at the path" twice in a row is `fatal` (exit 1; verify FAIL), and any other outcome
+  returns 1 to `acquire`, which sleeps 1 s and ends in `busy` after `DB_LOCK_WAIT_SECONDS`. So no unbounded loop. The
+  lock is still only ever taken by a successful atomic `mkdir`, and `OWN=1` is set only after that `mkdir`; the retry
+  adds no path that takes the lock without it. Dropping `[ "$attempt" = 1 ] || return 1` only allows another `mkdir`
+  attempt after a breaker removal, still under the AC33 breaker + byte-identical re-read. `check_lock_paths` (symlink
+  refusal) still runs at the top of every attempt. A spurious double vanish fails closed (exit 1), never PASS.
+- **N1 (`release`, ~371-382): can't remove another job's lock or a non-empty dir.** The branch runs only when
+  `OWN=1` (this process's own `mkdir` succeeded), `RECORD_WRITTEN=0` (its record was never moved into place) and the
+  record read now is `none`; a symlinked lock returns earlier. It deletes only plain files matching `holder.tmp.*`
+  (`rm -f`, no `-r`), then `rmdir -- "${LOCK:?}"`, which can't remove a non-empty dir. A lock owned by another job
+  would have a record (state `ok`/`malformed`) and is left with the "replaced" line. The only theoretical overlap
+  (this job stalled > 60 s between `mkdir` and its record, another job broke it as stale and is itself between
+  `mkdir` and record) would at worst delete that job's temp record, making its `mv` fail -> it exits 1 without
+  running `<cmd>`: fail-safe, no data risk. The failure path of `write_record` still sets `OWN=0` before its own
+  `rm -rf`, so N1 doesn't double-remove.
+- **N3 (`drop_unused_log_dir`): `${VAR:?}`-safe.** Guarded by `[ -n "$VERIFY_LOG_DIR" ]`, uses
+  `rmdir -- "${VERIFY_LOG_DIR:?}"` (empty dirs only, no `-r`), set only in `--verify` mode from `--log-dir`, and called
+  only on `fatal`, `busy` (verify mode) and `usage_error`, all before `<cmd>` starts. Exit codes are unchanged
+  (`return 0`, then the existing `exit 1`/`exit 2`). Someone calling `run --verify --log-dir <empty dir>` by hand
+  could have that empty dir removed on busy; harmless (Info).
+- **Tests' `BASH_FUNC_*%%` wrappers: no leak, no weakening.** They are added only through `env(...)` extras of five
+  specific spawns (AC2/AC3/AC42 attempt counting, AC33 breaker gate, S1 vanish gate, N1 mktemp gate); `env()` copies
+  `process.env` and never mutates it, so other tests, the static checks (read the file from disk) and CI's own
+  verify.sh run never see them. Each wrapper ends in `command mkdir`/`command mktemp "$@"`, so the script's real
+  behaviour is kept; they only add gates/logging at the race points under test. Inheriting an exported function into
+  the real script is a same-user environment change (residual R1), not an accident path.
+
+## Round 2 findings
+
+| # | Severity | Finding | Owner | Blocks? |
+|---|----------|---------|-------|---------|
+| R2-1 | Info | A double "mkdir failed, path empty" race (two releases in a row during one wait) ends the job with exit 1 instead of retrying. Fails closed; rare. | devops-cicd | No |
+| R2-2 | Info | AC38's "Git Bash junction/symlink checked by hand in AC26" is not named in the AC26 record (the signal and test runs are). Linux tests cover the control; record the junction check on the next Git Bash pass. | orchestrator | No |
+
+Round-1 findings F1 and F2 (Low, follow-ups) are unchanged by this round; F5 is closed (AC26 recorded).
+
+---
+
+# Round 1 (head `77d674d`, commit `abfde74`)
+
 # Task 4g security gate: local test lock, per-run log dir, stack-origin check, runner guards
 
 Author: security (Gate), 2026-12-03. Fresh context. Reviewed `git diff origin/main...HEAD` (base `5e78b8a`, head
