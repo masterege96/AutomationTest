@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | VERIFYING (AC32: next merge to main; then the person deletes the old SUPABASE_* secrets) |
 | Owner role | devops-cicd (build: `.github/workflows/drift.yml`, `scripts/ci/drift-*`, `supabase/production/drift-role.sql`, `roles/devops-cicd.md` Outputs item 5); qa-test (tests: `tests/integration/**`) |
 | Branch | `ci/4e-drift-readonly` |
 | Worktree | `../wt-4e-devops-cicd` |
@@ -216,14 +216,14 @@ All URL-check output goes to the log; the value or any part of it is never print
 
 ### H. Live checks after merge (the person; recorded by git-release in `specs/4e/post-deploy.md`)
 
-- [ ] **AC31 (first manual run green):** After the person's steps 1-3 below, When `gh workflow run drift.yml --ref main`
+- [x] **AC31 (first manual run green):** After the person's steps 1-3 below, When `gh workflow run drift.yml --ref main`
   runs, Then the run succeeds, its log shows `URL check: session pooler URL for drift_reader (format OK)`,
   `diff: 0 non-comment lines, sha256 e3b0c44298fc` and `No drift.`, no drift issue is opened, and the log contains no
   `SUPABASE_ACCESS_TOKEN` and no unmasked part of the URL.
 - [ ] **AC32 (after-deploy run fires):** On the next merge to `main` after AC31, a drift run with event `check_run` starts
   after that commit's `Supabase Preview` check completes, and is green (or skipped per AC22 if another merge followed).
   A `Supabase Preview` completion on a PR commit shows only a skipped drift run.
-- [ ] **AC33 (nightly):** The next scheduled run (03:17 UTC) is green.
+- [x] **AC33 (nightly):** The next scheduled run (03:17 UTC) is green.
 
 ## Security rows that apply
 
@@ -517,6 +517,14 @@ a shell variable, set via psql stdin; shown below as `<local>`.
 - Security gate PASS (1954524), review APPROVE (c1bc12a). G1/G2 written into "After merge" steps 2-3 above (review R2).
   G3/R3 (password charset), R1 (older-commit check_run can cancel a pending run), R4 (final check skips rolconfig)
   tracked as L4e.3 (open). `tasks/4c/live-checks.md` (4c AC29-AC31 results) rides in this PR (R6, in the PR body).
+
+### orchestrator, 2026-12-03 (after merge)
+
+- PR #23 merged 2026-11-27 13:43:06 UTC (`f8aada3`). The person ran steps 1-3: role created; `log_statement` was
+  `ddl`, so the password was set as a SCRAM-SHA-256 verifier hashed on the person's computer (the `psql \password`
+  route of step 2), never as plain text; environment secret added; Deployment branches confirmed `main` only (G2).
+- AC31 green: run 46019722169. AC33 green: run 46141233092 and four later scheduled runs. AC32 open (no merge since).
+  Record: `specs/4e/post-deploy.md` (task 4ec).
 
 ## Blocked (fill in only when BLOCKED)
 
