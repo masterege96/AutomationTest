@@ -234,7 +234,7 @@ None: the design above is the person's option A as relayed; nothing widens it.
 
 ### orchestrator, 2026-12-03
 
-- DONE: merged as `fd13c77` (PR #24); no live check of its own (the drift issue path is exercised only on real drift). Recorded by task 4ed.
+- DONE: merged as `fd13c77` (PR #24); proven in the real gate after merge: merge-gate run 46006097124 on PR #23's head `5266897` (whose drift.yml keeps `issues: write`) succeeded at 2026-11-27 13:19:19 UTC, after `fd13c77` merged at 12:36:47 UTC, so the B2 exception worked live; the drift-issue path itself runs only on real drift. Recorded by task 4ed.
 
 ## Blocked (fill in only when BLOCKED)
 

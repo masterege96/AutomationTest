@@ -71,6 +71,15 @@ PROJECT_CONTEXT.md
   `gh` on the person's signed-in PC (names and settings only, no values). `lessons.sh`: 6 open, L12/L13/L4d.1 gone.
 - **verify.sh:** not run locally (documentation only; the full suite runs on GitHub CI).
 
+- **Gate round 1:** security PASS (468b0b8; F1-F4 informational), review CHANGES_REQUESTED (e33481a): S1, the 4ea DONE
+  note claimed no live check though merge-gate run 46006097124 proves B2 live; N2 revocation stated as fact; N3
+  env-table OK not cited; N1 bootstrap-check (full) not re-run. Fixed in the next commit (4ea note with the run, the
+  decision marks the revocation as the person's report and orders the read-back after deletion, post-deploy cites the
+  card answer).
+- **bootstrap-check (full), N1 / L4d.1:** run with `gh` on the person's PC on this branch at `14e3cfc`, 2026-12-03:
+  `PASS  GitHub Environment production exists`, `PASS  production deploys only from main (deployment branch policy)`,
+  `PASS  no repository-level SUPABASE_* secrets`, `bootstrap-check: PASS 33/33 (0 skipped)`, exit 0.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**

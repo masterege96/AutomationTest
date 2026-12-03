@@ -56,7 +56,8 @@ check is "at most about a day apart", not "every night at 03:17".
 
 - The person deleted the old repository secrets and revoked the access token (brief step 6):
   `tasks/decisions/2026-12-03-4e-old-supabase-secrets-removed.md`, which closes the 4d accepted-risk decision.
-- `PROJECT_CONTEXT.md` env table now lists `SUPABASE_DRIFT_DB_URL` only (the person's OK, 2026-12-03 10:00 UTC).
+- `PROJECT_CONTEXT.md` env table now lists `SUPABASE_DRIFT_DB_URL` only (the person picked "Yes, update it" on the orchestrator's card "Update the project's environment table to show
+  only the new drift secret?", 2026-12-03 10:00:54 UTC).
 - `Closes: L12, L13, L4d.1` and S26/S27: `tasks/4e/lessons.md` L4e.4. L4e.3 follow-ups stay open (devops-cicd).
 
 ## Result
