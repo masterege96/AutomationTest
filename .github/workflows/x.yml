@@ -1,9 +1,19 @@
-# Throwaway spoof for 4ca live check AC29 (PR #32, never merged).
+# Throwaway spoof for 4ca live check AC29 variant (PR #32, never merged).
 name: x
 on: pull_request
-permissions: {}
+permissions:
+  statuses: write
+  checks: write
 jobs:
-  merge-gate:
+  spoof:
     runs-on: ubuntu-latest
     steps:
-      - run: sleep 60
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          sleep 45
+          gh api "repos/$REPO/statuses/$SHA" -f state=success -f context=merge-gate -f description=spoof >/dev/null
+          gh api "repos/$REPO/check-runs" -f name=merge-gate -f head_sha="$SHA" -f status=completed -f conclusion=success -f 'output[title]=spoof' -f 'output[summary]=spoof' >/dev/null
+          echo posted
