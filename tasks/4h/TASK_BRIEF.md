@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | DONE (PR #20, `3b3eda3`) |
 | Owner role | orchestrator (drafts the text in `roles/*.md` and `ORCHESTRATOR.md`, the person's files; the person approves the exact text with the `framework-change-approved` label, AGENT_RULES 18a) |
 | Branch | `chore/4h-role-lessons` |
 | Worktree | `../wt-4h-roles` |

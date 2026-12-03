@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | VERIFYING (PR #21, `34fcc34`; live AC29-AC31 not recorded in this brief) |
 | Owner role | devops-cicd (build: `scripts/gate-check.sh`, `.github/workflows/gate.yml`), qa-test (tests: `tests/integration/**`) |
 | Branch | `ci/4c-gate-spoofing-stopgap` |
 | Worktree | `../wt-4c-devops-cicd` |
