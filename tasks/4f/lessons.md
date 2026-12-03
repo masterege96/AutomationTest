@@ -1,6 +1,8 @@
 # Task 4f lessons
 
-## L4f.1. Open follow-ups from the 4f gates (security af3ed2f, review b3ea103)
+New lessons for this task go here as `## L4f.<n>. <title> (<status>)` (ORCHESTRATOR.md section 8).
+
+## L4f.1. Follow-ups from the 4f gates, security af3ed2f and review b3ea103 (open)
 
 - Review R2: a write that times out or hits a network error, followed by a successful re-read, is reported as definite
   before -> after values instead of "production state unknown" (`scripts/prod-auth.mjs` write path); the write could
