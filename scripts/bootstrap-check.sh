@@ -5,7 +5,8 @@
 #
 # Usage:
 #   scripts/bootstrap-check.sh            # full check (needs `gh` signed in: branch protection, production
-#                                         # Environment and repo secret names, all read-only GET requests)
+#                                         # Environment and repo secret names, the merge-gate App pin and
+#                                         # environment (task 4ca), all read-only GET requests)
 #   scripts/bootstrap-check.sh --offline  # skips the GitHub API checks (reported as SKIP, never PASS)
 #
 # Exit codes: 0 = all checks pass (accepted risks included, see S19 below), 1 = at least one check failed.
@@ -40,6 +41,41 @@ s19_risk_open() {
 }
 risk() { echo "  RISK  $1 (ACCEPTED RISK until step 4 ends, see $S19_DECISION)"; [ -n "${2:-}" ] && echo "        fix: $2"; RISK=$((RISK+1)); }
 s19_bad() { if [ "$S19_RISK_OPEN" = 1 ]; then risk "$@"; else bad "$@"; fi; }
+
+# gh_get <path> [extra gh args]: sets GH_BODY (whitespace removed); on failure sets GH_CODE
+# (HTTP code from gh's stderr, or empty) and returns 1. Runs in this shell (no subshell).
+# Needs GH_OUT and GH_ERR (temp files) set by the caller's block.
+gh_get() {
+  local p="$1"; shift
+  GH_CODE=""; GH_BODY=""
+  if gh api --method GET "$@" "$p" >"$GH_OUT" 2>"$GH_ERR"; then GH_BODY=$(tr -d '[:space:]' <"$GH_OUT"); return 0; fi
+  GH_CODE=$(grep -oE 'HTTP [0-9]{3}' "$GH_ERR" | tail -1 | cut -d' ' -f2)
+  return 1
+}
+unreadable() { [ -n "$GH_CODE" ] && echo "(could not read: HTTP $GH_CODE)" || echo "(could not read: gh api failed)"; }
+# env_policy <environment>: GH_BODY holds that environment's JSON (from gh_get). Sets ENV_POLICY to
+# all | protected | other | unreadable (GH_CODE set) | main (exactly one branch rule, main) | rules:<n>.
+# Shared by the S19 production lines and the task 4ca merge-gate line.
+env_policy() {
+  local env_json="$GH_BODY" n
+  if echo "$env_json" | grep -q '"deployment_branch_policy":null' || ! echo "$env_json" | grep -q '"deployment_branch_policy":'; then
+    ENV_POLICY=all
+  elif echo "$env_json" | grep -q '"protected_branches":true'; then
+    ENV_POLICY=protected
+  elif ! echo "$env_json" | grep -q '"custom_branch_policies":true'; then
+    ENV_POLICY=other
+  elif ! gh_get "repos/{owner}/{repo}/environments/$1/deployment-branch-policies?per_page=100"; then
+    ENV_POLICY=unreadable
+  else
+    # Each policy object carries "name" and "type"; exactly one, the branch rule main.
+    n=$(echo "$GH_BODY" | grep -oE '"name":"[^"]*"' | wc -l | tr -d ' ')
+    if [ "$n" = 1 ] && echo "$GH_BODY" | grep -q '"name":"main"' && echo "$GH_BODY" | grep -q '"type":"branch"'; then
+      ENV_POLICY=main
+    else
+      ENV_POLICY="rules:$n"
+    fi
+  fi
+}
 
 WF_DIR=".github/workflows"
 wf_grep() { [ -d "$WF_DIR" ] && grep -rqiE "$1" "$WF_DIR" 2>/dev/null; }
@@ -111,38 +147,19 @@ elif ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
 else
   S19_RISK_OPEN=0; s19_risk_open && S19_RISK_OPEN=1
   GH_ERR=$(mktemp "${TMPDIR:-/tmp}/bootstrap-gh.XXXXXX"); GH_OUT=$(mktemp "${TMPDIR:-/tmp}/bootstrap-gh.XXXXXX")
-  # gh_get <path> [extra gh args]: sets GH_BODY (whitespace removed); on failure sets GH_CODE
-  # (HTTP code from gh's stderr, or empty) and returns 1. Runs in this shell (no subshell).
-  gh_get() {
-    local p="$1"; shift
-    GH_CODE=""; GH_BODY=""
-    if gh api --method GET "$@" "$p" >"$GH_OUT" 2>"$GH_ERR"; then GH_BODY=$(tr -d '[:space:]' <"$GH_OUT"); return 0; fi
-    GH_CODE=$(grep -oE 'HTTP [0-9]{3}' "$GH_ERR" | tail -1 | cut -d' ' -f2)
-    return 1
-  }
-  unreadable() { [ -n "$GH_CODE" ] && echo "(could not read: HTTP $GH_CODE)" || echo "(could not read: gh api failed)"; }
 
   gh_get "repos/{owner}/{repo}/environments/production"; ENV_RC=$?; ENV_JSON="$GH_BODY"
   if [ "$ENV_RC" = 0 ] && [ -n "$ENV_JSON" ]; then
     ok "$ENV_NAME"
-    if echo "$ENV_JSON" | grep -q '"deployment_branch_policy":null' || ! echo "$ENV_JSON" | grep -q '"deployment_branch_policy":'; then
-      s19_bad "$POL_NAME" "$POL_FIX (now: all branches)"
-    elif echo "$ENV_JSON" | grep -q '"protected_branches":true'; then
-      bad "$POL_NAME" "$POL_FIX (now: protected branches)"
-    elif ! echo "$ENV_JSON" | grep -q '"custom_branch_policies":true'; then
-      bad "$POL_NAME" "$POL_FIX"
-    elif ! gh_get "repos/{owner}/{repo}/environments/production/deployment-branch-policies?per_page=100"; then
-      bad "$POL_NAME $(unreadable)" "$POL_FIX"
-    else
-      POL_JSON="$GH_BODY"
-      # Each policy object carries "name" and "type"; exactly one, the branch rule main.
-      POL_COUNT=$(echo "$POL_JSON" | grep -oE '"name":"[^"]*"' | wc -l | tr -d ' ')
-      if [ "$POL_COUNT" = 1 ] && echo "$POL_JSON" | grep -q '"name":"main"' && echo "$POL_JSON" | grep -q '"type":"branch"'; then
-        ok "$POL_NAME"
-      else
-        bad "$POL_NAME" "$POL_FIX (now: $POL_COUNT rule(s), not exactly the branch main)"
-      fi
-    fi
+    env_policy production
+    case "$ENV_POLICY" in
+      all) s19_bad "$POL_NAME" "$POL_FIX (now: all branches)" ;;
+      protected) bad "$POL_NAME" "$POL_FIX (now: protected branches)" ;;
+      other) bad "$POL_NAME" "$POL_FIX" ;;
+      unreadable) bad "$POL_NAME $(unreadable)" "$POL_FIX" ;;
+      main) ok "$POL_NAME" ;;
+      *) bad "$POL_NAME" "$POL_FIX (now: ${ENV_POLICY#rules:} rule(s), not exactly the branch main)" ;;
+    esac
   elif [ "$ENV_RC" != 0 ] && [ "$GH_CODE" = 404 ]; then
     bad "$ENV_NAME" "$ENV_FIX"
     bad "$POL_NAME" "$POL_FIX"
@@ -163,6 +180,68 @@ else
     else s19_bad "$SEC_NAME (found: $FOUND)" "move it to the production Environment (Settings > Environments > production > Environment secrets) and delete the repository secret"; fi
   else
     bad "$SEC_NAME $(unreadable)" "gh needs read access to the repository's Actions secrets (names only)"
+  fi
+  rm -f "$GH_ERR" "$GH_OUT"
+fi
+
+# ---------- merge-gate GitHub App (task 4ca) ----------
+# The required check merge-gate must be pinned to the person's GitHub App (not 15368 = GitHub Actions,
+# not null / -1 = any source), and the App's environment merge-gate must deploy only from main.
+# Read-only GET requests. Unreadable answers SKIP (the [github] branch-protection line above already
+# FAILs when gh is missing or not signed in); a readable wrong answer FAILs. Only the App id is printed.
+echo "[merge-gate]"
+MG_NAME="required check merge-gate comes from a GitHub App"
+MG_FIX="Settings > Branches > main > Require status checks: merge-gate, source the App automationtest-merge-gate by name, never 'Any source' (After-merge step P5 in tasks/4ca/TASK_BRIEF.md)"
+MGE_NAME="GitHub Environment merge-gate exists, deploys only from main"
+MGE_FIX="Settings > Environments > merge-gate > Deployment branches: 'Selected branches and tags', one rule: main"
+if [ "$OFFLINE" = 1 ]; then
+  skip "required check merge-gate source (offline mode)"
+  skip "GitHub Environment merge-gate (offline mode)"
+elif ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
+  skip "required check merge-gate source (can't read branch protection)"
+  skip "GitHub Environment merge-gate (can't read environments)"
+else
+  GH_ERR=$(mktemp "${TMPDIR:-/tmp}/bootstrap-gh.XXXXXX"); GH_OUT=$(mktemp "${TMPDIR:-/tmp}/bootstrap-gh.XXXXXX")
+  if gh_get "repos/{owner}/{repo}/branches/main/protection/required_status_checks"; then
+    MG_ENTRY=$(printf '%s' "$GH_BODY" | grep -oE '\{[^{}]*"context":"merge-gate"[^{}]*\}' | head -1)
+    MG_APP=$(printf '%s' "$MG_ENTRY" | grep -oE '"app_id":(-?[0-9]+|null)' | head -1 | cut -d: -f2)
+    if [ -z "$MG_ENTRY" ]; then
+      bad "$MG_NAME" "$MG_FIX (now: merge-gate is not a required check)"
+    elif ! [[ "$MG_APP" =~ ^[1-9][0-9]*$ ]]; then
+      bad "$MG_NAME" "$MG_FIX (now: any source)"
+    elif [ "$MG_APP" = 15368 ]; then
+      bad "$MG_NAME" "$MG_FIX (now: GitHub Actions, app id 15368)"
+    elif gh_get "repos/{owner}/{repo}/environments/merge-gate/variables/GATE_APP_ID"; then
+      MG_VAR=$(printf '%s' "$GH_BODY" | grep -oE '"value":"[^"]*"' | head -1 | sed -E 's/^"value":"(.*)"$/\1/')
+      if [ "$MG_VAR" = "$MG_APP" ]; then
+        ok "$MG_NAME (app id $MG_APP)"
+      elif [[ "$MG_VAR" =~ ^[0-9]+$ ]]; then
+        bad "$MG_NAME" "$MG_FIX (now: pinned app id $MG_APP, but GATE_APP_ID is $MG_VAR)"
+      else
+        bad "$MG_NAME" "$MG_FIX (now: pinned app id $MG_APP, but GATE_APP_ID is not a number)"
+      fi
+    else
+      ok "$MG_NAME (app id $MG_APP) (App id not compared)"
+    fi
+  elif [ "$GH_CODE" = 404 ]; then
+    bad "$MG_NAME" "$MG_FIX (now: no required status checks on main)"
+  else
+    skip "required check merge-gate source (can't read branch protection)"
+  fi
+  if gh_get "repos/{owner}/{repo}/environments/merge-gate"; then
+    env_policy merge-gate
+    case "$ENV_POLICY" in
+      main) ok "$MGE_NAME" ;;
+      all) bad "$MGE_NAME" "$MGE_FIX (now: all branches)" ;;
+      protected) bad "$MGE_NAME" "$MGE_FIX (now: protected branches)" ;;
+      unreadable) skip "GitHub Environment merge-gate deployment branches $(unreadable)" ;;
+      other) bad "$MGE_NAME" "$MGE_FIX" ;;
+      *) bad "$MGE_NAME" "$MGE_FIX (now: ${ENV_POLICY#rules:} rule(s), not exactly the branch main)" ;;
+    esac
+  elif [ "$GH_CODE" = 404 ]; then
+    bad "$MGE_NAME" "Settings > Environments > New environment merge-gate (step P3 in tasks/4ca/TASK_BRIEF.md); $MGE_FIX (now: missing)"
+  else
+    skip "GitHub Environment merge-gate $(unreadable)"
   fi
   rm -f "$GH_ERR" "$GH_OUT"
 fi
