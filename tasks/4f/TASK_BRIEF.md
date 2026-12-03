@@ -487,6 +487,89 @@ None blocks the build; the defaults apply unless the person says otherwise befor
   (`tests/integration/**`, mocked fetch only, fixture tokens `sbp_` + 40 hex). Tests run in the cloud checkout; the
   person's PC runs nothing for 4f until the live steps.
 
+### devops-cicd, 2026-12-03 (build)
+
+- **Changed:** `scripts/prod-auth.mjs` (new), `supabase/production/auth.json` (new), `rules/database-and-deploy.md`
+  (AC27: rule 4 and the "Auth emails, rate limits, CAPTCHA" row only), `tasks/decisions/2026-12-03-4f-agents-no-production-access.md`
+  (new), this entry.
+- **Rule 4 (the person's decision, card 2026-12-03 11:03 UTC, relayed by the coordinator):** the sentence "Agents get
+  read-only database access to production" is replaced, in the same AC27 edit, with "Agents never access production,
+  read-only included (...); only CI jobs with their own narrow credential (like the drift check's read-only
+  `drift_reader` role) and the person do." Decision file above. AGENT_RULES 13 and baseline row 14 are not touched
+  (later framework PR). The label approves the exact text (AGENT_RULES 18a).
+- **CLI texts:** every `cli_description`, the config-path -> API-key mapping and the three password sets were copied
+  from the pinned binary `node_modules/@supabase/cli-linux-x64/bin/supabase` (searched as text, never executed): the
+  schema is in it as JS, e.g. `token_verifications:sr.annotate({default:...,description:"Number of OTP or magic link
+  ..."})`. Row 8's description is "Password character requirements."; row 16's is the deprecated
+  `auth.sms.enable_signup` text ("Deprecated: use `auth.sms.enabled` instead. ..."), copied as is. All 16 API key names
+  occur in the binary. `JSON.stringify(<each PASSWORD_SETS value>)` occurs in the binary byte for byte (the symbols set
+  contains two backslashes and a `"`, so search the JSON form, not the raw value).
+- **Verified:** ESLint clean on the script. `--help` (exit 0); with `CLAUDECODE` set: AC11 refusal (exit 1); with
+  agent/Node vars unset: `--token x` and a bad ref -> exit 2, nothing echoed; stdin `/dev/null` -> AC12 no-terminal
+  refusal and AC19 `--apply needs a terminal` (exit 1); non-`sbp_` env token -> AC34 + AC41 env line; `NODE_DEBUG`
+  and `node --no-warnings` -> AC33 naming `NODE_DEBUG` / `execArgv`. In-process with a mocked fetch (scratchpad only,
+  no network, fixture `sbp_`+40 hex): check all at target (exit 0, one GET, block last), pending (exit 3), unexpected
+  other value / `"6"` for 6 (exit 1, no block), 401/302/thrown error/non-JSON (exit 1, AC25 texts), apply `yes` (GET,
+  GET, PATCH `{"rate_limit_verify":4}`, GET; exit 0, `applied`), `y`, EOF, changed before PATCH (AC37), PATCH 500
+  (re-read, `FAILED: 1 keys not at target`), re-read timeout (`unknown`, state unknown line), other field changed
+  (`other settings changed during the run: 1`, FAILED), Ctrl+C at the hidden prompt, a token with a space. No output
+  held the token, an 8-char slice of it, `smtp_pass`/`site_url`/hook secret fixtures, the ref or the host. Every
+  validateAuthFile cause of AC9/AC36 returns the expected reason; a 3.3.0 CLI package -> AC7 refusal.
+  `bash scripts/verify.sh --no-db` (agent vars unset): `FAIL 2/17`: (1) scope: `specs/4f/threat-model.md` (security's
+  commit 0ace959 on this branch, not in Allowed paths; orchestrator to decide/allow), (2) `npm run test:e2e` (no local
+  stack/env in this checkout). typecheck, lint, test, build, secret scan PASS. gitleaks not installed here.
+- **Contract for qa-test (injection interface):** `import { main, ... } from "../../scripts/prod-auth.mjs"`. Importing
+  runs nothing (the CLI entry runs only when the file is `process.argv[1]`). `main(deps)` returns `Promise<exitCode>`,
+  never throws. `deps`: `argv` (args after the script path), `env` (object; pass a clean one, e.g. `{}` or
+  `{ SUPABASE_ACCESS_TOKEN: tok }`), `execArgv` (pass `[]`; default is the test runner's `process.execArgv`, which
+  AC33 refuses), `fetch` (mock: called as `fetch(urlString, { method, headers: { Authorization, Accept,
+  Content-Type? }, body?, redirect: "error", signal })`; return `{ status, text: async () => string }`; throw an error
+  named `TimeoutError` for a timeout), `stdin` (e.g. a `PassThrough` with `isTTY = true` and `setRawMode = vi.fn()`;
+  without `setRawMode` the hidden prompt counts as "no terminal"), `stdout` (`{ write(s) }`; ALL output goes here,
+  nothing to stderr), `now` (`() => Date`), optional `authJsonText`, `cliPackageJsonText`, `scriptBytes` (file
+  contents instead of the fixed paths, for AC7/AC9/AC36 and pending/apply scenarios), `timeoutMs`, `state`.
+  Input: the hidden prompt reads raw chars up to `\r`/`\n` (rest of that chunk dropped; `\x03` = abort, `\x7f`/`\b` =
+  backspace, `\x04` on empty = EOF); write the token after `Supabase access token (input hidden): ` appears on stdout,
+  and the confirm line after `Type yes to change these <n> keys in production: ` appears (stdin is paused between
+  reads; `stdin.end()` = EOF). Exports for unit tests: `parseArgs`, `agentEnvSet`, `riskyNodeSettings`,
+  `validateAuthFile`, `cliVersionFrom`, `tokenProblem`, `keyState`, `classify`, `fmt`, `countOtherChanges`,
+  `decisionBlock`, `endpointUrl`, `apiRequest`, `failureText`, `readLine`, `errorName`, `sha12`, constants
+  `ALLOWED_KEYS` (frozen bounds), `PASSWORD_SETS`, `MSG` (every output text), `EXIT` `{OK:0,FAIL:1,USAGE:2,PENDING:3}`,
+  `API_ORIGIN`, `REF_PATTERN`, `TOKEN_PATTERN`, `AGENT_ENV_VARS`, `AUTH_JSON_URL`, `CLI_PACKAGE_JSON_URL`. The CLI
+  refusal paths (AC10-AC13, AC19, AC33, AC34) can also be spawned (`node scripts/prod-auth.mjs ...`) with the four
+  agent vars unset; the crash handlers (`uncaughtException`/`unhandledRejection` -> `FAILED: unexpected error
+  (<Name>)`) and SIGINT are only in the CLI entry; `main` maps internal throws to the same text.
+- **Exact strings (beyond those quoted in the ACs, which are used verbatim):** check table header `key | unit |
+  current | state`, rows `<key> | <unit> | <current> | at target` or `... | pending: <expected> -> <target>`; values
+  shown as JSON (`5`, `true`, `"abc..."`), absent = `missing`. AC8 header `key | unit | expected | target | current |
+  state`. Apply: `key | unit | current -> new`, `<m> key(s) already at target`; result `key | unit | before -> after |
+  result` with `OK` / `NOT AT TARGET` / `unknown`. Usage: AC10's ref text for a missing/bad/duplicate ref; `usage
+  error: unknown option or argument (not shown); ...` for unknown flags, positional args and any `--token`;
+  `usage error: --check and --apply can't be used together`; each followed by `usage: node scripts/prod-auth.mjs
+  --project-ref <ref> [--check | --apply]`. Other failures: `FAILED: unexpected redirect (HTTP <3xx>), not followed`,
+  `FAILED: the Management API answered HTTP <code>`, `FAILED: no answer within 30 s (timed out)`, `FAILED: network
+  error or redirect (no usable answer)`, `FAILED: the answer was not a JSON object`. AC7 unreadable: `<installed>` =
+  `(version unreadable)`. Block: `<!-- prod-auth.mjs result -->`, `- time: YYYY-MM-DD HH:MM:SS UTC`, `- mode:`,
+  `- result:`, `- cli_version:`, `- auth.json sha256: <12 hex>`, `- prod-auth.mjs sha256: <12 hex>`, the table, then
+  `<!-- end prod-auth.mjs result -->` (last line).
+- **Interpretations / gaps:** (1) The decision block is printed only for check results, apply "nothing to change",
+  `applied` and post-write `FAILED`; not after an AC8 refusal, an abort (`y`/EOF) or an AC37 refusal (nothing to
+  record; AC24's "successful read" read as "a run that reached a result"). (2) `No change sent (check mode).` is
+  printed in check mode also when changes are pending (before the AC17 count line). (3) AC41's line sits right before
+  the block, or last; it is also printed after an AC13/AC34 token refusal, not after Ctrl+C at the prompt (no token
+  read). (4) `--help` is answered before the AC11/AC33 guards (prints only usage). (5) The not-managed reminder uses
+  human names (`custom SMTP`, ...), not API key names, so AC18's `site_url` check holds; the API names are in each
+  entry's `keys` (with `mailer_subjects_*`/`mailer_templates_*` prefix patterns) and drive AC9's "both" check.
+  (6) `cli_mapping` (`letters_digits`, `inverted`) on rows 8 and 10 is an extra field for AC5. (7) After a PATCH that
+  failed, the result is FAILED even when the re-read shows all at target (`FAILED: 0 keys not at target`).
+  (8) AC38 risk: if the real API changes some non-managed field on every PATCH (e.g. a timestamp), every apply will
+  report FAILED; only the first live `--apply` (AC32) can show it. (9) Type-ahead: a `yes` typed before the prompt
+  sits in the terminal buffer and is read; no flush is possible portably. (10) Test tip: don't use a ref that is a
+  substring of the password character string (e.g. `abcdefghijklmnopqrst`), or the "no ref in output" search
+  false-positives; generate random refs.
+- **Left to do:** qa-test (`tests/integration/prod-auth.test.ts`); the orchestrator on the scope failure for
+  `specs/4f/threat-model.md`; gates; the person's label for `scripts/**` and `rules/**`.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
