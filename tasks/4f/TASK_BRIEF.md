@@ -323,6 +323,10 @@ supabase/production/auth.json      # new; values only (not in the ownership map 
 rules/database-and-deploy.md       # AC27 only; the person's text, approved via the label
 # qa-test (tests and fixtures)
 tests/integration/**
+# security (Design)
+specs/4f/threat-model.md
+# orchestrator (the person's decision on rule 4, card 2026-12-03 11:03 UTC)
+tasks/decisions/2026-12-03-4f-agents-no-production-access.md
 ```
 
 Ownership within the task: devops-cicd builds the script, the file and the AC27 text; qa-test writes
