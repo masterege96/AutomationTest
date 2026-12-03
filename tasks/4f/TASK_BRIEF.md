@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | SPEC_READY (product-spec, 2026-12-03: no open question blocks the build, defaults below; security writes `specs/4f/threat-model.md` before the build starts) |
+| State | SPEC_READY |
 | Owner role | devops-cicd (build: `scripts/prod-auth.mjs`, `supabase/production/auth.json`, the Q3 rules text); qa-test (tests: `tests/integration/**`) |
 | Branch | `ci/4f-prod-auth-as-code` |
 | Worktree | `../wt-4f-devops-cicd` |
@@ -425,6 +425,20 @@ None blocks the build; the defaults apply unless the person says otherwise befor
 
 ### After merge, the person's steps (plain words)
 
+**Security conditions (orchestrator, from `specs/4f/threat-model.md` section 6, C1-C5), for every run:**
+
+- **C1:** paste the token only at the hidden prompt. Don't set `SUPABASE_ACCESS_TOKEN`, never `setx` it. If the script
+  says `token: from SUPABASE_ACCESS_TOKEN`, stop: remove it (`Remove-Item Env:SUPABASE_ACCESS_TOKEN`, and from System >
+  Environment Variables if it's persistent), revoke that token, open a fresh window.
+- **C2:** pick the shortest expiry and the fewest permissions the page offers. If it offers neither, make the token
+  right before step 3 and revoke it right after.
+- **C3:** while the token exists, no agent is connected to your PC (the orchestrator stops its Remote Control session
+  first and you check it's gone), and no agent is started from that window. After revoking, clear clipboard history
+  (Win+V > Clear all) if it's on, and close the window.
+- **C4:** send only the text block starting `<!-- prod-auth.mjs result -->`, never a screenshot.
+- **C5 (`--apply` only):** before typing `yes`, compare every `current -> new` row with the merged PR's change to
+  `auth.json`; anything extra or different: type anything else and tell the orchestrator.
+
 1. **Get the code.** On your computer: `git checkout main`, `git pull`, `npm ci` (the script checks that the pinned
    Supabase CLI 3.2.0 is installed).
 2. **Make a short-lived token.** The old access token was revoked in 4e, so make a new one for this run only:
@@ -463,6 +477,15 @@ None blocks the build; the defaults apply unless the person says otherwise befor
 - **Next role must know:** the CLI schema is inside a platform binary, not a file (Inputs); units are recorded in the
   file and proven by AC4, with the AC7 version check at run time. All 16 keys have `expected` = `target`: this PR
   changes nothing in production.
+
+### orchestrator, 2026-12-03 (SPEC_READY)
+
+- Threat model `specs/4f/threat-model.md` written by security (0ace959); AC33-AC41 added; C1-C5 put into "After merge"
+  above. Open questions Q1-Q5: defaults stand, with security's notes (threat model). Rule 4 wording ("Agents get
+  read-only database access to production"): asked the person on a card, 2026-12-03; AC27's edit follows the answer.
+- Build next: devops-cicd (`scripts/prod-auth.mjs`, `supabase/production/auth.json`, rules text for AC27), then qa-test
+  (`tests/integration/**`, mocked fetch only, fixture tokens `sbp_` + 40 hex). Tests run in the cloud checkout; the
+  person's PC runs nothing for 4f until the live steps.
 
 ## Blocked (fill in only when BLOCKED)
 
