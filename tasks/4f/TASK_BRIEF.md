@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | DONE (PR #27, `2fe2656`; AC32 open until the first apply) |
 | Owner role | devops-cicd (build: `scripts/prod-auth.mjs`, `supabase/production/auth.json`, the Q3 rules text); qa-test (tests: `tests/integration/**`) |
 | Branch | `ci/4f-prod-auth-as-code` |
 | Worktree | `../wt-4f-devops-cicd` |
@@ -216,13 +216,13 @@ person's, after merge.
 
 ### H. Live checks after merge (the person; recorded by the orchestrator in a decision file)
 
-- [ ] **AC29 (first check run green):** After the person's steps 1-4 below, check mode against production prints 16
+- [x] **AC29 (first check run green):** After the person's steps 1-4 below, check mode against production prints 16
   managed keys, all `at target`, `No change sent (check mode).`, exit 0. This also confirms the values of runs 1-3,
   which so far are recorded only "as reported" (`tasks/decisions.md`). If it refuses (AC8), nothing changes; the
   orchestrator and the person decide per key from the printed table.
-- [ ] **AC30 (no secret in the record):** The decision block the person pastes holds no token, ref or host; the
+- [x] **AC30 (no secret in the record):** The decision block the person pastes holds no token, ref or host; the
   orchestrator checks it before committing the decision file.
-- [ ] **AC31 (token revoked):** The person revokes the token right after the run; the decision file says so.
+- [x] **AC31 (token revoked):** The person revokes the token right after the run; the decision file says so.
 - [ ] **AC32 (first apply, when one is due):** Not now: production already matches the file, so there is no change to
   apply. The first real `--apply` (e.g. the email rate limit after SMTP, or `mailer_otp_length` 8 if the person picks
   R6 (b)) is the live proof of the write path; its decision file records the block. Until then the write path is

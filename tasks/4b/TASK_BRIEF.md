@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | DONE (PR #17, `26119bc`) |
 | Owner role | devops-cicd (build), qa-test (tests) |
 | Branch | `ci/4b-gate-freshness` |
 | Worktree | `../wt-4b-devops-cicd` |
