@@ -526,6 +526,12 @@ a shell variable, set via psql stdin; shown below as `<local>`.
 - AC31 green: run 46019722169. AC33 green: run 46141233092 and four later scheduled runs. AC32 open (no merge since).
   Record: `specs/4e/post-deploy.md` (task 4ec).
 
+### orchestrator, 2026-12-03 (correction to the entry above)
+
+- "the `psql \password` route of step 2" above is imprecise: the password was set with an orchestrator-supplied Node
+  script that hashes on the person's computer like `psql \password` does, an equivalent route, not that command. The
+  person approved it on 2026-12-03: `tasks/decisions/2026-12-03-4e-drift-password-client-side-hash.md`.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
