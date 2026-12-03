@@ -116,3 +116,32 @@ change AC32.
 `Closes decision:` line and bootstrap-check now treats S19 as closed, nothing the person did or read back is claimed
 as agent-verified, the gate.yml Actions policy matches gate.yml's read-only base-branch design with its residual risks
 tracked, L12/L13/L4d.1 are genuinely fixed, and every checked run matches GitHub.
+
+## Round 2
+
+Result: PASS
+
+- **Role:** security (Gate), 2026-12-03. HEAD `4d3dff6` on `chore/4ed-close-4e`, base `origin/main`. Renewed because a
+  decision file changed. Delta judged: `git diff e33481a HEAD` (one commit, `4d3dff6`): the closing decision,
+  `specs/4e/post-deploy.md`, `tasks/4ea/TASK_BRIEF.md`, `tasks/4ed/TASK_BRIEF.md`. Repo and read-only `gh api` REST
+  only; no production, Supabase or settings access.
+
+| Check | Evidence | Result |
+|-------|----------|--------|
+| Row 13 on the whole branch | All 376 added lines of `git diff origin/main...HEAD` searched with the round 1 patterns (JWT, `sb_secret_`/`sb_publishable_`/`sbp_`, `*.supabase.co`, `postgres(ql)://`, `password=`/`token=`/`secret=`, `sk_live`/`sk_test`, `ghp_`/`gho_`/`github_pat_`, `AKIA`, PEM, `SCRAM-SHA`, `user@host:port`, `pooler`, 20-letter lowercase words, 32+ character tokens, URLs). Hits only in `specs/4ed/review.md` and this file, where the patterns are named as search terms; every other file 0. Only URL: the public run URL `.../actions/runs/47078477860`. `git ls-files`: only `.env.example`. Secrets appear by name only. | PASS |
+| Decision edit (delta) | Item 1 now says the revocation is "the person's report; agents can't see the token list" (closes round 1 F1). Source line now orders the 09:59 UTC name read-back after the deletion. No value, no new claim of agent verification. | OK |
+| `Closes decision:` line | Now line 13 (moved by the Source edit), still exactly `Closes decision: 2026-11-25-4d-supabase-secrets-accepted-until-step4.md`, no CR; `grep -rlxF` over `tasks/decisions/` finds only this file, so `s19_risk_open` (`scripts/bootstrap-check.sh:33-40`) still reads S19 as closed. The 4d decision file is unchanged on the branch. | OK |
+| 4ea claim (`tasks/4ea/TASK_BRIEF.md:237`) | `actions/runs/46006097124`: `gate`, event `pull_request_target`, `head_sha` `5266897…` (branch `ci/4e-drift-readonly`), conclusion **success**, started 2026-11-27T13:19:19Z, done 13:19:36Z; job `merge-gate` success. `pulls/24`: merged 12:36:47Z as `fd13c77`. `pulls/23` head = `5266897`. `git show 5266897:.github/workflows/drift.yml`: `permissions: contents: read, issues: write` (line 35-37), and drift.yml differs from `fd13c77`'s, so it is a changed file under B2 and the base's gate-check (with the exception, `scripts/gate-check.sh:573` at `fd13c77`) judged it. Claim holds. | OK |
+| post-deploy.md edit | Cites the person's card answer for the env-table change by question text and time; no value. | OK |
+| 4ed brief: bootstrap-check result | Recorded as run with `gh` on the person's PC at `14e3cfc`: S19 lines PASS (production environment exists, main-only policy, no repository-level `SUPABASE_*` secrets), `PASS 33/33`, exit 0. Attributed to the person's PC, not to an agent here; quoted lines carry names only. Closes round 1 F3. Not re-run from this session (repository secrets not readable here). | OK |
+| Scope | Delta touches only allowed paths (`specs/4e/post-deploy.md`, `tasks/**`); branch-wide set adds only `specs/4ed/review.md` and this file. | OK |
+
+Findings (none blocking):
+
+| # | Severity | Finding | Owner |
+|---|----------|---------|-------|
+| R2-1 | Info | `tasks/4ea/TASK_BRIEF.md:237` says the run "succeeded at 13:19:19 UTC"; that is the start time, it completed 13:19:36Z. Order vs the 12:36:47Z merge is unaffected. | orchestrator (optional) |
+| R2-2 | Low | Round 1 F2 (rotate the production DB password that sat in `SUPABASE_DB_PASSWORD`) stays the person's call. | the person |
+
+**PASS for HEAD `4d3dff6`.** Row 13 holds on the whole branch, the closing line is still exact and S19 still reads
+closed, the decision now attributes the revocation to the person, and the 4ea live-proof claim matches GitHub.
