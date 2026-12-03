@@ -77,6 +77,10 @@ if [[ "$ATTEMPT" =~ ^[0-9]+$ ]] && [[ "$READ_TIME" =~ $TIME_RE ]] && [ -n "$B64"
    printf '%s' "$B64" | base64 -d > "$WORK/out" 2>/dev/null && [ -s "$WORK/out" ]; then
   HAVE_OUTPUT=1
   LAST=$(tail -n 1 "$WORK/out"); LAST="${LAST%$'\r'}"
+  # Byte-exact: $(...) drops NUL bytes, so a last line with a NUL never equals a verdict line.
+  if [ "$(tail -n 1 "$WORK/out" | tr -d '\000' | wc -c | tr -d ' ')" != "$(tail -n 1 "$WORK/out" | wc -c | tr -d ' ')" ]; then
+    LAST="(last line has a NUL byte)"
+  fi
 fi
 [[ "$READ_TIME" =~ $TIME_RE ]] || READ_TIME=""
 

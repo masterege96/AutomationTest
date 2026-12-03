@@ -460,6 +460,8 @@ function envval() {
   if (VK == "F") {
     if (VV ~ HI) { print "E\t" NR "\tenvironment has non-ASCII characters"; return }
     if (index(VV, "${{")) print "E\t" NR "\tenvironment contains a ${{ }} expression"
+    # Quotes and escapes inside a flow mapping aren't decoded here: fail closed (may be merge-gate).
+    else if (index(VV, DQ) || index(VV, SQ) || index(VV, "\\")) print "E\t" NR "\tenvironment flow mapping has quotes or escapes, can't be decoded with certainty"
     else if (index(tolower(VV), "merge-gate")) print "E\t" NR "\tenvironment names merge-gate"
     return
   }
