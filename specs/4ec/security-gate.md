@@ -80,3 +80,71 @@ these tools. They are written as the person's reports ("as reported in the proje
 **PASS.** Row 13 holds, scope is within allowed paths, every GitHub-checkable claim matches, the person's Supabase
 steps are stated as their reports, AC32 and the old-secret cleanup are open, and the password route matches step 2 and
 G1.
+
+## Round 2
+
+- **Role:** security (Gate), 2026-12-03, fresh context. HEAD `46bebf2` (commits `622e227`, `46bebf2` on top of the
+  review's `f71c27e`). Judged: `git diff f71c27e HEAD` (delta) and `git diff origin/main...HEAD` (secrets, scope).
+  Read-only only: repo, GitHub REST (`gh api`), the project thread, and the hashing script the person was given
+  (project files, not the repo). No SQL, no Supabase tools, no production access. No secret was printed.
+- **Delta:** `specs/4e/post-deploy.md` (step 2 rewritten, AC32 row), `tasks/4e/lessons.md` (L4e.3 note),
+  `tasks/4ec/TASK_BRIEF.md` (handoff), new `tasks/decisions/2026-12-03-4e-drift-password-client-side-hash.md`.
+  All in allowed paths (`specs/4e/post-deploy.md`, `tasks/**`). Docs only; no code, workflow, script or rulebook.
+
+### Row 13 (secrets), whole branch
+
+| Check | Evidence | Result |
+|-------|----------|--------|
+| No secret, password, verifier, URL, pooler host or project ref value | All 319 added lines of `git diff origin/main...HEAD` searched (same patterns as round 1). Outside this file (which lists search terms): 0 hits for JWT, `sb_secret_`, `*.supabase.co/.com`, `password=`/`token=`, `ghp_`/`gho_`, `AKIA`, PEM, `SCRAM-SHA-256$<iter>:<salt>` with a salt, `user@host:port`, 20-letter lowercase words. The only URLs are the public GitHub run/PR links; `pooler` appears only as the search term `pooler.supabase` and in prose; `postgres://...@` is a search-term mention in `review.md`. 32+ character tokens are decision-file names only. The decision file shows the verifier only as `'<verifier>'`, post-deploy as `'SCRAM-SHA-256$4096:...'` (scheme and iteration count, no salt or key). | PASS |
+| No `.env` tracked | `git ls-files`: only `.env.example` | PASS |
+
+### Decision file (`tasks/decisions/2026-12-03-4e-drift-password-client-side-hash.md`)
+
+| Required | Evidence | Result |
+|----------|----------|--------|
+| `log_statement` value only (Q2 item 1) | Decision item 1: "`ddl`" and nothing else from production. Recorded in a new decision file rather than the Q1 file; the review asked for that and post-deploy step 2 links it. Acceptable. | OK |
+| The route | Item 2: password and SCRAM-SHA-256 verifier made on the person's computer by a script from the orchestrator; only `alter role drift_reader with password '<verifier>'` sent. | OK |
+| Plain-text logging NOT accepted | Item 3: "The person did not accept the password being logged in plain text, so Q2 item 3's second option is not used." True: the card offered no such option, and the person never wrote such an acceptance in the thread. | OK |
+| OK attributed honestly to the card | Project thread checked: the person reported "it says log_statement ddl" at 2026-11-27 13:47:04 UTC and "success" after the hash line at 13:56:10 UTC; the card "Approve recording how the drift_reader password was set?" (08:53:26 UTC) was answered with option 0 "Yes, record it" by the person at 2026-12-03 08:57:03 UTC; the option text is quoted verbatim in the decision. | OK |
+| Future rotations | Item 4: `psql \password drift_reader` or a reviewed in-repo script, never a plain `alter role ... password` while `log_statement` is not `none`. | OK |
+
+**Security view of the route vs Q2/G1.** Q2 item 3 named two routes; the one used is neither literally, but it is the
+security equivalent of the first: hashing on the client, only the verifier reaching the server. I read the script the
+person was given (`make-drift-password.mjs`, in the project files): `crypto.randomInt` over 62 letters and digits x 40
+(about 238 bits), 16-byte `randomBytes` salt, 4096-iteration PBKDF2-SHA256, StoredKey/ServerKey per RFC 5802/7677
+(the same verifier format PostgreSQL makes; ASCII-only, so SASLprep is a no-op), no network call, nothing written to
+disk. G1's risk (plain-text password in the log, `pg_stat_statements` or query history) is avoided; the logged verifier
+only permits an offline guess that is infeasible at that entropy. As the role that wrote Q2, I accept this route as
+meeting Q2 item 3; the person's card answer covers it.
+
+### `specs/4e/post-deploy.md` consistency
+
+- Step 2 now says what was done: Q2 item 3 lists two routes; the orchestrator used "an equivalent of the `\password`
+  route", says who wrote and tested the script (orchestrator, local PostgreSQL 16 in the cloud container), that the
+  person ran it and only the verifier line, and links the decision. Matches the decision file and the thread (13:47:47
+  UTC message: "I tested it on a real Postgres database"). Round-1 I1 (orchestrator told first) is resolved: the
+  orchestrator supplied the route. I3 is now tracked as L4e.3 in `tasks/4e/lessons.md` (owner devops-cicd).
+- AC32 stays **Open**; the new sentence only adds evidence for its second half.
+
+### Run 47070208950 (GitHub REST)
+
+`actions/runs/47070208950`: workflow `drift` (`.github/workflows/drift.yml`), event `check_run`, completed, conclusion
+**skipped**, created 2026-12-03 08:50:30Z. Its `head_sha`/`head_branch` are `f8aada3`/`main`, as for every
+`check_run`-triggered run (default branch). `/jobs`: one job `drift`, skipped, no steps (never entered `production`).
+`commits/a744a17/check-runs`: `Supabase Preview` (app `supabase`) skipped, completed 08:50:23Z, seven seconds before
+the run; `drift.yml:45-50` skips it because the check suite's branch is not `main`. The record's claim ("`check_run`
+from the Preview on this branch's commit `a744a17`, 2026-12-03 08:50 UTC, skipped") matches.
+
+### Findings (none blocking)
+
+| # | Severity | Where | Finding | Owner | Blocks? |
+|---|----------|-------|---------|-------|---------|
+| R2-1 | Low | `tasks/4e/TASK_BRIEF.md:523-525` | The 4e handoff entry still says "(the `psql \password` route of step 2)", the wording the review flagged; not changed in this round. Handoff entries are append-only, so a short correcting entry pointing at the decision file is the fix. Wording only; no security effect. | orchestrator | No |
+| R2-2 | Info | decision item 2 | "approves this route as equivalent to `psql \password`" slightly extends the card text ("approve the hash-on-your-PC route you used"); the card's stated reason ("keeps the password out of the logs the same way") supports it. Acceptable. | - | No |
+| R2-3 | Info | person's machine (not the repo) | The thread shows the password was first kept in a Notepad file; the person was asked to move it to the password manager and delete the file, with no confirmation in the thread. The record's "kept by the person only" is true. Worth a line in the person's remaining steps. | orchestrator (optional) | No |
+
+### Result
+
+**PASS** at `46bebf2`. Row 13 holds on the whole branch, scope is within allowed paths, the decision file records
+only the value `ddl`, names the route, says plain-text logging was not accepted, and quotes the person's card answer
+accurately; post-deploy step 2 matches it and Q2; run 47070208950's claims match GitHub.
