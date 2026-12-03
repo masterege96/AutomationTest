@@ -178,6 +178,88 @@ repositories (`fs.mkdtemp`, with `git worktree add` for second worktrees) and a 
   (`verify`, `db-check`, `secrets`) green; the person's `framework-change-approved` label, applied after the last push
   that changed `scripts/**` (protected path, AGENT_RULES 18a; agents never add it).
 
+### G. Security (added by security, Design; details in `specs/4g/threat-model.md`)
+
+- [ ] **AC30 (token: random, stored hashed, never shown) (T1):** Given `run` takes the lock, Then the token is at
+  least 128 bits from `/dev/urandom` as lowercase hex, the holder record stores only `token_sha256` (never the token),
+  and holding means `sha256(DB_LOCK_TOKEN)` equals it (script and both guards). Given `<cmd>` writes `$DB_LOCK_TOKEN`
+  to a test file, Then that value appears in no file under the git common dir and in no `status`, busy-line or
+  verify.sh output, and two runs get different tokens; the hash is not printed either. Given `DB_LOCK_TOKEN` set to the
+  record's `token_sha256` value, or not matching `^[0-9a-f]{32,128}$` (empty, with a newline, `*`), Then it is not
+  holding (busy). Given a non-holding inherited `DB_LOCK_TOKEN`, Then `<cmd>` gets the new job's own token, not the
+  inherited one. (Amends Definitions "Holder record"/"Holding" and AC1's "every holder record field".)
+- [ ] **AC31 (lock location can't be moved) (T5):** Given the lock is held in a repository, When `run`, `status`,
+  `restart-stack`, verify.sh or either guard runs there with `GIT_DIR` or `GIT_COMMON_DIR` pointing at another
+  repository's git dir or an empty temp dir (each case), Then it uses the same lock (busy; `status` shows the holder)
+  and `status` prints the lock's absolute physical path. No env var or option changes the lock or origin record path.
+- [ ] **AC32 (stale only with proof) (T2, T14):** Given a record with this host name but a different `uname -s` or
+  `uname -r` and a PID that is not running, Then it is another host: busy, never removed. Given a record with a PID not
+  matching `^[1-9][0-9]{0,9}$`, a missing field or a duplicate field, Then it is held (never removed) and `status`
+  prints `malformed holder record; remove <lock path> by hand if no job is running`. Given a lock with no record whose
+  mtime is in the future, Then it is held. Given the record can't be written (devops-cicd's contract for qa-test names how a
+  test makes the write fail), Then `<cmd>` never runs, the lock is released and the script
+  exits 1. The record is written to a temp file in the lock dir and renamed into place.
+- [ ] **AC33 (one stale-lock breaker) (T4):** Given a stale lock (same host, dead PID) and five `run` jobs started at
+  the same moment with `DB_LOCK_WAIT_SECONDS=20`, each `<cmd>` appending `start`/`end` times to a shared file, Then
+  all five run and no two intervals overlap; with `DB_LOCK_WAIT_SECONDS=0`, exactly one runs and four exit 75. A stale
+  lock is removed only while holding a second `mkdir` lock (breaker) and only if the record re-read under it is
+  byte-identical to the one judged stale; a breaker older than 60 seconds is stale.
+- [ ] **AC34 (records are data, no injection) (T3):** Given `run -- <cmd>` whose words contain a newline followed by
+  `pid=1` and `host=<other>`, a CR, `\e]0;x\a`, `$(touch <marker>)` and a backtick command, started from a worktree
+  whose path contains a space, `'` and `$(touch <marker2>)`, Then the record has exactly one line per field with
+  control characters written as `?`; a second job still sees the real holder (busy while it runs; stale removal uses
+  the real PID); `status`, the busy line, verify.sh and both guards create neither marker and print no raw ESC or CR.
+  Given `DB_LOCK_WAIT_SECONDS='a[$(touch <marker3>)]'` (exit 2, AC4) or a record `pid=a[$(touch <marker4>)]`
+  (malformed, AC32), Then the marker is not created. Static test: `db-lock.sh` and verify.sh contain no `eval`,
+  `source` or `.` of a record; the guards call git only with `execFileSync`/`spawnSync` and an argument array.
+- [ ] **AC35 (secrets masked in the record) (T6):** Given `run -- env SECRET_X=abc123 tool --password p4ss
+  --token=t0k3n --db-url postgres://u:pw9@h/db 'Authorization: Bearer b3arer' true`, Then the record and `status`
+  show `SECRET_X=***`, `--password ***`, `--token=***`, `postgres://***@h/db` and `***`, and none of `abc123`, `p4ss`,
+  `t0k3n`, `pw9`, `b3arer` appears in any file under the git common dir or any output. Rules: a word with `=` keeps the
+  text up to the first `=` then `***`; URL userinfo becomes `***`; a word containing `bearer` or `authorization` (any
+  case) becomes `***`; the word after a flag whose name contains `pass`, `token`, `secret`, `key`, `auth` or
+  `credential` (any case) becomes `***`. The command field is cut at 300 characters. On Linux the record is mode 0600.
+- [ ] **AC36 (stack keys never written or printed) (T7):** Given a stub `supabase` whose `status -o env` prints
+  `SERVICE_ROLE_KEY="SENTINEL_SR"` and `JWT_SECRET="SENTINEL_JWT"`, and whose `start` prints
+  `service_role key: SENTINEL_START`, When verify.sh (acceptable origin, and AC18 restart), `restart-stack` and `run`
+  execute, Then `SENTINEL_SR` and `SENTINEL_JWT` appear in no file (log dir, lock dir, origin record) and no output,
+  and `SENTINEL_START` appears in no output of a successful run (only in the run's own log file). The origin check
+  never calls `status -o env`.
+- [ ] **AC37 (log dir: random, private, no fallback) (T8):** Given a run, Then the log dir is created by `mktemp -d`
+  with at least 10 random characters under `${TMPDIR:-/tmp}` and files in it are created with umask 077 (Linux: dir
+  0700, files 0600). Given `TMPDIR` names a directory that doesn't exist, Then verify.sh runs no check, its last line
+  is `verify.sh: FAIL could not create a log dir`, it exits 1, and nothing is written to any fixed path. Given symlinks
+  at `${TMPDIR}/verify-db.log` and `/tmp/verify-test.log` pointing at a sentinel file, Then the sentinel is unchanged.
+- [ ] **AC38 (no symlink followed at the lock) (T8):** Given a symlink at the lock path, at the breaker path, or at
+  the origin record path (Linux; each pointing at a dir or file holding a sentinel), When `run`, `status`,
+  `restart-stack` and verify.sh run, Then the target is not read as a record, not written and not deleted; for the
+  lock or breaker path the script prints `the local test lock path is a symlink: <path>; remove it by hand` and exits 1
+  (verify.sh: FAIL, no check run); the origin record is replaced via temp file and `mv`, so the symlink itself is
+  replaced and the sentinel is unchanged. Static test: every `rm -r` in `db-lock.sh` and in verify.sh's lock code uses
+  a `${VAR:?}` path. Git Bash junction and symlink checked by hand in AC26.
+- [ ] **AC39 (restarts never destroy data) (T9):** Static test: `db-lock.sh` and verify.sh contain no `--no-backup`,
+  `--all`, `--project-id`, `docker volume`, `docker rm`; `db-lock.sh` contains no `db reset`. Stub test: the stub
+  records, for every call, whether the lock dir exists; every `db reset`, `stop` and `start` call from verify.sh and
+  `restart-stack` happens while it exists; AC18 and AC20 restarts call exactly `stop` then `start` (plus `status`).
+- [ ] **AC40 (exit codes and CI kept) (T10):** Given `run -- sh -c 'exit 3'`, Then exit 3; given SIGINT / SIGTERM to
+  the script, Then exit 130 / 143 with the lock released; given verify.sh fails a check, Then it exits 1 after
+  releasing; given a busy lock past the wait bound, Then verify.sh exits 1 with and without `CI=true` (never 0 or 75).
+  Static test: the guard blocks in `playwright.config.ts` and `vitest.config.ts` read no env var except
+  `DB_LOCK_TOKEN`; the only `DB_LOCK_` names in the script, verify.sh and both configs are `DB_LOCK_TOKEN` and
+  `DB_LOCK_WAIT_SECONDS`.
+- [ ] **AC41 (no orphaned job) (T11):** Given `run -- <cmd>` where `<cmd>` traps SIGTERM and writes a marker 1 second
+  later before exiting, When the script gets SIGTERM, Then it forwards SIGTERM to `<cmd>`, the lock still exists until
+  the marker is written, and `<cmd>` is not running when the lock is gone. Given a `<cmd>` that ignores SIGTERM, Then
+  the script sends SIGKILL after 10 seconds, then releases. Linux test; Git Bash by hand (AC26).
+- [ ] **AC42 (visible holder, no spin) (T12, T15):** Given a held lock, Then `status` and the busy line show the
+  holder's age (seconds or minutes) and `status` the absolute lock path. The wait loop sleeps at least 1 second
+  between attempts (review item). AC24's "what this can't catch" list also names "a test runner started with another
+  config file (`--config` / `-c`)".
+- [ ] **AC43 (pasted summary line holds no host or path) (T13):** Given a busy lock past the wait bound, Then
+  verify.sh's last line is `verify.sh: FAIL database busy (held by pid <pid> since <time>, worktree <base name>)` with
+  no host name and no absolute path (those stay on the busy line above it); no `PASS`/`FAIL` last line of verify.sh
+  contains the log dir path. (Amends AC13's last-line text.)
+
 ## Security rows that apply
 
 From `rules/security-baseline.md`. Rows 1, 2, 4-12: N/A (no route, UI, data model, payment, upload or AI). Security
@@ -311,6 +393,20 @@ None blocks the build of option A; the defaults apply unless the person says oth
 - **Left to do:** the person's answer to Q1 (card); security threat model; build; tests; AC28 State rows.
 - **Next role must know:** 29 ACs; `scripts/**` protected (label). verify-fixes.test.ts depends on the old fixed log
   paths and must move with AC14.
+
+### security, 2026-12-03 (design)
+
+- **Changed:** `specs/4g/threat-model.md` (new); this brief: section G, AC30-AC43.
+- **Verified:** read `roles/security.md`, `rules/security-baseline.md`, `ORCHESTRATOR.md` 3/3a, this brief,
+  `scripts/verify.sh`, both runner configs, `supabase/config.toml`, `.github/workflows/ci.yml` (Vitest/Playwright run
+  only inside verify.sh in CI). No code written or run.
+- **Rows:** 3 and 13 apply (hygiene, secrets); 14 N/A confirmed; 1, 2, 4-12 N/A confirmed; gate integrity applies.
+- **Findings:** High: T1 (AC1 as written prints the token, so `status` hands out the bypass; fixed by AC30, hash only,
+  never printed); T2 (WSL and Git Bash share a host name, so a live WSL lock looks stale; fixed by AC32). Medium: T3-T11
+  (record injection, breaker race, `GIT_DIR` relocation, secret masking gaps, stack keys, symlinks, restart safety, CI
+  exit codes, orphaned `<cmd>`). Low: T12-T15.
+- **Next role must know:** AC30 amends Definitions "Holder record"/"Holding" and AC1; AC43 amends AC13's last line.
+  Security agrees with the defaults of Q1-Q5. No blocker.
 
 ## Blocked (fill in only when BLOCKED)
 
