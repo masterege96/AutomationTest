@@ -40,11 +40,11 @@ job has its own runner, all of this is invisible and cannot be switched off.
 - **The lock**: one per repository, shared by all its worktrees: it lives under the git common directory
   (`git rev-parse --git-common-dir`), never under `TMPDIR` and never in a tracked path. Taking it must be atomic on
   Linux and on Git Bash for Windows (e.g. `mkdir`); `flock` is not used.
-- **Holder record**: written inside the lock when it is taken: a random token, PID, host name, worktree top-level
+- **Holder record**: written inside the lock when it is taken: the SHA-256 of a random token (AC30; never the token), PID, host name, worktree top-level
   path, start time (UTC, ISO 8601), the command (each `NAME=value` word shown as `NAME=***`), and the run's log dir
   (if any). Never environment values.
-- **Holding**: a process holds the lock when the env var `DB_LOCK_TOKEN` it inherits equals the token in the current
-  holder record. A token that doesn't match the record counts as not holding.
+- **Holding**: a process holds the lock when the SHA-256 of the env var `DB_LOCK_TOKEN` it inherits equals the hash in
+  the current holder record (AC30). A token that doesn't match the record counts as not holding.
 - **Wait bound**: `DB_LOCK_WAIT_SECONDS`, an integer 0-3600, default 600 (Q3). 0 = don't wait.
 - **Busy line**: `database busy: the local test lock is held by pid <pid> on <host> since <time> (<worktree>: <command>)`.
 - **Stale lock**: (a) holder host equals this host and the PID is not running, or (b) the lock exists without a
@@ -67,7 +67,7 @@ repositories (`fs.mkdtemp`, with `git worktree add` for second worktrees) and a 
 
 - [ ] **AC1 (free lock):** Given no lock, When `bash scripts/db-lock.sh run -- <cmd>` runs, Then `<cmd>` runs with
   `DB_LOCK_TOKEN` set, `db-lock.sh status` during the run prints `local test lock: held by pid ...` with every holder
-  record field, the script exits with `<cmd>`'s exit code (0 and non-zero cases), and after it exits the lock is gone
+  record field except the token hash (AC30), the script exits with `<cmd>`'s exit code (0 and non-zero cases), and after it exits the lock is gone
   and `status` prints `local test lock: free`.
 - [ ] **AC2 (second job waits, then busy):** Given the lock is held by a live process and `DB_LOCK_WAIT_SECONDS=2`,
   When a second `run -- <cmd>` starts, Then it prints the busy line once, `<cmd>` never runs, it exits 75 after about
@@ -107,7 +107,7 @@ repositories (`fs.mkdtemp`, with `git worktree add` for second worktrees) and a 
   Then it takes the lock before its first check, holds it until its last line, releases it on every exit (pass, fail,
   SIGINT/SIGTERM), and prints `  (local test lock: taken; logs: <dir>)` before the first check. Given a busy lock past
   the wait bound, Then it runs no check (no `[scope]` line, no `npm run`, no `supabase` call), its last line is
-  `verify.sh: FAIL database busy (held by pid <pid> on <host> since <time>, <worktree>)`, and it exits 1.
+  as in AC43 (no host name, no absolute path), and it exits 1.
 - [ ] **AC14 (per-run log dir):** Given two `verify.sh` runs one after the other, Then each prints its own new log dir
   under `${TMPDIR:-/tmp}`, the database log and every `npm run <script>` log of that run are inside it, the FAIL tails
   verify.sh prints come from that run's files, and no file is written to the old fixed paths
@@ -407,6 +407,13 @@ None blocks the build of option A; the defaults apply unless the person says oth
   exit codes, orphaned `<cmd>`). Low: T12-T15.
 - **Next role must know:** AC30 amends Definitions "Holder record"/"Holding" and AC1; AC43 amends AC13's last line.
   Security agrees with the defaults of Q1-Q5. No blocker.
+
+### orchestrator, 2026-12-03 (SPEC_READY)
+
+- Aligned the brief with security's AC30 and AC43: Definitions "Holder record" and "Holding" now use the token's
+  SHA-256, AC1 excludes the hash from `status`, AC13's busy last line points to AC43.
+- Q1 (option A or B) is on a decision card to the person; the build starts on the default A. If the person picks B,
+  the build stops and the brief goes back to product-spec.
 
 ## Blocked (fill in only when BLOCKED)
 
