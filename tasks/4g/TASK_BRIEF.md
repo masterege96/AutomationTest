@@ -415,6 +415,127 @@ None blocks the build of option A; the defaults apply unless the person says oth
 - Q1 (option A or B) is on a decision card to the person; the build starts on the default A. If the person picks B,
   the build stops and the brief goes back to product-spec.
 
+### devops-cicd, 2026-12-03 (build)
+
+- **Changed:** `scripts/db-lock.sh` (new, executable), `scripts/verify.sh` (lock, per-run log dir, stack-origin
+  check), `vitest.config.ts` (AC23 guard). Not touched: `playwright.config.ts` (AC22 guard is qa-test's),
+  `tests/**`, `package.json`, `supabase/config.toml`, `.github/**`. Commits `d71c905`, `e6f10b6`, `476291e`.
+- **Verified (Linux, by hand, stub `supabase` on `PATH`, temp git repos; no Docker, no stack):** `bash -n` on both
+  scripts; `npm run typecheck` and `npx eslint vitest.config.ts` clean; free/held/busy/wait (W=2 gave rc 75 after
+  2.09 s), bad wait values (rc 2, marker not created), 5 jobs W=0 (1 ran, 4 rc 75), stale same host, other kernel,
+  other host, malformed pid/duplicate field, no record young/future/old, stale lock + 5 jobs W=20 (all ran, no
+  overlap) and W=0 (1 ran), nesting, forged tokens (hash itself, empty, `abc`, newline, `*`, zeros: all rc 75),
+  AC7 token swap (lock left), symlink at lock/breaker (rc 1, sentinel kept), symlink at the origin record (replaced,
+  sentinel kept), record write failure (rc 1, command not run, lock gone), AC34/AC35 inputs (markers not created, no
+  ESC/CR, no secret in record/status), worktree 2 busy, other repo free, `GIT_DIR`/`GIT_COMMON_DIR` (busy), SIGINT
+  130 / SIGTERM 143 (lock kept until the command's marker, then gone), SIGTERM-ignoring command (SIGKILL after
+  10 s), verify.sh: busy with/without `CI`/`--no-db` (rc 1, no `supabase` call), bad `TMPDIR`, unknown origin
+  restart (`status, stop, start, db reset...` all with the lock dir present), CI no record, SIGTERM during
+  `npm run test` (rc 143, lock gone, no orphan node). `bash scripts/db-lock.sh run -- npx vitest run
+  tests/integration/verify-fixes.test.ts tests/integration/app-code-static.test.ts tests/integration/csp.test.ts`:
+  3 files, 218 tests passed; `npx vitest run ...` without the lock: `Error: local test lock not held: ...`.
+  `shellcheck` is not installed here (not run). Full `verify.sh` not run (no stack; CI runs it).
+- **Left to do:** qa-test: tests (below), the AC22 guard in `playwright.config.ts`, the AC27 update of
+  `verify-fixes.test.ts`; AC26 on the person's PC; gates.
+
+**Contract for qa-test** (exact behaviour to test against):
+
+- Paths (all physical, from `git rev-parse --git-common-dir` with `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`,
+  `GIT_INDEX_FILE` unset): lock dir `<common>/local-test-lock` (0700), holder record `<common>/local-test-lock/holder`
+  (0600), breaker `<common>/local-test-lock.breaker`, origin record `<common>/local-stack-origin` (0600). Temp files:
+  `holder.tmp.XXXXXXXXXX` inside the lock dir, `local-stack-origin.tmp.XXXXXXXXXX` next to the origin record.
+- Holder record: exactly these lines, in this order, `key=value`: `token_sha256` (64 hex), `pid` (the `db-lock.sh`
+  process; with verify.sh it is verify.sh's own PID, because verify.sh `exec`s into `db-lock.sh`), `host`
+  (`uname -n`), `os` (`uname -s`), `kernel` (`uname -r`), `worktree` (`pwd -P` of the top level), `started`
+  (`YYYY-MM-DDTHH:MM:SSZ`), `command` (masked, control chars as `?`, words joined by one space, cut at 300 chars),
+  `log_dir` (empty for plain `run`). Malformed = a line without `=`, an unknown or duplicate key, a missing key, `pid`
+  not `^[1-9][0-9]{0,9}$`, `token_sha256` not 64 hex, `started` not the format above, a symlink or non-file at
+  `holder`. The guard applies the same rules.
+- Fake a dead PID: write a record with `pid=999999` (or a PID of a process you started and waited for) and this
+  host's `uname -n/-s/-r`. Fake another host: same but change `host`, or keep the host and change `kernel` (AC32).
+  No record: `mkdir` the lock dir and set its mtime (`utimesSync`) to now-120 s (stale), now-10 s (held) or
+  now+3600 s (held).
+- Make the record write fail (AC32): `bash -c 'ulimit -f 0; trap "" XFSZ; exec bash <script> run -- <cmd>'` (file
+  size limit 0, so writing the record fails with EFBIG). Expected: stderr `could not write the local test lock record
+  in <lock>; nothing was run`, exit 1, `<cmd>` not run, lock dir gone.
+- Output streams: `run` and `restart-stack` busy/stale/WARN/error lines go to **stderr** for `run` and to
+  **stdout** for `restart-stack` and `status`; in verify.sh everything is on stdout.
+- Exact lines:
+  - `local test lock: free` / `local test lock: held by pid <pid> on <host> since <time> (held for <n> s|<n> min)`,
+    then `  host:      <host> (<os> <kernel>)`, `  worktree:  <path>`, `  command:   <cmd>`,
+    `  log dir:   <dir|none>`, optional `  stale: ...` / `  the holder is on another host ...` note; malformed:
+    `local test lock: held` + `  malformed holder record; remove <lock path> by hand if no job is running`; no record:
+    `local test lock: held (no holder record yet; taken <n> s ago)`. Always `  lock path: <lock path>` and a
+    `local stack origin: ...` line. `status` exits 0 (1 for a symlink/non-dir at the lock or breaker path).
+  - Busy (AC2, the Definitions line plus the age, AC42): `database busy: the local test lock is held by pid <pid> on
+    <host> since <time> (<worktree>: <command>); held for <age>`. Malformed: `database busy: the local test lock is
+    held (malformed holder record; remove <lock path> by hand if no job is running)`; no record: `database busy: the
+    local test lock is held (no holder record yet)`. Printed once, when the wait ends; exit 75.
+  - verify.sh busy: the busy line, an empty line, then `verify.sh: FAIL database busy (held by pid <pid> since
+    <time>, worktree <base name>)` (malformed: `... (held by an unknown job: malformed holder record)`, no record:
+    `... (held by an unknown job)`), exit 1.
+  - Stale: `removed a stale local test lock (pid <pid> on <host>, <worktree>, since <time>)` or
+    `removed a stale local test lock (no holder record, older than 60 seconds)`.
+  - AC7: `the local test lock was replaced by another job while this one ran; left it in place: <lock>`.
+  - AC38: `the local test lock path is a symlink: <path>; remove it by hand` (verify.sh adds an empty line and
+    `verify.sh: FAIL the local test lock path is a symlink`), exit 1.
+  - AC4: `usage error: DB_LOCK_WAIT_SECONDS must be a whole number of seconds from 0 to 3600`, exit 2 (also from
+    verify.sh: that run exits 2 with this line; nothing runs). Unset or empty = 600. `0005` is accepted as 5.
+  - verify.sh: second line `  (local test lock: taken; logs: <dir>)`; a verify.sh called by a job that already holds
+    the lock prints `  (local test lock: held by the calling job; logs: <its own new dir>)`.
+  - verify.sh log dir: `${TMPDIR:-/tmp}/verify.XXXXXXXXXX`; files `verify-db.log`, `verify-<script>.log` (e.g.
+    `verify-build.log`, `verify-test:e2e.log`). Build marker unchanged (`${TMPDIR:-/tmp}/verify-build-mark.XXXXXX`).
+    No log dir: last line `verify.sh: FAIL could not create a log dir`, exit 1.
+  - `[database]`: `  (local stack started from <path>)`, `  (restarted the local stack: it was started from <path |
+    an unknown place>)` (after `stop`, `start`), `  (local stack started by the CI workflow in this checkout)`.
+  - AC19: `WARN local stack was started from <path | an unknown place>; restart it with: bash scripts/db-lock.sh
+    restart-stack` (verify.sh `--no-db`: stdout under `[database]` after the SKIP line; `run`: stderr before
+    `<cmd>`). Not printed when the origin is acceptable, when `supabase status` exits non-zero, or with `CI=true` and
+    no origin record. A nested `run` (holding) prints nothing.
+  - `restart-stack`: success `restarted the local stack from <worktree>`, exit 0; failed start:
+    `restart-stack: the local stack could not start; last 20 lines of the CLI output (<log>):` + the tail, exit 1.
+- `supabase` lookup (script and verify.sh): `supabase` on `PATH`, else `npx --no-install supabase`. Calls made:
+  `run` (not nested, not `--verify`): `status` only when the origin is not acceptable; verify.sh `--no-db`: same
+  `status` call (so a fixture **with a `supabase/` dir** and no origin record now logs `status` before
+  `status -o env`; fixtures without `supabase/` are unchanged); verify.sh with DB: `status`, then (restart) `stop`,
+  `start`, then `db reset`, `test db`, `db lint ...`; `restart-stack`: `stop`, `start`. The origin check never calls
+  `status -o env`.
+- Signals: `run` forwards SIGTERM (SIGINT: SIGINT then SIGTERM; SIGHUP: SIGHUP) to `<cmd>` **and its descendants**
+  (snapshot from `ps -e -o pid= -o ppid=`, MSYS `ps` fallback), waits up to 10 s, SIGKILLs what is left, then
+  releases; exit 130/143/129.
+
+**Interpretations (devops-cicd's choice within the ACs):**
+
+1. Extra subcommands for verify.sh: `run --verify --log-dir <dir>`, `held`, `stack-origin`, `record-origin`,
+   `origin-warn`; documented in the header/usage. None skips or moves the lock. verify.sh gained `--log-dir` (used
+   only when the run already holds the lock; otherwise a new dir is made). No new env var.
+2. verify.sh takes the lock by `exec`ing `db-lock.sh run --verify ... -- bash verify.sh --log-dir <dir> ...`; holding
+   is detected only via `DB_LOCK_TOKEN` (`held`).
+3. Token is 256 bits (64 hex). Age format `<n> s` under 120 s, else `<n> min`; appended to the busy line after `; `
+   so the Definitions text stays a prefix.
+4. "No readable holder record" (stale rule b) = no `holder` file; a `holder` that exists but can't be parsed is
+   malformed (held, never removed, AC32).
+5. Acceptable origin also needs an absolute recorded path and an existing `supabase/config.toml` under it.
+   `stack-origin` prints `unknown` for a malformed/symlinked origin record (treated like "an unknown place", but
+   AC21's CI exception applies only to `none` = no record).
+6. AC24 vs AC39: the "can't catch" list says "a raw supabase CLI call typed outside this script (`npx supabase` with
+   start, stop or a database reset)" so the file contains no `db reset` text (AC39 static grep). See
+   `tasks/4g/lessons.md` L4g.1.
+7. A stale breaker (>60 s) is removed with `rm -rf "${BREAKER:?}"` then retaken; two jobs racing on a dead breaker
+   can both proceed to the re-read, but lock removal still needs the byte-identical record (AC33 holds).
+8. The guard in `vitest.config.ts` finds the git common dir by reading `.git` / `gitdir:` / `commondir` from
+   `process.cwd()` upwards (no git call, no env var but `DB_LOCK_TOKEN`); qa-test can copy it into
+   `playwright.config.ts` with the Playwright message.
+
+**qa-test must test:** AC1-AC43 per the brief and the contract above (signal ACs on Linux). Specifically:
+`verify-fixes.test.ts` AC6 (`existsSync(join(BASH_TMP, "verify-build.log"))`) currently passes only because old
+`/tmp/verify-*.log` files exist on this machine; move it and the header comment to the log dir verify.sh prints
+(AC14, AC27). The static greps: both scripts contain no `eval`/`source`, no `--no-backup`, `--all`, `--project-id`,
+`docker volume`, `docker rm`; `db-lock.sh` no `db reset`, `supabase.co`, `--linked`, `--db-url`,
+`SUPABASE_ACCESS_TOKEN`; only `DB_LOCK_TOKEN` and `DB_LOCK_WAIT_SECONDS` as `DB_LOCK_` names (verify.sh's variable
+is `LOCK_SCRIPT`). Under CI, the test process inherits verify.sh's `DB_LOCK_TOKEN`; tests that need a free lock must
+use their own temp repo (the real repo's lock is held by CI's verify.sh).
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
