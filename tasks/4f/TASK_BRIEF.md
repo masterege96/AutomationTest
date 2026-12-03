@@ -574,6 +574,71 @@ None blocks the build; the defaults apply unless the person says otherwise befor
 - **Left to do:** qa-test (`tests/integration/prod-auth.test.ts`); the orchestrator on the scope failure for
   `specs/4f/threat-model.md`; gates; the person's label for `scripts/**` and `rules/**`.
 
+### qa-test, 2026-12-03
+
+- **Changed:** `tests/integration/prod-auth.test.ts` (new, 246 tests), this entry. No `specs/4f/test-plan.md`: not in this
+  brief's Allowed paths, so the coverage map is below. `scripts/prod-auth.mjs` and `auth.json` not touched.
+- **How:** in-process `main(deps)` per the devops-cicd contract (mocked `fetch` that records every call and flags any
+  URL/method/header outside AC15/AC35; global `fetch` stubbed to throw; fake TTY = `PassThrough` + `setRawMode` spy;
+  clean `env`, `execArgv: []`). CLI entry spawned with `node`, an env holding only PATH/HOME/TEMP-type vars and a fresh
+  `fs.mkdtemp` cwd; crash/SIGINT/end-to-end runs use a temp wrapper that replaces `globalThis.fetch`, sets
+  `process.argv[1]` and imports the script. Fixture tokens `sbp_` + 40 hex and 20-letter refs generated per run (ref
+  checked not to be a substring of the password sets, the script or auth.json). Every in-process run asserts: no token,
+  no 8-char token slice, no `Bearer <token>`, no ref in the output (AC14, AC10), and no AC15/AC35 violation.
+- **Verified:** `npx --no-install vitest run tests/integration/prod-auth.test.ts tests/integration/auth-config.test.ts`
+  (Node 24.11.0): ` Test Files  1 failed | 1 passed (2)` / `      Tests  3 failed | 264 passed (267)` (prod-auth: 243
+  pass, 3 fail = the bug below; auth-config: 21 pass). `tsc --noEmit` and ESLint clean on the new file. Mutation check
+  (temporary edits to the script, reverted with `git checkout`, tree clean): `redirect: "follow"`, PATCH body = all
+  rows, AC37 guard off, `rate_limit_verify` bound 1..6, error message appended to the crash line, AC11 guard off, block
+  time format changed: each one made extra tests fail.
+- **Bug found (owner devops-cicd), AC41 on the CLI entry's own exits:** `bail()` in the CLI entry
+  (`scripts/prod-auth.mjs`, the `uncaughtException`/`unhandledRejection`/`SIGINT` handlers, ~lines 786-799) prints only
+  `FAILED: unexpected error (<Name>)` or `Aborted. Nothing was changed.` and exits; the AC41 reminder is held in
+  `main`'s local `revokeLine`, so a crash or Ctrl+C (SIGINT, e.g. at the cooked-mode `Type yes` prompt or while a request
+  is pending) **after the token was read** ends without `The token is still set in this window: ...` /
+  `Revoke the token now (Dashboard > Access Tokens).` AC41 requires it on every run that read the token. Failing tests:
+  `AC41 (CLI entry): after an uncaught error once the token was read, the reminder is the last line`, the same for
+  `rejection`, and `AC41 + AC35 (CLI entry): Ctrl+C (SIGINT) while the request is pending: Aborted, then the reminder
+  last`. Suggested fix: keep the reminder in `state` (e.g. `state.revokeLine`, set where `revokeLine` is set) and have
+  `bail` print it after its line. No token leaks on these paths (asserted).
+- **AC coverage (test names start with the AC):** AC1 (JSON, secret/email/URL/ref scan + negative control, branch diff:
+  auth.json added, no migrations/tests/seed/config.toml), AC2 (16 keys, values, units, paths, item/run, types), AC3
+  (+ negative control), AC4 (descriptions, 16 API key names and the 3 password sets searched in
+  `node_modules/@supabase/cli-<os>-<arch>[-musl]/bin/supabase[.exe]` as bytes, binary package 3.2.0; negative control),
+  AC5 (config.toml mapping incl. `letters_digits`/inverted, "no local value": `password_hibp_enabled`,
+  `external_phone_enabled`; exception note accepted; negative controls), AC6, AC7 (3.3.0, 3.1.9, unreadable x2, both
+  modes; real 3.2.0 passes), AC8 (other value, missing, null, `"5"`, `1` for true, 5.5; check and apply; count),
+  AC9 (8 causes; real file passes), AC10 (9 bad-ref forms, unknown flag, positional, both modes, base-URL flag; CLI
+  entry), AC11 (4 vars x 5 values incl. empty, in-process and CLI entry; no `.github/` file names `prod-auth`), AC12
+  (env, hidden prompt with raw mode on/off, no TTY, no `setRawMode`, pipe + `.env` in cwd ignored, 5 token-argument
+  forms), AC13 (6 prompt + 3 env forms), AC14 (every run + 401/403/404/429/500/network/invalid JSON for prompt and env;
+  CLI runs write no file; no write/child-process imports; negative control), AC15 (+ env base-URL vars ignored, only 4
+  env vars read; negative control on the mock), AC16, AC17, AC18 (6 paths; negative control), AC19 (table, count,
+  prompt, 7 non-yes answers, 3 yes line ends, no TTY in-process and CLI, 5 skip flags), AC20, AC21 (PATCH 500/403,
+  partial re-read), AC22, AC23 (readFileSync spy: only auth.json, CLI package.json, the script; never config.toml),
+  AC24, AC25, AC26, AC27 (rule 4 and auth row texts; branch diff = only those 2 lines), AC28 (auth-config.test.ts
+  unchanged and run; no token/JWT/key literal in auth.json or the test file, negative control), AC33 (6 cases, values
+  hold the token; negative controls; CLI entry `--no-warnings` and `NODE_DEBUG`), AC34 (7 bad forms x prompt/env; 3 good
+  forms with line ends), AC35 (apiRequest asserts origin/path for 5 bad refs + bad method; one `fetchImpl(` call
+  site; 302; redirect error; timeout; error with token in message/stack/cause=Request; internal throw; Ctrl+C at the
+  prompt; echo restored; CLI uncaught/rejection print only the name), AC36 (allowlist = AC2 keys = T5 bounds, frozen;
+  53 edge cases: each allowed edge passes, one step weaker and below-min refuse, 4.5, the 3 password sets; 6 forbidden
+  keys and 2 weaker targets via `main`), AC37 (3 changes, second GET failing), AC38 (other fields count, re-read
+  500/429/network/timeout -> `unknown`, PATCH timeout), AC39 (script and auth.json hashes, injected `scriptBytes`, no
+  path/home/user/host), AC40 (only `node:` imports, no `import()`/`require`, URLs from `import.meta.url`; decoy
+  auth.json and CLI package in cwd not used, end-to-end CLI run exit 0), AC41 (env/prompt line before the block, last
+  on 10 refusal/failure paths, absent when no token was read; CLI entry exits: failing, bug above).
+- **Not covered:** AC29-AC32 (live, the person). AC28's "required checks green on the final head" and the gitleaks
+  run itself (CI; gitleaks isn't installed here; the static literal scan stands in). Conditional skips:
+  the AC1/AC27/AC28 git-diff tests skip only when `origin/main` is missing (CI uses fetch-depth 0; they ran here);
+  the SIGINT test skips on Windows (no POSIX signals); CI is Linux. AC4 needs the platform binary in `node_modules`
+  (fails, not skips, without it). Real-terminal echo and Ctrl+C in raw mode are proven with the fake TTY only.
+- **Notes:** (1) A non-integer target (4.5) is refused as `target has an unsupported type`, not "weaker"; accepted as a
+  refusal. (2) The confirm prompt is followed directly by the next output line (the real terminal echoes the Enter);
+  the tests split there. (3) devops-cicd interpretation (1) (no block after an AC8 refusal, abort or AC37) is what the
+  tests assert. (4) `vitest.config.ts` "ESM syntax in a file loaded as CommonJS" warning is pre-existing.
+- **Left to do:** devops-cicd fixes the AC41 CLI-entry bug (then these 3 tests pass unchanged); security gate.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
