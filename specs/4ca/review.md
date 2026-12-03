@@ -141,3 +141,28 @@ resolved or accepted before merge.
 - Test quality: the new tests run the shell taken from `gate.yml`'s own text (outputs, read time) and run
   `gate-report.sh` against a stub `gh` that records every call. The abuse cases (output injection, NUL, token or PEM
   in the environment, a check from another head, run or attempt) really attack. No test was skipped or weakened.
+
+## Re-review, 2026-12-03 (after the test rename, head `af32df3`)
+
+Scope: `git diff f9ab186..HEAD`, two commits. Result unchanged: **APPROVE**.
+
+- `a6b1e08` (test): `TOKEN_SHA` becomes `PINNED_ACTION_COMMIT` in `tests/integration/gate-yml.ts:15` and its three
+  users (`gate-app.test.ts`, `gate-check.test.ts`, `gate-spoof.test.ts`). It is a pure rename for gitleaks.
+  - The value is still `f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc`, the v3.4.0 commit checked above.
+  - Every assertion is unchanged.
+  - No `TOKEN_SHA` is left in `tests/`, `scripts/` or `.github/`.
+  - Re-run through `scripts/db-lock.sh`: `gate-app` 108/108, `gate-check` 85/85, `gate-spoof` 308/308.
+  - `tsc --noEmit` and eslint on the four files are clean.
+  - Because this is a test (code) change after the first review, this re-review and security's re-gate are required
+    (ORCHESTRATOR 3a).
+- `af32df3` (tasks only):
+  - **Finding 1 resolved:** `tasks/4g/TASK_BRIEF.md:5` reads `DONE (PR #30, 491996d)`.
+  - **Finding 2 resolved:** `tasks/4c/TASK_BRIEF.md:5` reads `DONE (PR #21, 34fcc34; live AC29-AC31 in
+    live-checks.md)`, and the new orchestrator Handoff entry names PR #22, 2026-11-27, all pass, and app 15368 for
+    AC30.
+  - **Finding 8 resolved:** `tasks/4ca/TASK_BRIEF.md:5` reads `IN_REVIEW`.
+  - `bash scripts/board.sh` shows 4c and 4g as DONE and 4ca as IN_REVIEW.
+- **Finding 3:** this approval stays conditional on security accepting the widened R4 (leftover `pending` App check)
+  in writing in `specs/4ca/security-gate.md`. The fixes are accepted as 4cb candidates (coordinator, 2026-12-03).
+- **Finding 4:** accepted as an addition to the live checks (AC27/AC33). P5 waits for it.
+- **Findings 5, 6, 7 and 9:** accepted as 4cb candidates; nits only.
