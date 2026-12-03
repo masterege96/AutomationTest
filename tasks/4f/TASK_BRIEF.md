@@ -228,25 +228,89 @@ person's, after merge.
   R6 (b)) is the live proof of the write path; its decision file records the block. Until then the write path is
   proven by AC19-AC22 with a mocked API only.
 
+### I. Added by security (Design, 2026-12-03; `specs/4f/threat-model.md`)
+
+Tested like AC1-AC28: Vitest, mocked `fetch`, generated fixture tokens (format `sbp_` + 40 hex), no network.
+
+- [ ] **AC33 (Node settings, added by security):** Given any of `NODE_DEBUG` (not empty), `NODE_OPTIONS` (not empty),
+  `NODE_TLS_REJECT_UNAUTHORIZED` (set to anything but `1`) or a non-empty `process.execArgv`, When the script starts,
+  Then it prints `REFUSED: Node settings that can expose the token are set (<names>); run it in a fresh window
+  without them`, naming the variables (`execArgv` for flags), never their values, and exits 1 before reading a token.
+  Spawned test runs unset these except in the AC33 tests.
+- [ ] **AC34 (token format, added by security):** Given a token (prompt or env var) that does not match
+  `^sbp_(oauth_|v0_)?[a-f0-9]{40}$` (the pinned CLI 3.2.0's own check), after trimming only the line end, Then it
+  prints `REFUSED: that is not a Supabase access token (sbp_...)` without the value, sends no request and exits 1.
+  (Covers a pasted DB password, JWT or service key, and bracketed-paste or escape characters.)
+- [ ] **AC35 (requests and crash output, added by security):** Given every request, Then it goes through one function
+  that asserts the URL's origin is exactly `https://api.supabase.com` and its path exactly
+  `/v1/projects/<ref>/config/auth`, and passes `redirect: 'error'` and a timeout signal. A 3xx, a redirect error or a
+  timeout is `FAILED: <short reason>`, exit 1, no retry. The script never prints an error object, `stack`, `cause`,
+  `Request`/`Response` object or response body; `uncaughtException` and `unhandledRejection` print `FAILED: unexpected
+  error (<error name>)` and exit 1; the terminal's echo is restored on every exit, including Ctrl+C.
+- [ ] **AC36 (key allowlist and weakest values, added by security):** Given `auth.json`, Then every managed key is in
+  the script's fixed allowlist (the 16 keys of AC2) and its `target` is within the script's bound for that key
+  (threat model T5 table: e.g. `rate_limit_verify` 1..5, `password_min_length` 12..72, `mailer_autoconfirm` `false`).
+  Otherwise `REFUSED: auth.json is not valid: <key> is not allowed` / `<key> target is weaker than allowed`, exit 1
+  before any request. Loosening a bound or adding a key is a change to the script (protected path).
+- [ ] **AC37 (re-read before the write, added by security):** Given the person typed `yes`, Then the script GETs once
+  more before the PATCH; if any managed key differs from the first GET, it prints `REFUSED: production changed while
+  waiting for yes; nothing was changed`, sends no PATCH and exits 1. (Request order in apply: GET, GET, PATCH, GET;
+  AC20's "exactly one PATCH" stands.)
+- [ ] **AC38 (outside the file, unknown state, added by security):** Given an apply, Then the script compares the
+  non-managed fields of the first and the final GET in memory and prints only `other settings changed during the run:
+  <n>`; `n > 0` makes the result `FAILED`. Given the re-read fails (any error or non-2xx) after a PATCH was sent or
+  timed out, Then `after` is `unknown` for every key, the result is `FAILED`, and it prints `production state unknown:
+  run the check mode again before anything else`; exit 1, no retry.
+- [ ] **AC39 (provenance, clean record, added by security):** Given the decision block (AC24), Then it also holds the
+  first 12 hex characters of the sha256 of `scripts/prod-auth.mjs`, and it contains no file system path, user name
+  or computer name. The orchestrator compares both hashes with `main` before committing the decision file (adds to
+  AC30).
+- [ ] **AC40 (dependencies and fixed paths, added by security):** Given the script, Then every import specifier starts
+  with `node:`; the CLI version for AC7 is read from `node_modules/supabase/package.json` with `fs.readFileSync` and
+  `JSON.parse` (nothing from `node_modules` is imported, required or run); `auth.json` and that file are located from
+  `import.meta.url`, so neither the working directory nor any flag or env var changes which files are used.
+- [ ] **AC41 (env var leftover, added by security):** Given the token came from `SUPABASE_ACCESS_TOKEN`, Then every run
+  that read the token (success, refusal, failure) prints `The token is still set in this window:
+  close it, or run Remove-Item Env:SUPABASE_ACCESS_TOKEN (PowerShell) / set SUPABASE_ACCESS_TOKEN= (cmd). Revoke the
+  token now.`; given it came from the prompt, `Revoke the token now (Dashboard > Access Tokens).` The line comes
+  right before the decision block (AC24's block stays last), or last when no block is printed.
+
 ## Security rows that apply
 
-From `rules/security-baseline.md`; security confirms in Design (`specs/4f/threat-model.md`).
+From `rules/security-baseline.md`; confirmed by security in Design, 2026-12-03 (`specs/4f/threat-model.md` section 2;
+answers to items a-d in its T3, T9, T4, T8). Rows 1-8 and 10-12: N/A (no route, UI, data, payment, upload or AI).
+AC33-AC41 are added by security (section I).
 
-- [ ] Row 13 (secrets): AC1, AC12-AC15, AC18, AC24, AC30, AC31. abuse test: AC14 (token never in any output path),
-  AC18 (secret fields of the GET response never printed).
-- [ ] Row 9 (guess the login code): the managed rate limits, OTP length and expiry are row 9's controls. AC3, AC4, AC8
-  stop a repeat of L24 (wrong unit, or overwriting a value nobody expected). abuse test: AC8's four causes; AC20 (no
-  key outside the file is ever written).
-- [ ] Production-access control (AGENT_RULES 4, 12-14, not a numbered row): AC11, AC19 (no non-interactive write),
-  AC23 (no `config push`), AC15 (fixed host).
-- Security, please also check in Design: (a) the least token the person can create for check and for apply
-  (CLI 3.2.0 names the scopes `auth_config_read` and `auth_config_write`; whether the dashboard offers scoped,
-  expiring tokens is not verified by an agent); (b) whether a `fetch` error object or a redirect can carry the
-  `Authorization` header into output; (c) the AC11 guard is not a boundary: an agent with a token could unset the env
-  vars, so AGENT_RULES 12-14 stay the control; (d) the decision block goes into a public repo (AC24, AC30).
+- [ ] **Row 13 (secrets):** controls AC1, AC12-AC15, AC18, AC24, AC30, AC31, AC33, AC34, AC35, AC39, AC41.
+  **Abuse tests:** AC14 (fixture token, its 8-character slices and the header value appear in no output of any path:
+  401/403/404/429/500, network error, invalid JSON, PATCH failure, crash); AC35 (a thrown error whose message, stack
+  and `cause` hold the token leaks nothing; a 302 is `FAILED` with no second request); AC33 (`NODE_DEBUG`,
+  `NODE_TLS_REJECT_UNAUTHORIZED=0`, `NODE_OPTIONS`, `execArgv` each refused, values never printed); AC34 (a non-`sbp_`
+  secret, e.g. a JWT-shaped string, is refused and never sent); AC18 (secret fields of the GET response never
+  printed); AC39 (the block holds no ref, host, path or user name).
+- [ ] **Row 9 (guess the login code):** the managed rate limits, OTP length and expiry and password policy are row 9's
+  production controls. Controls AC3, AC4, AC7, AC8, AC20, AC36, AC37, AC38. **Abuse tests:** AC8's four causes; AC20
+  (no key outside the pending set is ever in the PATCH body); AC36 (each bound: the allowed edge passes, one step weaker
+  is refused; `hook_custom_access_token_uri`, `smtp_host`, `site_url` and an unknown key in the managed list are
+  refused); AC37 (production changed between the first GET and `yes`: no PATCH).
+- [ ] **Row 14 / production access (AGENT_RULES 4, 12-14):** controls AC11 (accident guard only, not a boundary: the
+  real control is that no agent or CI ever holds a token, threat model T4), AC15, AC19, AC23, AC35, AC39, AC40.
+  **Abuse tests:** AC11 (each env var refuses before a token is read; no `.github/` file names `prod-auth`); AC19
+  (`yes` piped, `y`, `YES`, empty, EOF: no PATCH); AC15/AC35 (every request's origin and path are the pinned ones,
+  `redirect: 'error'`); AC23/AC40 (no `child_process`, only `node:` imports, no module loaded from `node_modules`).
+- **Items a-d (answered in the threat model):** (a) least token: GET needs `auth_config_read`; PATCH needs
+  `auth_config_write`, listed together with `project_admin_write` in the pinned CLI's permission map; the dashboard's
+  offer is unverified; even a read token reads project secrets, so revoke after a check too (T3, conditions C1-C3).
+  (b) no redirect is ever followed (`redirect: 'error'`), no error object is ever printed (AC35). (c) confirmed: AC11
+  is a speed bump; AGENT_RULES 12-14 and "no token outside the person's prompt" are the control. (d) the block is
+  public-safe with AC24 + AC39; AC30 stays.
+- **Person's steps:** the orchestrator adds threat model conditions C1-C5 (prompt not env var, never `setx`, least and
+  shortest token, no agent connected to the PC while the token exists, clear clipboard history, paste text not a
+  screenshot, compare `current -> new` with the PR before `yes`) to "After merge" before the steps are used.
 - **Merge-gate note:** `scripts/**` and `rules/**` are protected paths: the PR needs the person's
   `framework-change-approved` label, applied after the last push that changed a protected file (agents never add it,
-  AGENT_RULES 18a). `supabase/production/**` is not a protected path.
+  AGENT_RULES 18a). `supabase/production/**` is not a protected path; AC36 makes weakening a value or adding a key a
+  `scripts/**` change (label) until it is (Q4).
 
 ## Scope
 
