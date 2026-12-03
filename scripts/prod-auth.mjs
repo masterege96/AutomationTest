@@ -488,9 +488,9 @@ export async function main(deps = {}) {
   state.rawMode = false;
   state.patchSent = false;
   const out = (line = "") => stdout.write(`${line}\n`);
-  let revokeLine = null; // AC41: set once the token was read
+  state.revokeLine = null; // AC41: set once the token was read (the CLI entry prints it on crash and Ctrl+C)
   const finish = (code) => {
-    if (revokeLine) out(revokeLine);
+    if (state.revokeLine) out(state.revokeLine);
     return code;
   };
 
@@ -571,7 +571,7 @@ export async function main(deps = {}) {
     if (typeof envToken === "string" && envToken !== "") {
       out(MSG.tokenFromEnv);
       rawToken = envToken;
-      revokeLine = MSG.revokeEnv;
+      state.revokeLine = MSG.revokeEnv;
     } else {
       if (!canHidePrompt(stdin)) {
         out(MSG.refusedNoTerminalToken);
@@ -597,7 +597,7 @@ export async function main(deps = {}) {
         return EXIT.FAIL;
       }
       rawToken = r.eof ? "" : r.line;
-      revokeLine = MSG.revokePrompt;
+      state.revokeLine = MSG.revokePrompt;
     }
     const t = tokenProblem(rawToken);
     rawToken = undefined;
@@ -649,8 +649,8 @@ export async function main(deps = {}) {
       out(notManagedLine);
       out(MSG.noChangeCheck);
       if (pending.length > 0) out(MSG.pendingCheck(pending.length));
-      if (revokeLine) out(revokeLine);
-      revokeLine = null;
+      if (state.revokeLine) out(state.revokeLine);
+      state.revokeLine = null;
       for (const l of block(pending.length > 0 ? "pending" : "no change", sameRows)) out(l);
       return pending.length > 0 ? EXIT.PENDING : EXIT.OK;
     }
@@ -662,8 +662,8 @@ export async function main(deps = {}) {
       for (const r of rows) out(row([r.key, r.unit, fmt(r.current), r.state]));
       out(notManagedLine);
       out(MSG.nothingToChange);
-      if (revokeLine) out(revokeLine);
-      revokeLine = null;
+      if (state.revokeLine) out(state.revokeLine);
+      state.revokeLine = null;
       for (const l of block("no change", sameRows)) out(l);
       return EXIT.OK;
     }
@@ -713,8 +713,8 @@ export async function main(deps = {}) {
       out(row(["key", "unit", "before -> after", "result"]));
       for (const r of unknownRows) out(row([r.key, r.unit, `${r.before} -> unknown`, "unknown"]));
       out(MSG.failedKeys(rows.length));
-      if (revokeLine) out(revokeLine);
-      revokeLine = null;
+      if (state.revokeLine) out(state.revokeLine);
+      state.revokeLine = null;
       for (const l of block("FAILED", unknownRows)) out(l);
       return EXIT.FAIL;
     }
@@ -733,8 +733,8 @@ export async function main(deps = {}) {
     const notAtTarget = afterRows.filter((r) => !r.ok).length;
     const failed = !patch.ok || notAtTarget > 0 || others > 0;
     if (failed) out(MSG.failedKeys(notAtTarget));
-    if (revokeLine) out(revokeLine);
-    revokeLine = null;
+    if (state.revokeLine) out(state.revokeLine);
+    state.revokeLine = null;
     for (const l of block(failed ? "FAILED" : "applied", afterRows)) out(l);
     return failed ? EXIT.FAIL : EXIT.OK;
   } catch (e) {
@@ -775,7 +775,7 @@ function isCliEntry() {
 }
 
 if (isCliEntry()) {
-  const state = { rawMode: false, patchSent: false };
+  const state = { rawMode: false, patchSent: false, revokeLine: null };
   const restoreEcho = () => {
     try {
       if (process.stdin.isTTY && typeof process.stdin.setRawMode === "function") process.stdin.setRawMode(false);
@@ -786,7 +786,9 @@ if (isCliEntry()) {
   const bail = (line) => {
     restoreEcho();
     try {
-      process.stdout.write(`\n${line}\n`);
+      // AC41: the revoke reminder (a fixed MSG text, never token-derived) stays the last line.
+      const reminder = state.revokeLine === MSG.revokeEnv || state.revokeLine === MSG.revokePrompt ? state.revokeLine : null;
+      process.stdout.write(`\n${line}\n${reminder ? `${reminder}\n` : ""}`);
     } catch {
       // ignore
     }

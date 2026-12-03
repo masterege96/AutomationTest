@@ -639,6 +639,15 @@ None blocks the build; the defaults apply unless the person says otherwise befor
   tests assert. (4) `vitest.config.ts` "ESM syntax in a file loaded as CommonJS" warning is pre-existing.
 - **Left to do:** devops-cicd fixes the AC41 CLI-entry bug (then these 3 tests pass unchanged); security gate.
 
+### devops-cicd, 2026-12-03 (fix AC41)
+
+- **Changed:** `scripts/prod-auth.mjs` only. The AC41 reminder now lives in `state.revokeLine` (set once the token is
+  read, cleared once printed before the decision block), not a local in `main`. The CLI entry's `bail()`
+  (uncaughtException, unhandledRejection, SIGINT) prints its own line, then that reminder as the last line. It prints
+  only when the value is one of the two fixed `MSG` texts, so nothing token-derived is ever printed.
+- **Verified:** `npx --no-install vitest run tests/integration/prod-auth.test.ts tests/integration/auth-config.test.ts`:
+  `Test Files  2 passed (2)`, `Tests  267 passed (267)`. ESLint clean. Tests not edited.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
