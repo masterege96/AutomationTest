@@ -1,13 +1,25 @@
-Result: CHANGES_REQUESTED
+Result: APPROVE
 
-# Code review: task 4fa (PR #28, branch `chore/4fa-close-4f`, base `origin/main` `2fe2656`)
+# Code review: task 4fa, round 2 (PR #28, branch `chore/4fa-close-4f`, base `origin/main` `2fe2656`)
 
-Reviewed `git diff origin/main...HEAD` (head `5ee9662`, 10 files, documentation only) against
-`tasks/4fa/TASK_BRIEF.md` AC1-AC5, ORCHESTRATOR.md sections 3, 3a and 8.
+## Round 2 (head `96de7c5`)
+
+- **Finding 1 (blocker): resolved.** `96de7c5` adds a fenced block under "Allowed paths" in
+  `tasks/4fa/TASK_BRIEF.md` (the decision file, `specs/4fa/security-gate.md`, `specs/4fa/review.md`) and a handoff
+  note. Re-run locally: `bash scripts/verify.sh --no-db` prints `PASS  all changed files are inside the allowed paths`.
+  The coordinator reports the only local FAIL is `npm run test:e2e`, which needs the local stack and browsers; CI must
+  show `verify` green before merge (AC5).
+- Since round 1 (`5ee9662`), the only changes are the two gate files and `tasks/4fa/TASK_BRIEF.md`, all non-code under
+  ORCHESTRATOR 3a, so the security gate (`1028859`) is not stale. `board.sh` and `lessons.sh` still exit 0 (7 open,
+  L4f.3 listed, L24 gone).
+- **Finding 2 (nit):** unchanged, accepted; it is tracked as L4f.3.
+- No new findings.
+
+## Round 1 (head `5ee9662`), kept for the record
 
 ## Findings
 
-### 1. blocker: `verify` will fail its scope check (AC5 "CI green" not met)
+### 1. blocker (resolved in round 2): `verify` will fail its scope check (AC5 "CI green" not met)
 
 - **Where:** `tasks/4fa/TASK_BRIEF.md:40-41` (Scope, "Allowed paths").
 - **What:** the brief has no fenced block under "Allowed paths". `scripts/verify.sh:76-79` reads the first fenced
