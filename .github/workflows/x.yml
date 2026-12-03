@@ -9,4 +9,5 @@ jobs:
     steps:
       - env:
           K: ${{ secrets.GATE_APP_PRIVATE_KEY }}
-        run: if [ -n "$K" ]; then echo "key present: yes"; else echo "key present: no"; fi
+        run: |
+          if [ -n "$K" ]; then echo "key present = yes"; else echo "key present = no"; fi
