@@ -52,6 +52,7 @@ MODE=""          # run | verify | restart | status
 OUT_FD=2         # where this script's own messages go (stdout for verify mode, status and restart-stack)
 OWN=0            # 1 while this process holds the lock it took
 BREAKER_OWN=0
+RECORD_WRITTEN=0  # 1 once this job's holder record is in place
 MY_HASH=""
 TOKEN_RE='^[0-9a-f]{32,128}$'
 HASH_RE='^[0-9a-f]{64}$'
@@ -212,6 +213,7 @@ write_record() {   # $1 = masked command, $2 = log dir; temp file in the lock di
     || return 1
   chmod 600 "$tmp" 2>/dev/null
   mv -f -- "$tmp" "$HOLDER" || return 1
+  RECORD_WRITTEN=1
 }
 
 # Masked copy of a command for the record (AC35): NAME=value -> NAME=***, URL userinfo -> ***, words with "bearer" or
@@ -370,6 +372,11 @@ release() {     # only a lock whose record still carries this job's token hash (
   read_record
   if [ "$R_STATE" = ok ] && [ "$R_HASH" = "$MY_HASH" ]; then
     rm -rf -- "${LOCK:?}"
+  elif [ "$R_STATE" = none ] && [ "$RECORD_WRITTEN" = 0 ]; then
+    # Stopped (a signal) between this job's mkdir and its record: the dir is still ours and has no record. Remove
+    # only our own temp record files (plain files), then the dir with rmdir, which never removes a non-empty dir.
+    rm -f -- "$LOCK"/holder.tmp.* 2>/dev/null
+    rmdir -- "${LOCK:?}" 2>/dev/null
   else
     say "the local test lock was replaced by another job while this one ran; left it in place: $LOCK"
   fi
