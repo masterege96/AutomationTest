@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | SPEC_READY |
+| State | IN_REVIEW |
 | Owner role | devops-cicd (build: `.github/workflows/gate.yml`, `scripts/gate-check.sh`, `scripts/bootstrap-check.sh`, optional new `scripts/gate-report.sh`); qa-test (tests: `tests/integration/**`) |
 | Branch | `ci/4ca-github-app-gate` |
 | Worktree | `../wt-4ca-devops-cicd` (build), `../wt-4ca-qa-test` (tests, same branch) |
