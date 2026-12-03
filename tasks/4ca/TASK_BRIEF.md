@@ -594,6 +594,133 @@ workflow run is red but PRs stay mergeable through the old check):**
 - **Next role must know:** the report logic's fixture list grew (AC7, AC10, AC12, AC20); qa-test should take the
   fixture cases from those ACs. State stays SPEC_READY.
 
+### devops-cicd, 2026-12-03 (build; contract for qa-test)
+
+- **Changed:** `.github/workflows/gate.yml`, `scripts/gate-check.sh`, `scripts/bootstrap-check.sh`, new
+  `scripts/gate-report.sh` (all inside Allowed paths). Commits `2ea06a6` (gate-check B4 + header), `dfa9fcb`
+  (gate-report.sh), `8ad380f` (gate.yml), `70c4067` (bootstrap-check). No test file touched (qa-test's).
+- **Job ids (gate.yml):** `merge-gate` (judge, id unchanged, no `environment:`/`needs:`/secret/`vars.GATE_APP_`),
+  `gate-open` (environment `merge-gate`, `permissions: {}`, no `needs`), `gate-report` (`needs: [gate-open,
+  merge-gate]`, `if: always()`, environment `merge-gate`, `permissions: contents: read`). Trigger, workflow
+  permissions and concurrency unchanged.
+- **Judge changes (every 4b/4c step kept):** read step got `id: read`; its **first** API call is now the base read
+  with `--include` (`gh api --method GET --include "repos/$REPO/pulls/$PR" --jq '.base.ref'`), the `Date` header
+  of that response becomes `read_time` (`date -u -d`, regex-checked; failure = job fails), then the labels read
+  (order swapped, still 4 `gh api` calls, all GET). Gate step got `id: gate`; gate-check.sh runs with the same
+  arguments, output to `$RUNNER_TEMP/gate-output` (`|| rc=$?`), printed to the log, then
+  `gate_output_b64=$(base64 -w0)` and `result_attempt=$GITHUB_RUN_ATTEMPT` to `$GITHUB_OUTPUT`, `exit "$rc"`
+  (Gate is still the last step; its exit code is gate-check's). Output over 64 KiB is sent as its first 32 KiB,
+  `(cut in the judge job)`, its last 16 KiB (env values are capped at 128 KiB; the last line stays intact).
+  Job outputs: `read_time`, `result_attempt`, `gate_output_b64`.
+- **App jobs:** each: step "App id is set" (`GATE_APP_ID: ${{ vars.GATE_APP_ID }}` in env, `^[1-9][0-9]*$` else
+  `::error::could not get a GitHub App token for merge-gate (GATE_APP_ID is missing or not a number ...)`), token
+  step `actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0` with `app-id`,
+  `private-key: ${{ secrets.GATE_APP_PRIVATE_KEY }}`, `owner: ${{ github.repository_owner }}`, `repositories: ${{
+  github.event.repository.name }}`, `permission-checks: write` (no `skip-token-revoke`, no other `permission-*`),
+  step "Token error" (`if: failure() && steps.token.outcome == 'failure'`, `::error::could not get a GitHub App
+  token for merge-gate (GATE_APP_PRIVATE_KEY is missing or not a valid private key, or the App is not installed
+  ...: the token step's error names which)`). The action's own error names the input (`'client-id' (or
+  deprecated 'app-id')` / `'private-key'`). gate-open then POSTs the check (`name=merge-gate`, `head_sha`,
+  `status=in_progress`, `external_id=<run_id>.<run_attempt>.pending`, `details_url=<server>/<repo>/actions/runs/
+  <run_id>`, `output[title]=gate running`) and writes `check_id`. gate-report checks out main (no `ref:`,
+  `persist-credentials: false`) and runs `bash scripts/gate-report.sh`. No `${{ }}` in any `run:` of these two
+  jobs (values via `env:` or runner variables `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_REPOSITORY`,
+  `GITHUB_SERVER_URL`); no head ref/repo/title/body/labels referenced; no cache, artifact or other action.
+- **gate-report.sh interface (fixture tests: stub `gh` on PATH, no jq needed):** env `GH_TOKEN`, `GATE_APP_ID`,
+  `PR_HEAD_SHA`, `OPEN_CHECK_ID`, `JUDGE_RESULT`, `JUDGE_ATTEMPT`, `JUDGE_READ_TIME`, `JUDGE_OUTPUT_B64`,
+  `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_SERVER_URL`. Calls (exact args in the
+  script header), each with explicit `--method`:
+  1. `api --method GET repos/<repo>/check-runs/<OPEN_CHECK_ID> --jq <filter>` only if the id is numeric; stub
+     answers one TSV line `<app.id>\t<name>\t<head_sha>\t<external_id>`. Used only if all match (app id,
+     `merge-gate`, Head, external_id prefix `<run_id>.<run_attempt>.`), else `::warning::` and step 2.
+  2. `api --method POST repos/<repo>/check-runs -f name=merge-gate -f head_sha=... -f status=in_progress -f
+     external_id=<run>.<attempt>.pending -f details_url=... -f output[title]=gate report -f output[summary]=...
+     --jq .id` (stub prints an id). Failure -> exit 1.
+  3. Only when `JUDGE_READ_TIME` is invalid: `api --method GET --include rate_limit --jq ...`; stub prints a status
+     line, `Date: <RFC 1123>` + CR, a blank CR line, a body; its time is the order key of that failure (fallback
+     `1970-01-01T00:00:00Z` with a warning).
+  4. Only for a success verdict: `api --method GET --paginate repos/<repo>/commits/<head>/check-runs?check_name=
+     merge-gate&filter=all&per_page=100 --jq <filter>`; stub prints TSV lines `<id>\t<app.id>\t<external_id>`.
+     Others with app id == GATE_APP_ID and id != own: `<n>.<n>.pending` -> `another run is still open`; time >=
+     own read time -> `superseded by a newer run`; anything else malformed -> `another App check can't be ordered`
+     (all `failure`, exit 0). List failure -> `could not list the head's App checks`, exit 1.
+  5. `api --method PATCH repos/<repo>/check-runs/<id> --silent -f conclusion=... -f external_id=<run>.<attempt>.
+     <time> -f details_url=... -f output[title]=<title> -f output[summary]=<summary> -F output[text]=@<file>`
+     (the stub should copy the `@file` to inspect the text; gh JSON-encodes all fields).
+  Titles/exit codes: `gate-check: PASS` (success, 0); `gate-check: FAIL` (judge failure + last line FAIL, 0);
+  `stale attempt: re-run all jobs` (JUDGE_ATTEMPT numeric and != GITHUB_RUN_ATTEMPT, 1); `gate did not run
+  (judge job: <result>)` (result not success/failure, 1); `gate output missing` (attempt/read time/base64
+  invalid or empty, 1); `gate output does not end with gate-check: PASS` (1); `gate failed before its verdict`
+  (judge failure, last line not FAIL, 1). Verdict uses the decoded raw last line (trailing CR removed, exact),
+  before sanitizing. Text: summary + fence of backticks longer than any run in the content, tabs -> spaces,
+  C0/DEL/UTF-8 C1 controls removed, at most 60,000 bytes with `(cut)`. stdout prints only fixed text and
+  validated values; never the decoded output or the token.
+- **gate-check.sh B4** (changed, non-exempt workflow files): `FAIL  merge-gate spoofing: <path>: ` + `names the
+  merge-gate App's variable or secret (GATE_APP_, line N): ...` / `uses the GitHub App token action
+  create-github-app-token (line N): ...` / `declares an environment that may be merge-gate, the GitHub App's
+  environment (line N: environment is merge-gate | environment name is merge-gate | environment names merge-gate
+  (flow mapping) | ... contains a ${{ }} expression | ... can't be decoded with certainty | ... non-ASCII)`.
+  Case-insensitive; the text rules also run when the file can't be read safely. Header: B4 described, AC17
+  residuals rewritten (three 4c residuals closed after P5, the 2025-12 `pull_request_target` note, R1-R6; the
+  strings `4c-app`, `ANOTHER base branch`, `another branch` kept for the 4c header test).
+- **bootstrap-check.sh:** new section `[merge-gate]` after `[github]` (so `[github]` lines and order are
+  unchanged): `  PASS  required check merge-gate comes from a GitHub App (app id <n>)`, + ` (App id not compared)`
+  when the variable GET fails; `  FAIL  required check merge-gate comes from a GitHub App` with the reason in the
+  `fix:` line (`(now: ...)`: not required / any source / GitHub Actions 15368 / GATE_APP_ID differs / protection
+  404); `  SKIP  required check merge-gate source (can't read branch protection)` for other errors and gh
+  missing/not signed in; `  PASS  GitHub Environment merge-gate exists, deploys only from main` / `  FAIL  GitHub
+  Environment merge-gate exists, deploys only from main` (+ fix; 404 fix says `(now: missing)`) / `  SKIP  GitHub
+  Environment merge-gate (could not read: ...)`; `--offline`: two SKIP lines. The S19 policy code became a
+  function `env_policy` used by both; S19 output checked byte-identical against the old script (5 scenarios).
+  `gh_get`/`unreadable` moved to the top level unchanged. Calls: `GET repos/{owner}/{repo}/branches/main/
+  protection/required_status_checks`, `.../environments/merge-gate`, `.../environments/merge-gate/
+  deployment-branch-policies?per_page=100`, `.../environments/merge-gate/variables/GATE_APP_ID`.
+- **AC4 (a) action provenance:** tag `v3.4.0` (also `v3`), SHA `f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc`, commit
+  "chore(main): release 3.4.0 (#415)" 2026-11-18. Proof, from the upstream repo itself: `git ls-remote
+  https://github.com/actions/create-github-app-token refs/tags/v3.4.0 refs/tags/v3.4.0^{} refs/heads/main` ->
+  `f418cff... refs/tags/v3.4.0` (lightweight tag: no peeled `^{}` line), and `refs/heads/main` is the same SHA;
+  `git fetch` of the tag gives object type `commit`; `git merge-base --is-ancestor f418cff up/main` true. (`gh api
+  repos/actions/create-github-app-token/...` is refused in this session: repo access not enabled; code-reviewer
+  re-checks with `gh api repos/actions/create-github-app-token/git/ref/tags/v3.4.0`.) Note: v3 marks `app-id`
+  deprecated in favour of `client-id` (a log warning only); kept because the App id is what the report compares.
+- **AC23 (from GitHub's docs at build time, verified, not only security's expectation):** changelog 2025-11-07
+  "Actions pull_request_target and environment branch protections changes" (effective 2025-12-08): for
+  `pull_request_target` the workflow file and checkout commit "always be taken from the repository's default
+  branch", `GITHUB_REF` is the default branch and `GITHUB_SHA` its latest commit, and environment branch rules are
+  evaluated against the default branch (for `pull_request` against `refs/pull/N/merge`). So a non-main base runs
+  main's `gate.yml` with the environment, "Only PRs into main" fails the judge, the report posts `failure`; no
+  side branch's `gate.yml` runs. Matches security's expected answer; AC32 proves it live.
+- **Which App check counts:** GitHub's docs don't state it for several runs with one name and app; the check-runs
+  REST page says `filter=latest` (the default) "returns the most recent check runs", which is what the merge box
+  shows; the order logic (AC12) doesn't depend on it beyond that, and AC31/AC33 observe it live.
+- **Verified:** `bash -n` on all four scripts; gate.yml parses (PyYAML; actionlint not available, installing it was
+  refused); self-check: no `${{` in any `run:` of gate-open/gate-report, no head ref/repo/title/body/labels in
+  them, judge job has no environment/needs/secret/`GATE_APP_`. main's current gate-check.sh and the new one both
+  give the spoof PASS line for this PR's gate.yml as head and for the 4cb rename (exempt (b)). B4 smoke cases
+  (scalar, quoted production, `${{ }}`, flow, block name, secret, action) behave as listed. gate-report.sh smoke
+  run with a stub gh: pass, newer exists, stale attempt, injection (failure, read time unchanged, fence not
+  closed, control chars gone), cancelled with no output, real FAIL (exit 0), 70,000-char output (59,993 bytes,
+  `(cut)`); the fake token never appears in calls or text. Tests (through `scripts/db-lock.sh`):
+  `gate-spoof.test.ts` + `gate-check.test.ts`: 341 passed, 9 failed, all static layout tests (whole-file
+  `:\s*write`/`secrets.` scans hit the token step's inputs; the single-job step parser now spans three jobs, so
+  `uses` count 4, `bash scripts/gate-report.sh`, last step). `verify-fixes.test.ts -t bootstrap`: the S19 tests
+  fail only on exit/FAIL/SKIP counts because their stub answers `required_status_checks` with the protection
+  JSON and has no `merge-gate` paths (needs new stub answers, AC20).
+- **Deviations / decisions to check:** (1) AC3 says `GATE_APP_ID` appears only as a token-step input; it also
+  reaches the "App id is set" steps and the report step's env, because AC9 needs to name a missing id and
+  AC10/AC12 compare `app.id == GATE_APP_ID` (the token action outputs no App id). Public value; the secret is only
+  a token-step input. (2) Read time comes from the base read, now the read step's first call (`--include`),
+  because AC16 keeps the read step at 4 `gh api` calls. (3) When the judge gave no read time, the failure's order
+  key is the GitHub server time of the report's own call (never older than a read it may postdate; fail closed).
+  (4) Residual added to the header (R4): a check left `pending` (report job couldn't run or mint) makes every
+  later run on that head fail closed until a new push, including "Re-run all jobs" (AC12 as written).
+- **Left to do:** qa-test: update the 9 static tests (scope to the judge job; allow the token action only in the
+  two App jobs, AC4) and the bootstrap stub; new fixtures AC5-AC13 (gate-report.sh), AC14/AC15 (B4), AC17 header,
+  AC18-AC20 (bootstrap), AC3/AC4 static. Then security gate, review (re-check the SHA), CI, the person's label;
+  AC24/AC25 (orchestrator); after merge P1-P9, AC27-AC34.
+- **Next role must know:** report-job steps use default `if:`; whether they run after a whole-run cancellation is
+  for AC33 to record. `verify.sh` was not run here (full suite on CI).
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
