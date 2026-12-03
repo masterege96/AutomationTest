@@ -120,3 +120,53 @@ No finding blocks the merge. Four Low/Info findings below (G1-G4); none needs a 
 - P5 must pin the App by name/numeric id, never "Any source"; run `scripts/bootstrap-check.sh` after P5 (R3).
 - Whoever merges follows P9/F8 (latest gate run for the head completed and green).
 - code-reviewer re-checks the action SHA (AC4 (a)); my check in section 1 agrees.
+
+## 8. Re-gate 2026-12-03 (after the test rename, head `af32df3`)
+
+Result stays **PASS**.
+
+**Diff `8dfd405..af32df3`** (three commits: `f9ab186` review, `a6b1e08` rename, `af32df3` state rows):
+- `tests/integration/gate-yml.ts:15` and its three importers (`gate-app.test.ts`, `gate-check.test.ts`,
+  `gate-spoof.test.ts`): the constant `TOKEN_SHA` is now `PINNED_ACTION_COMMIT`. Only the identifier changed; the
+  value is still `f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc` (the upstream v3.4.0 commit, section 1), and every
+  assertion that uses it (pin in `uses:`, once per App job) is unchanged. No `TOKEN_SHA` is left in `tests/`. The
+  value is a public commit id, not a secret: the gitleaks hit was a false positive on the identifier name, and
+  renaming it (instead of an allowlist entry in `.gitleaks.toml`) keeps the scanner's rules as they are.
+- `tasks/4c/TASK_BRIEF.md`, `tasks/4g/TASK_BRIEF.md`, `tasks/4ca/TASK_BRIEF.md`: state rows and a Handoff entry
+  (AC24/AC25). `specs/4ca/review.md`: the review. No change to `.github/**`, `scripts/**`, `rules/**`, `roles/**` or
+  any other code since `8dfd405`.
+- Re-run locally through `scripts/db-lock.sh`, one file at a time: `gate-app` 108/108, `gate-spoof` 308/308,
+  `gate-check` 85/85. CI's `secrets` job is the proof that gitleaks is now clean.
+
+**Ruling on code-reviewer finding 3** (`specs/4ca/review.md`, `scripts/gate-report.sh:118-130, 158, 166`):
+**accepted in writing, as an extension of R4.** The accepted wording is:
+
+> R4 (widened): an App `merge-gate` check left `pending` that no run will ever complete makes every later run on
+> that head report "another run is still open" (failure) until a new push gives a new head; a label toggle or
+> "Re-run all jobs" does not clear it. Causes: (a) the report job can't mint a token or PATCH after the open job
+> posted; (b) the open job is cancelled after its POST but before it writes `check_id` (or the cancelled run's report
+> steps don't run); (c) the report job's GET of its own open check fails transiently, so it creates a second check and
+> leaves its own open check pending. Cure: push a new commit (an empty commit changes no net code, so the gate files
+> stay valid and no re-label is needed).
+
+Reasoning: every cause can only turn a result into failure, never into success, so it is an availability residual,
+not a security one (fail closed, threat model rating Low). It is the same issue as my G3 above, plus cause (c), which
+I had not listed. It is not a merge blocker. The `gate-check.sh` header R4 text (lines 143-146) already says this in
+short; updating it to the wording above is optional (code change, so it would need a re-gate) and fits 4cb.
+
+The two 4cb candidates are acceptable to security under these conditions:
+1. **Skip this run's own prefix in the AC12 loop** (checks whose `external_id` starts with `<run_id>.<run_attempt>.`):
+   safe. Only App-token holders create App checks and only our code writes `external_id`, so such a check is from
+   this same run attempt and represents no other read. Keep the `pending`/newer/malformed rules for every other prefix.
+   It fixes (c) for this run only; the leftover check still blocks later runs, so the report should also complete
+   that own-prefix check as `failure` ("replaced by check <id>") when it can.
+2. **Ignore a `pending` check whose run has finished**: acceptable only if (i) the run id from `external_id` is
+   looked up in this repository (`GET repos/<repo>/actions/runs/<id>`, with `actions: read` added only to the
+   report job's `GITHUB_TOKEN`, never to the App token); (ii) that run's workflow `path` is
+   `.github/workflows/gate.yml` and its event is `pull_request_target`; (iii) it counts as finished only if
+   `status == completed`, or its current `run_attempt` is greater than the attempt in the key; (iv) any lookup error,
+   a 404 or a mismatch keeps treating the check as `pending` (fail closed); (v) the ignored check is never PATCHed to
+   `success`. Needs its own threat-model note and fixtures in 4cb.
+
+Reviewer finding 4 (record live in AC27/AC33 that a cancelled run's `gate-report` ran and completed its check) is
+agreed and goes into the live checks; if it didn't run, the person should not do P5 until 4cb fixes cause (b).
