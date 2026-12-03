@@ -63,6 +63,12 @@ specs/4e/post-deploy.md
 - **verify.sh:** not run locally (documentation only; the person's rule: the full suite runs on GitHub CI). CI's
   `verify` job runs it on this PR.
 
+- **Gate round 1:** security PASS (3dfff06; I1-I3 informational), review CHANGES_REQUESTED (f71c27e): the password
+  route was described as "allowed" though it was an equivalent of `psql \password`, not that command, and Q2 item 1's
+  `log_statement` value was never recorded in a decision file. Fixed in 622e227 (wording, who wrote/tested the script,
+  AC32 skipped-run evidence 47070208950, L4e.3 note for the script) and the new decision
+  `tasks/decisions/2026-12-03-4e-drift-password-client-side-hash.md` (the person's card answer, 08:57 UTC).
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
