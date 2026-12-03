@@ -37,8 +37,13 @@ token used for the check is revoked, and which tasks are really finished.
 
 ## Scope
 
-**Allowed paths** (verify.sh fails the task if anything else changes). `tasks/**` and this task's gate files are
-always allowed. No other path.
+**Allowed paths** (verify.sh fails the task if anything else changes). `tasks/**` is always allowed.
+
+```
+tasks/decisions/2026-12-03-4f-prod-auth-first-check.md
+specs/4fa/security-gate.md
+specs/4fa/review.md
+```
 
 ## Inputs
 
@@ -66,6 +71,8 @@ always allowed. No other path.
 - **4c:** left at `VERIFYING`. Its after-merge AC29-AC31 (throwaway PRs) are not recorded in its brief.
 - **`bash scripts/board.sh` / `lessons.sh`:** as in AC4; 7 open lessons, L24 gone, L4f.3 open.
 - **verify.sh:** not run locally (documentation only; the full suite runs on GitHub CI).
+- **Review round 1:** CHANGES_REQUESTED (`bfa8f96`): the Allowed paths section had no fenced block, so verify.sh
+  fails before checking files. Fixed by listing the decision file and the two gate files.
 
 ## Blocked (fill in only when BLOCKED)
 
