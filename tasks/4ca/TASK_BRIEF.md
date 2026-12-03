@@ -1,10 +1,10 @@
-# Task 4c-app: the `merge-gate` check comes from a GitHub App the person owns
+# Task 4ca: the `merge-gate` check comes from a GitHub App the person owns
 
 | Field | Value |
 |-------|-------|
 | State | SPEC_READY |
 | Owner role | devops-cicd (build: `.github/workflows/gate.yml`, `scripts/gate-check.sh`, `scripts/bootstrap-check.sh`, optional new `scripts/gate-report.sh`); qa-test (tests: `tests/integration/**`) |
-| Branch | `ci/4c-app-github-app-gate` (but see Q1: the gate reads the task id `4c` from this name) |
+| Branch | `ci/4ca-github-app-gate` |
 | Worktree | `../wt-4c-app-devops-cicd` (build), `../wt-4c-app-qa-test` (tests, same branch) |
 | Depends on | 4c (PR #21, merged), 4ed (repo Actions policy for `gate.yml`), 4g (PR #30, merged); base `origin/main` at `491996d` |
 
@@ -92,7 +92,7 @@ Rejected orders:
 
 Static checks read `.github/workflows/gate.yml` (qa-test, as the 4b/4c static tests). Fixture tests run scripts with a
 stub `gh` (or stub HTTP via `PATH`) in the OS temp dir, no network, no token. "Live" ACs run after merge on throwaway
-PRs that are never merged (closed, branches deleted), recorded in `tasks/4c-app/live-checks.md`.
+PRs that are never merged (closed, branches deleted), recorded in `tasks/4ca/live-checks.md`.
 
 ### A. gate.yml: the App check (static)
 
@@ -299,7 +299,7 @@ scripts/gate-report.sh
 # qa-test (fixture tests, static checks)
 tests/integration/**
 # security (Design)
-specs/4c-app/threat-model.md
+specs/4ca/threat-model.md
 ```
 
 **Protected-path note:** `.github/**` and `scripts/**` are protected: the person's `framework-change-approved` label after
@@ -355,7 +355,7 @@ rollback of phase 2 is no longer one settings change (it needs a revert PR, whic
 ## Open questions (defaults apply unless the person says otherwise)
 
 - **Q1 (task id, needs the orchestrator before the build):** `gate-check.sh` and `verify.sh` read the task id from the
-  branch as `[A-Za-z0-9]+` before the first `-`, so `ci/4c-app-github-app-gate` is task **`4c`**: the gate would look
+  branch as `[A-Za-z0-9]+` before the first `-`, so `ci/4ca-github-app-gate` is task **`4c`**: the gate would look
   for `specs/4c/security-gate.md` and `review.md` (4c's files, which this PR would have to overwrite) and verify.sh
   would use `tasks/4c/TASK_BRIEF.md` for the scope check. **Default:** before IN_PROGRESS the orchestrator renames the
   task to an id without a hyphen, `4ca` (`git mv tasks/4c-app tasks/4ca`, branch `ci/4ca-github-app-gate`,
@@ -391,7 +391,7 @@ rollback of phase 2 is no longer one settings change (it needs a revert PR, whic
   `gh api` with `--method` and `-f`/`--input` (JSON-encoded bodies). Keep every 4b/4c step of the judge job unchanged.
 - **qa-test:** update the 4b/4c static tests only where the job layout changed (AC4, AC16); new fixtures for the report
   logic and bootstrap lines with a stub `gh` on `PATH`; never a real token.
-- **security:** threat model before the build (`specs/4c-app/threat-model.md`, or `specs/4ca/` after Q1): key custody,
+- **security:** threat model before the build (`specs/4ca/threat-model.md`, or `specs/4ca/` after Q1): key custody,
   environment branch rule with `pull_request_target`, untrusted text into the privileged job, stale/concurrent writes,
   AC21-AC23.
 - **Orchestrator:** Q1 before IN_PROGRESS. AC24/AC25 state rows. After merge: give the person P1-P5 at the right
@@ -450,7 +450,7 @@ workflow run is red but PRs stay mergeable through the old check):**
 
 ### product-spec, 2026-12-03
 
-- **Changed:** `tasks/4c-app/TASK_BRIEF.md` (new).
+- **Changed:** `tasks/4ca/TASK_BRIEF.md` (new).
 - **Verified:** read `roles/product-spec.md`, `ORCHESTRATOR.md` 3, 3a, 8, `templates/TASK_BRIEF.md`, `tasks/4/PLAN.md`
   (row 4c, step 8), `tasks/4c/TASK_BRIEF.md`, `tasks/4c/lessons.md`, `tasks/4c/live-checks.md`, `tasks/lessons.md` L11,
   the two decisions above, `tasks/4ed/lessons.md`, `gate.yml`, `gate-check.sh` (header, id regex line 138),
@@ -462,6 +462,13 @@ workflow run is red but PRs stay mergeable through the old check):**
 - **Next role must know:** 34 ACs (AC1-AC26 in the PR, AC27-AC34 live). Phase 1 deliberately keeps the job id
   `merge-gate`; the App jobs must never be able to change the Actions check's result (AC2), or a broken App setup could
   lock main before the person switches. The 4c static test "only actions/checkout" needs updating for the token action.
+
+### orchestrator, 2026-12-03 (SPEC_READY)
+
+- Q1 resolved: the task is `4ca` (directory `tasks/4ca/`, branch `ci/4ca-github-app-gate`, specs `specs/4ca/`), so
+  gate-check and verify read the right task id; the follow-up is `4cb`. Other open questions keep their defaults.
+- The person said "finish 4" (project thread, 2026-12-03 14:37 UTC). The App, its key, the environment and the
+  branch-protection switch are the person's steps P1-P6; agents never handle the key or change settings.
 
 ## Blocked (fill in only when BLOCKED)
 
