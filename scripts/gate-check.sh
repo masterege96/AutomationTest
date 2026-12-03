@@ -85,6 +85,10 @@
 #     a writer can workflow_dispatch a branch's copy (writers can push anyway). B1, B3, S14-A still apply.
 #   B3 (changed files): permissions: at the workflow level, or on every job (else the repo default
 #     applies, which may include checks/statuses write).
+#   B4 (changed files, task 4ca): the GitHub App that posts the merge-gate check stays in gate.yml. FAIL
+#     when the file contains GATE_APP_ (the App's variable/secret names) or create-github-app-token (the
+#     App token action), case-insensitive, or a job's environment: (scalar, flow mapping, or block
+#     mapping name:) is merge-gate (case-insensitive) or contains ${{ }}, or can't be decoded.
 #   Fail closed: the reader is a strict line-based subset of YAML (block mappings/sequences
 #   indented with spaces, plain keys, one-line plain/quoted/flow values, block scalars without an
 #   indentation indicator, comments, one leading ---, a leading BOM, CRLF). Anything else (anchors,
@@ -93,21 +97,29 @@
 #   job-id or job-level keys, a job name it can't decode; symlinks or submodules under .github)
 #   FAILs as "can't be read safely". A false FAIL is accepted; a PASS for a reserved job is not.
 #
-# Residuals (not visible to main's gate; closed only when the required check is pinned to a GitHub
-# App, task 4c-app):
+# Residuals (not visible to main's gate). Task 4ca (planned as 4c-app) adds a GitHub App check named
+# merge-gate posted by gate.yml's gate-open/gate-report jobs. The first three are CLOSED only once the
+# person has switched the required check's source to that App (P5 in tasks/4ca/TASK_BRIEF.md); until
+# then, and after a rollback to GitHub Actions (P6), they stay open exactly as in task 4c:
 #   - a green merge-gate produced by ANOTHER base branch's gate.yml: a PR opened against a side
 #     branch (whose gate.yml may always pass), then retargeted to main, then that old run re-run.
 #     The re-run judges with the side branch's copy, so main's checks here never execute.
+#     Since 2025-12-08 GitHub runs pull_request_target from the DEFAULT branch's workflow file for any
+#     base and checks environment rules against the default branch (changelog 2025-11-07, "Actions
+#     pull_request_target and environment branch protections changes"), so a side branch's gate.yml
+#     no longer runs at all for new runs; task 4ca AC32 records it live. The App pin closes it either way
+#     (no copy but main's can mint the App token).
 #   - a check run or commit status named merge-gate posted onto the PR's head SHA by a workflow
 #     that is not at the head: on another branch (a different PR or push), or from an EARLIER push
 #     of this same branch (a run still going, jobs last up to 6 h, or re-run later) whose token had
 #     checks/statuses write. If that file is gone again at the head, the net protected change can
-#     be empty, so not even the label is needed.
+#     be empty, so not even the label is needed. (Closed by the pin: GITHUB_TOKEN posts as GitHub
+#     Actions, never as the App.)
 #   - re-runs of gate runs created before a change to gate.yml / gate-check.sh: a re-run executes
 #     the workflow and this script from the main commit the ORIGINAL run used, so runs from before
 #     task 4c merged keep the 4b logic (payload labels, no spoof check, no base read). After merge
 #     every open PR needs a fresh gate run (a new push or label event), and the AC29 check uses only
-#     runs created after merge.
+#     runs created after merge. (Closed by the pin: runs from before task 4ca post no App check.)
 #   - pull_request workflows run on the merge ref (refs/pull/N/merge: main's files plus the PR's),
 #     not the head tree. Safe while main's own workflows grant no checks/statuses (B2) write; a
 #     future main workflow with those scopes could combine with an unflagged step at the head.
@@ -116,6 +128,25 @@
 #   - anything done through the person's own account (a label or status set with their login):
 #     the gate can tell a workflow's bot from the owner, not the owner from an agent using the
 #     same account (AGENT_RULES 18a).
+# New residuals of task 4ca (tasks/4ca/TASK_BRIEF.md AC21-AC23; specs/4ca/threat-model.md R1-R6; the
+# wording is confirmed by security at the gate):
+#   - R1 (AC21) stale green on the same head: when the App token can't be minted (key revoked, App
+#     suspended or uninstalled, outage), a run can't replace the App check already on that head, so an
+#     earlier green App check still counts after a later label removal or retarget; the gate run is red.
+#     Whoever merges follows the merge rule P9 (latest gate run for the head completed and green).
+#   - R2 (AC22) who else can post an App check: any workflow on main declaring environment: merge-gate
+#     (push, schedule, workflow_dispatch on main; pull_request_target is limited to gate.yml by the
+#     repo's Actions policy, task 4ed), anyone holding the private key or a live token (<= 1 h), the
+#     person's account (App settings, environment secret/variable/branch rule) and any agent or tool
+#     using its credentials, repo admins widening the environment's branch rule.
+#   - R3 bootstrap-check.sh (not run in CI) is the only automatic detector of an un-pin.
+#   - R4 the fail-closed order (equal, pending or malformed keys of another App check) can turn a
+#     correct PASS into failure after a race; the next event fixes it. A run whose report job never
+#     completes its check (e.g. the report job can't mint a token) leaves a "pending" App check that
+#     makes every later run on that head fail closed until a new push (a new head).
+#   - R5 before the person's switch (P5) nothing in task 4ca protects main (the App check is informational).
+#   - R6 a fork PR from a branch named main under older GitHub environment-rule behaviour; fork
+#     pull_request runs get no secrets, so no key exposure.
 #
 # Usage: scripts/gate-check.sh [--base <branch>] [--head <sha>] [--branch <name>]
 #
@@ -284,6 +315,8 @@ fi
 #   D<TAB>ok|no             every trigger is schedule, workflow_dispatch or check_run (task 4ea), or not
 #   TP                      workflow-level permissions: present
 #   NP<TAB><job id>         a job without its own permissions:
+#   E<TAB><line><TAB><what>  B4 (task 4ca): a job's environment: is merge-gate, has a ${{ }} expression, or
+#                           can't be decoded with certainty
 read -r -d '' SPOOF_AWK <<'AWK'
 function unsafe(why) { if (!bad) print "U\t" NR "\t" why; bad = 1; exit }
 function trim(s) { sub(/^ +/, "", s); sub(/ +$/, "", s); return s }
@@ -413,6 +446,25 @@ function jobname(    n) {
   n = tolower(trim(VV))
   if (n in R) print "A\tjob '" curjob "' is named '" n "', a reserved check name"
 }
+# B4 (task 4ca): a job-level environment: (scalar, flow mapping or block mapping with name:) whose name is
+# merge-gate (case-insensitive, trimmed, quotes removed) or contains ${{ fails; anything it can't decode fails.
+function envscalar(what,    n) {
+  if (!(VK == "P" || VK == "S" || (VK == "D" && !VBS))) { print "E\t" NR "\t" what " can't be decoded with certainty"; return }
+  if (VV ~ HI) { print "E\t" NR "\t" what " has non-ASCII characters"; return }
+  if (index(VV, "${{")) { print "E\t" NR "\t" what " contains a ${{ }} expression"; return }
+  n = tolower(trim(VV))
+  if (n == "merge-gate") print "E\t" NR "\t" what " is merge-gate"
+}
+function envval() {
+  if (VK == "E") { inenv = 1; envjk = JK; envcind = 0; return }
+  if (VK == "F") {
+    if (VV ~ HI) { print "E\t" NR "\tenvironment has non-ASCII characters"; return }
+    if (index(VV, "${{")) print "E\t" NR "\tenvironment contains a ${{ }} expression"
+    else if (index(tolower(VV), "merge-gate")) print "E\t" NR "\tenvironment names merge-gate"
+    return
+  }
+  envscalar("environment")
+}
 BEGIN { CR = "\r"; TAB = "\t"; BOM = "\357\273\277"; DQ = "\""; SQ = "'"; R["merge-gate"] = 1; R["gate"] = 1; ONMODE = "other"
   DOK["schedule"] = 1; DOK["workflow_dispatch"] = 1; DOK["check_run"] = 1; DMODE = "no" }
 {
@@ -460,6 +512,7 @@ BEGIN { CR = "\r"; TAB = "\t"; BOM = "\357\273\277"; DQ = "\""; SQ = "'"; R["mer
   lastscalar = (VK == "P" || VK == "S" || VK == "D" || VK == "F")
   lastcol = (iskey ? kcol : ind)
   if (inperm && ind <= permparent) endperm()
+  if (inenv && ind <= envjk) inenv = 0
   if (ind == 0) {
     if (seq) unsafe("top-level sequence item")
     k = tolower(key)
@@ -488,6 +541,11 @@ BEGIN { CR = "\r"; TAB = "\t"; BOM = "\357\273\277"; DQ = "\""; SQ = "'"; R["mer
     next
   }
   if (injobs) {
+    if (inenv && ind > envjk) {
+      if (envcind == 0) envcind = ind
+      if (ind == envcind && iskey && !seq && tolower(key) == "name") envscalar("environment name")
+      next
+    }
     if (J == 0) J = ind
     if (ind < J) unsafe("job line indented less than the first job")
     if (ind == J) {
@@ -507,6 +565,7 @@ BEGIN { CR = "\r"; TAB = "\t"; BOM = "\357\273\277"; DQ = "\""; SQ = "'"; R["mer
       jk[curjob, k] = 1; lastJKempty = (VK == "E")
       if (k == "name") jobname()
       else if (k == "permissions") { jobperm[curjob] = 1; permval(JK) }
+      else if (k == "environment") envval()
       next
     }
     if (ind == JK && seq && !lastJKempty) unsafe("sequence item after a key with a value")
@@ -532,7 +591,18 @@ CTRL_RE=$'[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]|\xc2\x85|\xe2\x80[\xa8\xa9]'
 SPOOF_FAIL=0; TB=$'\t'
 # Case-insensitive by bracket classes: GNU grep -iF aborts in the C locale on Git Bash.
 MG_RE='[Mm][Ee][Rr][Gg][Ee]-[Gg][Aa][Tt][Ee]'
+# B4 (task 4ca): the App's variable/secret prefix and the App token action.
+GA_RE='[Gg][Aa][Tt][Ee]_[Aa][Pp][Pp]_'
+TA_RE='[Cc][Rr][Ee][Aa][Tt][Ee]-[Gg][Ii][Tt][Hh][Uu][Bb]-[Aa][Pp][Pp]-[Tt][Oo][Kk][Ee][Nn]'
 sfail() { echo "  FAIL  merge-gate spoofing: $1: $2"; SPOOF_FAIL=1; }
+# b4_text <path>: B4 text rules on the blob in $SPOOF_TMP (changed, non-exempt files only).
+b4_text() {
+  local l
+  l=$(grep -m1 -naE "$GA_RE" "$SPOOF_TMP" | cut -d: -f1)
+  [ -n "$l" ] && sfail "$1" "names the merge-gate App's variable or secret (GATE_APP_, line $l): only gate.yml's App jobs may use them"
+  l=$(grep -m1 -naE "$TA_RE" "$SPOOF_TMP" | cut -d: -f1)
+  [ -n "$l" ] && sfail "$1" "uses the GitHub App token action create-github-app-token (line $l): only gate.yml's App jobs may mint the merge-gate App's token"
+}
 # spoof_file <path> <blob> <changed 0|1>
 spoof_file() {
   local p="$1" b="$2" changed="$3" size facts why line exempt=0 is_gate=0 r T w D
@@ -558,6 +628,7 @@ spoof_file() {
   if [ -n "$why" ]; then
     sfail "$p" "can't be read safely ($why)"
     [ -n "$line" ] && sfail "$p" "contains the text 'merge-gate' (line $line)"
+    [ "$changed" = 1 ] && b4_text "$p"
     return
   fi
   T=$(printf '%s\n' "$facts" | sed -n "s/^T$TB//p")  # sed reads all its input (no early exit, no SIGPIPE)
@@ -570,6 +641,13 @@ spoof_file() {
     [ -n "$line" ] && sfail "$p" "contains the text 'merge-gate' (line $line)"
   fi
   [ "$changed" = 1 ] || return
+  # B4 (task 4ca): the App's environment, variable/secret and token action stay in gate.yml.
+  if [ $exempt = 0 ]; then
+    while IFS= read -r r; do
+      sfail "$p" "declares an environment that may be merge-gate, the GitHub App's environment (line ${r%%$TB*}: ${r#*$TB})"
+    done < <(printf '%s\n' "$facts" | sed -n "s/^E$TB//p")
+    b4_text "$p"
+  fi
   # B2. Drift exception (task 4ea, decision 2026-11-27-4ea-drift-issues-write-exception.md): exactly
   # .github/workflows/drift.yml, its only B2 write grant is one issues: write, all triggers allowlisted.
   w=$(printf '%s\n' "$facts" | sed -n "s/^W$TB//p")
