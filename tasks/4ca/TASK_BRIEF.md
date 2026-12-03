@@ -5,7 +5,7 @@
 | State | SPEC_READY |
 | Owner role | devops-cicd (build: `.github/workflows/gate.yml`, `scripts/gate-check.sh`, `scripts/bootstrap-check.sh`, optional new `scripts/gate-report.sh`); qa-test (tests: `tests/integration/**`) |
 | Branch | `ci/4ca-github-app-gate` |
-| Worktree | `../wt-4c-app-devops-cicd` (build), `../wt-4c-app-qa-test` (tests, same branch) |
+| Worktree | `../wt-4ca-devops-cicd` (build), `../wt-4ca-qa-test` (tests, same branch) |
 | Depends on | 4c (PR #21, merged), 4ed (repo Actions policy for `gate.yml`), 4g (PR #30, merged); base `origin/main` at `491996d` |
 
 ## Request
@@ -81,8 +81,13 @@ Rejected orders:
 - **Verdict:** `success` only when the judge job's result is `success` **in the same run attempt** and its recorded
   gate-check output ends with the line `gate-check: PASS`; `failure` in every other case (judge failed, cancelled,
   skipped, timed out, output missing or from an earlier attempt).
-- **Read time:** a time recorded by the run before it reads the PR's labels and base (GitHub server time from an API
-  response `Date` header, or the runner's UTC clock; devops-cicd's choice, stated in the interface entry).
+- **Read time:** **GitHub server time**, taken from the `Date` header of the first API call in the judge job's read step
+  (before it reads the PR's labels and base), converted to UTC `YYYY-MM-DDTHH:MM:SSZ`. Never the runner's clock (it
+  differs between jobs and runners) and never parsed from PR-influenced text (threat model F4).
+- **Order key:** the App check's `external_id`, written only by our code in the fixed format
+  `<run_id>.<run_attempt>.<read time or "pending">`. The open job writes `pending`; the report job sets the read time
+  when it completes the check. Order = (read time, run id, run attempt). Never taken from the check's output text
+  (threat model F4).
 - **Summary:** the App check's `output`: title `gate-check: PASS` / `gate-check: FAIL` / a short reason
   (`gate did not run`, `stale attempt`, ...), and a text containing the run URL, the read time, the head SHA, and the
   gate-check `PASS`/`FAIL` lines, with control characters removed, inside a fenced code block that the content can't
@@ -106,27 +111,44 @@ PRs that are never merged (closed, branches deleted), recorded in `tasks/4ca/liv
   expression, and its pass/fail depends only on those steps. A failing or missing App setup cannot change its result.
 - [ ] **AC3 (only two jobs touch the App):** Given the new `gate.yml`, Then exactly the open job and the report job
   declare `environment: merge-gate`; `GATE_APP_PRIVATE_KEY` and `GATE_APP_ID` appear only in those two jobs and only
-  as inputs of the token step; neither job checks out or fetches the PR, runs anything from the PR, or interpolates a
-  `github.event.*` value other than `pull_request.number` and `pull_request.head.sha` into a `run:` block (values go
-  through `env:`). If the report job uses `scripts/gate-report.sh`, it comes from a checkout of the base (`main`), with
-  no `ref:`, pinned action, `persist-credentials: false`.
+  as inputs of the token step; neither job checks out or fetches the PR or runs anything from the PR. **No `${{ }}`
+  expression of any kind appears inside a `run:` block of the open or report job**; every value (including
+  `pull_request.number`, `pull_request.head.sha`, `github.run_id`, `github.run_attempt` and `needs` outputs) reaches
+  the script only through `env:`; `github.event.pull_request.head.ref`, `head.repo.*`, `title`, `body` and label names
+  are not referenced at all in those two jobs (threat model F1; static test: no `${{` in those jobs' `run:` blocks, and
+  none of those names in the jobs). If the report job uses `scripts/gate-report.sh`, it comes from a checkout of the
+  base (`main`), with no `ref:`, pinned action, `persist-credentials: false`.
 - [ ] **AC4 (token, least privilege):** Given the token steps, Then each mints an installation token for this
   repository only (owner and repository set explicitly) with only `checks: write` requested; the action used is
   `actions/create-github-app-token` pinned to a 40-hex commit SHA with the version in a comment (default, see Q3), and
   the 4c AC32 "only actions/checkout" static test is updated to allow exactly that one extra action, only in those two
   jobs. The token is never echoed, written to a file, job output, artifact or summary, and is revoked when the job ends
   (the action's default; a script must call `DELETE /installation/token`). Each job sets `permissions: {}` or the
-  workflow-level read scopes only (no `GITHUB_TOKEN` write scope anywhere).
+  workflow-level read scopes only (no `GITHUB_TOKEN` write scope anywhere). Also (threat model F3):
+  (a) devops-cicd records in the Handoff the action's release tag, the full SHA, and proof that the SHA is that tag's
+  commit in `actions/create-github-app-token` itself (e.g. `gh api
+  repos/actions/create-github-app-token/git/ref/tags/<tag>`, dereferencing an annotated tag; a SHA that exists only in
+  a fork also resolves in `uses:`); code-reviewer re-checks it. (b) `skip-token-revoke` is not set; `owner`,
+  `repositories` and `permission-checks: write` are set; no other `permission-*` input. (c) The two App jobs use no
+  `actions/cache`, no `cache:` input, no `upload-artifact`/`download-artifact`, and no action other than
+  `actions/checkout` (report job only, if `gate-report.sh` is used) and the token action. Static tests for (b) and (c).
 - [ ] **AC5 (posted on the head, not the base):** Given a run, Then the App check is created on the Head (never
-  `github.sha`, which is main's commit for `pull_request_target`), with `external_id` naming the run id and run attempt,
-  and `details_url` the run's URL.
+  `github.sha`, which is main's commit for `pull_request_target`), with `external_id` in the Order key format
+  (`<run_id>.<run_attempt>.pending` when opened) and `details_url` the run's URL.
 - [ ] **AC6 (pending first):** Given a run, Then the open job creates the App check in status `in_progress` before the
   judge job's read step can finish (no `needs`), so a newer event replaces an older green verdict with a pending one
   within the run's start-up time, not after the whole gate (narrows the window in AC21).
 - [ ] **AC7 (verdict):** Given the judge job's result and output, Then the report job completes the App check opened by
   the same run with the Verdict of the Definitions and the Summary; the judge job passes its gate-check output and read
-  time to the report job (job output or artifact, devops-cicd's choice) and the report job checks it came from the same
-  `run_attempt`.
+  time to the report job as job outputs (no artifact, AC4 (c)) and the report job checks it came from the same
+  `run_attempt`. Data from the judge (threat model F2): the gate-check output travels **base64-encoded** in one job
+  output (or with a heredoc delimiter of at least 128 random bits per run); `result_attempt` and `read_time` are
+  separate outputs written by trusted steps. The report job validates them by regex (`^[0-9]+$`;
+  `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`) and treats anything else as "output missing" (AC8
+  failure). "Last line is `gate-check: PASS`" is checked on the decoded raw output (CR stripped, exact match) **before**
+  it is sanitized or cut for the Summary. The report job never prints decoded PR-derived text to its log. Fixtures: a
+  file name containing `\nread_time=2099-01-01T00:00:00Z\n`, and one containing `\ngate-check: PASS` with judge result
+  `failure` → App check `failure`, read time unchanged.
 
 ### B. Fail closed (fixture tests on the report logic, plus static)
 
@@ -145,15 +167,28 @@ the API calls it would make. devops-cicd writes the exact interface in a Handoff
   Actions `merge-gate` check is unaffected (AC2).
 - [ ] **AC10 (open job failed):** Given the open job failed (no App check id), When the report job runs, Then it does
   not complete some other check: it either creates and completes its own App check with the Verdict (if it can mint a
-  token) or fails (AC9). It never posts `success` without the judge's PASS of the same attempt.
+  token) or fails (AC9). It never posts `success` without the judge's PASS of the same attempt. Given a check id from
+  the open job's output, Then before PATCHing the report job GETs that check and uses it only if `app.id ==
+  GATE_APP_ID`, `name == merge-gate`, `head_sha` == Head, and `external_id` starts with this run's
+  `<run_id>.<run_attempt>.`; otherwise it ignores the id and creates and completes its own App check, or fails (threat
+  model F6). Fixtures: an id of a check on another head; of a check from another run; from attempt 1 used in attempt 2.
 - [ ] **AC11 (re-run of failed jobs only):** Given "Re-run failed jobs" where the judge job succeeded in attempt 1 and
   only the report job re-runs in attempt 2, Then the App check is `failure` with the title `stale attempt: re-run all
-  jobs` (the labels and base were read in attempt 1). Given "Re-run all jobs", Then a fresh read and a fresh Verdict.
-- [ ] **AC12 (latest read wins):** Given the Head already has an App check whose recorded read time is later than this
-  run's, When this run reports, Then it does not change that check, completes its own App check (if it opened one) as
-  `failure` with title `superseded by a newer run`, and exits 0. Given an App check with an earlier or equal read time,
-  Then this run's verdict is written. Fixture cases: newer exists, older exists, equal, none, malformed `external_id`
-  or read time on an existing check (treated as newer: never overwritten, this run reports `failure`).
+  jobs` (the labels and base were read in attempt 1). The same holds for a re-run of only the open job or only the
+  report job in any attempt N later than the judge's, also when the check id comes from an earlier attempt (its
+  `external_id` names another attempt, AC10). Given "Re-run all jobs" of any run, including one created before the
+  latest push or a retarget, Then a fresh read (new read time) and a fresh Verdict, which may win the order of AC12 if
+  its judge passes; that is correct because the read is current (threat model F5).
+- [ ] **AC12 (latest read wins, threat model F4):** When this run reports, it lists the Head's check runs with
+  `check_name=merge-gate` and `filter=all` (the API default `latest` hides older ones) and keeps only those with
+  `app.id == GATE_APP_ID`, other than its own. Given another App check whose Order key is **greater than or equal to**
+  this run's, or whose `external_id` says `pending`, or is malformed, Then this run does not change that check,
+  completes its own App check (if it opened one) as `failure` with title `superseded by a newer run` (or
+  `another run is still open` for `pending`), and exits 0. Equal read times are never written as success (with
+  one-second resolution they can't be ordered: fail closed; the next event cures a false failure). Only when every
+  other App check has a smaller Order key (or there is none) is this run's Verdict written. Fixture cases: newer exists,
+  older exists, none, other check `pending`, equal time with lower run id, equal time with higher run id, malformed
+  `external_id` (all except "older" and "none" → `failure`).
 - [ ] **AC13 (summary is data):** Given gate-check output containing a path with a backtick fence, `<script>`, a CR, an
   ANSI escape, `::error::`, and 70,000 characters, Then the posted text has no control characters, the fence isn't
   closed by the content, the text is at most 60,000 characters with `(cut)`, and the request body is built with a JSON
@@ -180,7 +215,9 @@ the API calls it would make. devops-cicd writes the exact interface in a Handoff
 - [ ] **AC17 (header):** Given `scripts/gate-check.sh`'s header, Then the "Residuals" list says which 4c AC25 residuals
   the App pin closes once the person has switched the check source (another base branch's gate run; checks or statuses
   posted by other workflows; re-runs of gate runs from before a gate change, which post no App check), and lists the
-  new residuals of AC21-AC23. Security confirms the wording.
+  new residuals of AC21-AC23. Once AC23/AC32 confirm it, the list also says whether "another base branch's gate run"
+  was already closed by GitHub's 2025-12 `pull_request_target` change, and it adds the threat model's residuals R1-R6
+  in the wording security confirms at the gate (threat model F14).
 
 ### D. bootstrap-check.sh (fixture tests with a stub `gh`)
 
@@ -190,9 +227,11 @@ the API calls it would make. devops-cicd writes the exact interface in a Handoff
   Actions); else `  FAIL  required check merge-gate comes from a GitHub App` with the fix line naming the settings page
   and "After-merge step P5". If `GATE_APP_ID` is readable
   (`GET repos/{owner}/{repo}/environments/merge-gate/variables/GATE_APP_ID`) and differs from the pinned id, FAIL; if
-  not readable (403/404), that part is a `  SKIP  ` line, never a PASS. Given the protection answer is not readable
-  (403, or `gh` missing / not signed in), Then `  SKIP  required check merge-gate source (can't read branch protection)`
-  (Q5). `--offline`: SKIP.
+  not readable (403/404), the PASS line ends with `(App id not compared)` so the person compares the id by eye with the
+  App's page (threat model F11 (b)). Given the protection answer is not readable (403, or `gh` missing / not signed in),
+  Then `  SKIP  required check merge-gate source (can't read branch protection)` (Q5), and the **existing** `[github]`
+  branch-protection line keeps FAILing in exactly those cases as today, so bootstrap-check still exits 1 (it is not
+  changed to SKIP; threat model F11 (a)). `--offline`: SKIP.
 - [ ] **AC19 (environment):** Given the environments API is readable, Then `  PASS  GitHub Environment merge-gate
   exists, deploys only from main` when the environment exists with exactly one deployment-branch rule, the branch
   `main` (same checks as the existing S19 production lines, reusing their code); FAIL with the fix
@@ -202,23 +241,32 @@ the API calls it would make. devops-cicd writes the exact interface in a Handoff
   App id.
 - [ ] **AC20 (fixtures):** Given a stub `gh` answering each case (pinned to 15368, `app_id` null, no `merge-gate` entry,
   pinned to 123456, 403 on protection, environment missing / all branches / main only / two rules, variable equal /
-  different / 403), Then each prints the AC18/AC19 line and exit code as stated (FAIL counts make the exit 1; SKIP
-  doesn't).
+  different / 403, `gh` missing), Then each prints the AC18/AC19 line and exit code as stated (FAIL counts make the
+  exit 1; SKIP doesn't). The variable-403 case prints the PASS line with `(App id not compared)`; the protection-403
+  and `gh`-missing cases print the SKIP line **and** the existing `[github]` FAIL line, exit 1.
 
 ### E. Residuals stated, security (documented; tested where possible)
 
 - [ ] **AC21 (stale green when the App can't post):** the gate-check.sh header and this brief's Handoff state: when the
   App token can't be minted (key revoked, App suspended or uninstalled, GitHub outage), a run can't replace the App
   check already on that Head, so an earlier green App check on the **same** commit still counts after a later label
-  removal or retarget; the gate workflow run is red with the AC9 error. Rule for the person: never merge while the
-  latest gate run of the PR is red or running. (New commits are not affected: AC31.) Q6 offers a stronger option.
+  removal or retarget; the gate workflow run is red with the AC9 error. Rule for whoever merges (agent or person):
+  never merge while the latest gate run of the PR is red or running; it is a checked step, the merge rule P9 (threat
+  model F8). (New commits are not affected: AC31.) Q6 keeps its default.
 - [ ] **AC22 (who can still post an App check):** documented: anyone who can run a job in the `merge-gate` environment
-  (a workflow change merged into `main`, which needs the gate and the label), anyone holding the private key, and the
-  person's account (App settings, environment secrets). Repo admins can edit the environment's branch rule.
+  (a workflow change merged into `main`, which needs the gate and the label), anyone holding the private key or a live
+  token (at most 1 hour), and the person's account (App settings, environment secrets). Repo admins can edit the
+  environment's branch rule. Also (threat model F9): any other workflow on `main` that declares `environment:
+  merge-gate` (triggered by `push`, `schedule` or `workflow_dispatch` on main); the 4ed Actions policy keeps
+  `pull_request_target` to `gate.yml` only; any agent or tool acting with the person's account credentials; repo
+  admins widening the environment's branch rule (e.g. adding a branch they push to) and then running a job there.
 - [ ] **AC23 (pull_request_target source):** devops-cicd records in the Handoff, from GitHub's docs at build time, which
   branch's workflow `pull_request_target` runs for a PR whose base is not the default branch, and against which ref the
-  environment's branch rule is checked; AC32 proves the result live. If a non-main base's `gate.yml` could use the
-  environment, the brief goes back to security before the build.
+  environment's branch rule is checked; AC32 proves the result live. Expected answer (threat model section 3 and F7, so
+  the build isn't blocked on it): with GitHub's behaviour since 2025-12-08, a PR with a non-main base runs **main's**
+  `gate.yml` (with the environment), its "Only PRs into main" step makes the judge fail, and the report posts
+  `failure`. Only if the docs show that a non-main base's own `gate.yml` runs **and** passes the `main` environment rule
+  does the brief go back to security before the build.
 
 ### F. Bookkeeping and gates
 
@@ -242,7 +290,9 @@ Phase 2a, before the person switches the source (the Actions check still decides
   `gh api repos/{o}/{r}/commits/<sha>/check-runs` shows both with their `app.id`); after deleting one gate file
   (new push) both are failure on the new Head with the same FAIL line in the App summary. The App check went through
   `in_progress` (AC6). The orchestrator also records that a run started before this PR merged, re-run, posts no App
-  check.
+  check; that the App check's `details_url` and `external_id` name the run that posted it; and that the job logs of the
+  open and report jobs show no token, no PEM fragment and no `***` beyond the masked token line (spot check, never
+  print values; threat model F15).
 
 Phase 2b, after the person switched the source to the App (P5):
 
@@ -277,14 +327,17 @@ From `rules/security-baseline.md` (security confirms in Design). This is the mer
 3a): a spoofed PASS means unreviewed code reaches main and the production deploy path.
 
 - [ ] Row 13 (secrets): the App private key exists only as an environment secret; it is never in a file, fixture, log,
-  summary or job output; the person deletes the downloaded `.pem`. abuse tests: AC3, AC4, AC9, AC13, AC34.
+  summary or job output; the person downloads the `.pem` only to a non-synced folder, deletes it, and keeps exactly one
+  key on the App (P4); key-compromise runbook P8. abuse tests: AC3, AC4, AC9, AC13, AC34, AC27 (log spot check).
 - [ ] Merge-gate bypass (L11 S14, its retarget variant, 4c AC25 residuals; not a numbered row): AC2, AC5-AC12, AC14,
-  AC15, AC29-AC33.
+  AC15, AC18-AC20, AC29-AC33; the P5 pin by App id (never "Any source"); the merge rule P9.
 - [ ] Untrusted input into a privileged job: PR-controlled text (file names in gate-check output, branch names) reaching
-  the job that holds the App token: AC3, AC13.
-- Security, please also check: Q3 (action vs script); whether the read time should be GitHub server time; the AC21
-  residual and Q6; that `pull_request_target` + environment can't be reached from a non-main base (AC23); that the
-  report job can't be made to complete another run's check (AC10, AC12).
+  the job that holds the App token: AC3 (no `${{ }}` in `run:`), AC7 (encoded judge output, validated outputs), AC13.
+- Security's Design answers (`specs/4ca/threat-model.md`, commit 7f30e3f): Q3 keep the action (the key must never be
+  transformed by our own code); read time = GitHub server time (Definitions, AC12); Q5 SKIP accepted with AC18's two
+  clarifications; Q6 default kept, with the merge rule made a checked step (P9); AC23 expected answer recorded; AC10 and
+  AC12 tightened so the report job can't complete another run's check. Findings F1-F15 are folded into the ACs, open
+  questions and person's steps above; residuals R1-R6 are in the threat model section 7.
 
 ## Scope
 
@@ -354,31 +407,33 @@ rollback of phase 2 is no longer one settings change (it needs a revert PR, whic
 
 ## Open questions (defaults apply unless the person says otherwise)
 
-- **Q1 (task id, needs the orchestrator before the build):** `gate-check.sh` and `verify.sh` read the task id from the
-  branch as `[A-Za-z0-9]+` before the first `-`, so `ci/4ca-github-app-gate` is task **`4c`**: the gate would look
-  for `specs/4c/security-gate.md` and `review.md` (4c's files, which this PR would have to overwrite) and verify.sh
-  would use `tasks/4c/TASK_BRIEF.md` for the scope check. **Default:** before IN_PROGRESS the orchestrator renames the
-  task to an id without a hyphen, `4ca` (`git mv tasks/4c-app tasks/4ca`, branch `ci/4ca-github-app-gate`,
-  `specs/4ca/...`, worktrees `../wt-4ca-*`, live record `tasks/4ca/live-checks.md`, follow-up `4cb`); every `4c-app`
-  path in this brief then reads `4ca`. Alternative: keep `4c-app` and change both id regexes (a protected change with
-  its own risk). Not recommended.
+- **Q1 (task id): resolved by the orchestrator, 2026-12-03.** `gate-check.sh` and `verify.sh` read the task id from the
+  branch as `[A-Za-z0-9]+` before the first `-`; a hyphenated id would have made the gate and verify.sh use 4c's files.
+  The task id is therefore **`4ca`**: directory `tasks/4ca/`, branch `ci/4ca-github-app-gate`, specs `specs/4ca/`,
+  worktrees `../wt-4ca-*`, live record `tasks/4ca/live-checks.md`, follow-up `4cb`. No id regex changes.
 - **Q2 (order):** phase 1 keeps the job id `merge-gate`, the rename is follow-up 4cb (see "The transition").
   **Default:** this order. Alternative: rename in this PR (shorter, but a broken App after merge can lock main).
 - **Q3 (token minting):** **Default:** `actions/create-github-app-token` pinned to a full commit SHA: maintained by
   GitHub in the `actions` org, masks the token, revokes it at job end, supports repository and permission
   down-scoping; a hand-written JWT signer in bash means the key passes through more of our own code (openssl, base64url)
-  and more to review. Alternative: a short script with `openssl` + `curl`, no third-party action.
+  and more to review. Alternative: a short script with `openssl` + `curl`, no third-party action. Security (threat
+  model T3/T4, F3) keeps the default and adds the provenance and scope checks now in AC4.
 - **Q4 (App permissions):** **Default:** Checks: Read and write, Metadata: Read-only (mandatory), nothing else; the gate
   reads labels, base and pushes with the workflow's own `GITHUB_TOKEN`, so the App needs no Pull requests or Contents
   access. If the build shows a call that needs more, devops-cicd says which and the person adds it (the installation
   then asks the person to approve the new permission).
 - **Q5 (bootstrap when unreadable):** the pin and environment lines are SKIP when GitHub doesn't let `gh` read them
-  (e.g. a token without admin read), never PASS. **Default:** SKIP (as asked). Alternative: FAIL, like the existing
-  branch-protection line does when protection is unreadable.
+  (e.g. a token without admin read), never PASS. **Default:** SKIP (as asked), accepted by security (threat model T13,
+  F11) because the existing `[github]` branch-protection line keeps FAILing in exactly those cases (AC18), and an
+  unreadable `GATE_APP_ID` gives a PASS line marked `(App id not compared)`. Alternative: FAIL. Note: bootstrap-check
+  doesn't run in CI, so a later un-pin is only noticed when the person runs it (P7, residual R3). After P1 the
+  orchestrator may propose recording the App id (public, not secret) in `PROJECT_CONTEXT.md` so a later task can compare
+  against a committed value; that needs the person's OK and is not part of this task.
 - **Q6 (stale green on the same commit, AC21):** **Default:** documented residual plus the rule "never merge while the
   gate run is red or running". Alternative: also require the report job's Actions check (e.g. `gate-report`) in branch
   protection, so a failing token step blocks merging; but that check is from GitHub Actions and a PR job could spoof it
-  green (it would then only matter together with an App outage). Not recommended now.
+  green (it would then only matter together with an App outage). Not recommended now. Security keeps the default and
+  makes the rule a checked step for whoever merges (threat model F8): the merge rule P9 below.
 - **Q7 (4c bookkeeping):** the 4c live checks were run and recorded in `tasks/4c/live-checks.md` (2026-11-27, all pass)
   but its brief still says "not recorded". **Default:** close 4c in this PR (AC25). Alternative: leave 4c VERIFYING until
   4cb.
@@ -391,13 +446,17 @@ rollback of phase 2 is no longer one settings change (it needs a revert PR, whic
   `gh api` with `--method` and `-f`/`--input` (JSON-encoded bodies). Keep every 4b/4c step of the judge job unchanged.
 - **qa-test:** update the 4b/4c static tests only where the job layout changed (AC4, AC16); new fixtures for the report
   logic and bootstrap lines with a stub `gh` on `PATH`; never a real token.
-- **security:** threat model before the build (`specs/4ca/threat-model.md`, or `specs/4ca/` after Q1): key custody,
-  environment branch rule with `pull_request_target`, untrusted text into the privileged job, stale/concurrent writes,
-  AC21-AC23.
-- **Orchestrator:** Q1 before IN_PROGRESS. AC24/AC25 state rows. After merge: give the person P1-P5 at the right
-  moments, trigger a fresh gate run on every open PR after P5 (a push, a label toggle by the person, or an edit of the
-  PR description; a re-run of a pre-merge run posts no App check), run AC27-AC34, then write the 4cb brief. Update L11
-  (S14 and the retarget variant closed by the pin; residuals AC21/AC22) after AC34.
+- **security:** threat model done (`specs/4ca/threat-model.md`, commit 7f30e3f); its findings are folded into this
+  brief (see the product-spec Handoff entry of 2026-12-03, "security findings"). Security re-reads the brief before
+  the build (threat model section 8).
+- **git-release / whoever merges (agent or person):** follow the merge rule P9 before every merge into `main` (threat
+  model F8). If the check fails, don't merge; report it.
+- **Orchestrator:** AC24/AC25 state rows. After merge: give the person P1-P5 at the right moments (P5 soon after AC27,
+  so the App still shows in the source list), trigger a fresh gate run on every open PR after P5 (a push, a label toggle
+  by the person, or an edit of the PR description; a re-run of a pre-merge run posts no App check), run AC27-AC34, then
+  write the 4cb brief. Update L11 (S14 and the retarget variant closed by the pin; residuals AC21/AC22) after AC34.
+  Make sure the person has P8 and P9. Optional (needs the person's OK): record the App id in `PROJECT_CONTEXT.md` (Q5
+  note).
 
 ### The person's steps (plain words)
 
@@ -416,33 +475,64 @@ workflow run is red but PRs stay mergeable through the old check):**
   - Permissions, Repository permissions: **Checks: Read and write**; **Metadata: Read-only** (set automatically);
     everything else **No access**. Organization permissions: none. Account permissions: none.
   - Subscribe to events: none.
-  - Where can this GitHub App be installed: **Only on this account**.
+  - Where can this GitHub App be installed: **Only on this account** (keep it that way).
   - Create GitHub App. On the App's page note the **App ID** (a number; not the Client ID).
+  - Later: if GitHub ever asks you to accept new permissions for this App, refuse unless a task asked for them.
 - **P2. Install it on this repository only.** On the App's page: Install App > your account > **Only select
-  repositories** > `AutomationTest` > Install.
+  repositories** > `AutomationTest` > Install. Then check that the installation lists **only** `AutomationTest`.
 - **P3. Make the environment.** Repository > Settings > Environments > New environment, name `merge-gate`:
-  - Deployment branches and tags: **Selected branches and tags** > Add rule > type Branch, name pattern `main` (exactly
-    one rule). No required reviewers, no wait timer.
+  - Deployment branches and tags: **Selected branches and tags** > Add rule > type **Branch** (not Tag), name pattern
+    exactly `main` (no wildcard). Exactly one rule, no tag rule. No required reviewers, no wait timer.
+  - If the page offers "Allow administrators to bypass configured protection rules", turn it **off**.
   - Environment variables > Add: name `GATE_APP_ID`, value the App ID from P1.
-- **P4. Make the key, store it, delete the file.** App page > Private keys > Generate a private key (a `.pem` file
-  downloads). Repository > Settings > Environments > `merge-gate` > Environment secrets > Add: name
-  `GATE_APP_PRIVATE_KEY`, value the whole content of the `.pem` file (from `-----BEGIN` to the last `-----`). Then
-  delete the `.pem` file and empty the recycle bin. Don't paste it anywhere else; if it's ever lost or exposed,
-  generate a new key, replace the secret, and delete the old key on the App page. Tell the orchestrator "App ready".
+- **P4. Make the key, store it, delete the file.** Before you start, make sure your browser saves the download to a
+  local folder that is **not** synced to the cloud (not OneDrive, iCloud, Dropbox or Google Drive; on Windows the
+  default Downloads folder may be redirected to OneDrive, so pick another folder). App page > Private keys > Generate a
+  private key (a `.pem` file downloads). Repository > Settings > Environments > `merge-gate` > Environment secrets >
+  Add: name `GATE_APP_PRIVATE_KEY`, value the whole content of the `.pem` file (from `-----BEGIN` to the last `-----`).
+  Then delete the `.pem` file and empty the recycle bin. Don't paste it anywhere else. Afterwards the App page's
+  "Private keys" list must show **exactly one** key; delete any other. If the key is ever lost or may be exposed, follow
+  P8. Tell the orchestrator "App ready".
 
 **After this PR is merged and the orchestrator reports AC27 passed:**
 
 - **P5. Switch the required check's source to the App.** Repository > Settings > Branches > the rule for `main` > Edit >
-  "Require status checks to pass": next to `merge-gate`, change the source from "GitHub Actions" to
-  `automationtest-merge-gate`. Leave `verify`, `db-check`, `secrets` on GitHub Actions, "Require branches to be up to
-  date" and "Do not allow bypassing the above settings" as they are. Save. (Command-line alternative on your PC,
-  replacing `<APP_ID>`: `gh api --method PATCH repos/masterege96/AutomationTest/branches/main/protection/required_status_checks
+  "Require status checks to pass": next to `merge-gate`, change the source from "GitHub Actions" to the App, picked
+  **by its name** `automationtest-merge-gate`. **Never choose "Any source"**: it would let any app, workflow or commit
+  status named `merge-gate` count, which is weaker than today. Do this soon after the orchestrator reports AC27: the App
+  only appears in the source list if it posted a `merge-gate` check on this repository recently. Leave `verify`,
+  `db-check`, `secrets` on GitHub Actions, "Require branches to be up to date" and "Do not allow bypassing the above
+  settings" as they are. Save. (Command-line alternative on your PC, replacing `<APP_ID>` with the App's real numeric
+  App ID, never `-1` or `null`: `gh api --method PATCH repos/masterege96/AutomationTest/branches/main/protection/required_status_checks
   --input -` with the body `{"strict":true,"checks":[{"context":"verify","app_id":15368},{"context":"db-check","app_id":15368},{"context":"secrets","app_id":15368},{"context":"merge-gate","app_id":<APP_ID>}]}`.)
   Tell the orchestrator "switched"; it then triggers a fresh gate run on every open PR and runs AC28-AC34 with you.
-- **P6. If anything goes wrong before follow-up 4cb merges:** switch `merge-gate`'s source back to "GitHub Actions"
-  (same page). Everything is then exactly as before this task.
+- **P6. If the App is broken, before follow-up 4cb merges:** switch `merge-gate`'s source back to "GitHub Actions"
+  (same page). Everything is then exactly as before this task, **including the spoof risk the App closed** (a workflow
+  job named `merge-gate` again counts; only the 4c stopgap makes it red). Use it only while the App is being fixed, then
+  do P5 again. It does not replace P8 if the key may be exposed. **After 4cb merges, P6 alone locks `main`** (no
+  Actions `merge-gate` job exists any more): a rollback then needs a revert PR (judged by the App check) or you
+  temporarily re-pinning `merge-gate` to a source that still posts it.
 - **P7. After AC28-AC34 pass:** the orchestrator writes 4cb (rename the old job); you label and merge it like any
-  framework PR. Run `bash scripts/bootstrap-check.sh` once afterwards: the merge-gate source and environment lines PASS.
+  framework PR. Run `bash scripts/bootstrap-check.sh` once afterwards: the merge-gate source and environment lines PASS
+  (if the source line says `(App id not compared)`, check the id against the App's page by eye). Run it again now and
+  then: it is the only automatic check that notices the pin was removed (it doesn't run in CI).
+
+**Standing rules (from the moment the App exists; threat model F8, F13):**
+
+- **P8. If the key may be exposed (key-compromise runbook).** This goes before any rollback. Tell the orchestrator: all
+  agent work stops until it is done and security confirms (ORCHESTRATOR 5, stop rule 2 "Secret exposed"). (1) On the App's page > Private keys, **delete the exposed key** first: that invalidates
+  it at once (tokens already minted die within 1 hour). (2) Generate a new key and replace the secret exactly as in P4
+  (non-synced folder, delete the file, exactly one key listed). (3) If the App's settings or installation may also be
+  compromised, suspend or uninstall the App and do P6 until it is fixed (before 4cb; after 4cb, `main` stays locked
+  for App-pinned merges meanwhile: that is fail closed). (4) Ask security to list the App `merge-gate` check runs on
+  recent heads and confirm each `external_id`/`details_url` names a real `gate.yml` run (forged ones won't), and to
+  review anything merged since the possible exposure.
+- **P9. Merge rule, for whoever merges (git-release, another agent, or you by hand).** Before merging any PR into
+  `main`, read `gh api
+  "repos/masterege96/AutomationTest/actions/workflows/gate.yml/runs?event=pull_request_target&head_sha=<head>"` for the
+  PR's current head SHA. Merge only if the most recently **created** run for that head (all attempts counted) has
+  `status: completed` and `conclusion: success`, and the head's App `merge-gate` check has an `external_id` naming that
+  run. Otherwise don't merge (a red or running latest gate run can leave an older green App check counting, AC21).
 
 ---
 
@@ -469,6 +559,40 @@ workflow run is red but PRs stay mergeable through the old check):**
   gate-check and verify read the right task id; the follow-up is `4cb`. Other open questions keep their defaults.
 - The person said "finish 4" (project thread, 2026-12-03 14:37 UTC). The App, its key, the environment and the
   branch-protection switch are the person's steps P1-P6; agents never handle the key or change settings.
+
+### product-spec, 2026-12-03 (security findings)
+
+- **Changed:** `tasks/4ca/TASK_BRIEF.md` only. Folded every brief change of `specs/4ca/threat-model.md` (7f30e3f) in;
+  AC numbers unchanged (still AC1-AC34, no renumbering, no new AC), person's steps P1-P7 kept and P8, P9 appended.
+  - Definitions: Read time is now GitHub server time (`Date` header of the judge's first read call); new "Order key"
+    (`external_id` = `<run_id>.<run_attempt>.<read time or pending>`) (F4).
+  - AC3: no `${{ }}` in any `run:` block of the open/report jobs; head ref, head repo, title, body, label names not
+    referenced (F1). AC4: action provenance (tag, SHA, proof in the upstream repo), token inputs, no cache/artifact/
+    other actions (F3). AC5: `external_id` in the Order key format. AC7: base64-encoded judge output, validated
+    outputs, verdict on raw output before sanitizing, nothing PR-derived in the report log, two injection fixtures
+    (F2). AC10: GET and verify the check id before PATCH (F6). AC11: re-run cases spelled out (F5). AC12: replaced:
+    `filter=all`, App id filter, equal/pending/malformed → `failure` (F4). AC17: header residuals R1-R6 and the 2025-12
+    `pull_request_target` note (F14). AC18/AC20: SKIP accepted, existing `[github]` line keeps FAILing, PASS line
+    `(App id not compared)` when `GATE_APP_ID` is unreadable (F11). AC21: merge rule is P9 (F8). AC22: list completed
+    (F9). AC23: expected answer recorded (F7). AC27: `details_url`/`external_id` and log spot check (F15).
+  - Security rows: updated, and "please also check" replaced by security's answers. Q1 marked resolved (`4ca`), Q3, Q5,
+    Q6 note security's decisions (defaults kept). Header worktrees and Q1 no longer say `4c-app`.
+  - Handoff notes: security (done, re-reads the brief), new git-release/whoever-merges line (P9), orchestrator (P5
+    timing, P8/P9, optional App id in `PROJECT_CONTEXT.md` with the person's OK).
+  - **Person's steps:** P1 refuse later permission requests nobody asked for; P2 confirm only `AutomationTest` is
+    selected; P3 rule type Branch, exactly `main`, no wildcard/tag rule, "Allow administrators to bypass" off; P4
+    download to a non-synced folder, afterwards exactly one private key listed, exposure → P8; P5 pick the App by name,
+    never "Any source", CLI needs the real numeric App id (never -1/null), do it soon after AC27; P6 now says it
+    reopens the S14 spoof risk, is temporary, doesn't replace P8, and doesn't work alone after 4cb; P7 run
+    bootstrap-check now and then, compare the id by eye if not compared. **New P8** key-compromise runbook (F13).
+    **New P9** merge rule for whoever merges (F8).
+- **Verified:** read `roles/product-spec.md`, the brief at `7f30e3f`, `specs/4ca/threat-model.md` sections 1-8,
+  `ORCHESTRATOR.md` section 5 (stop rule 2). F1-F15 each map to the places above; F11's `PROJECT_CONTEXT.md` idea stays
+  an optional note (not a brief change, per the threat model).
+- **Left to do:** security re-reads the brief (threat model section 8); then build, tests, gates, AC24/AC25; after merge
+  P1-P9 and AC27-AC34; brief for 4cb.
+- **Next role must know:** the report logic's fixture list grew (AC7, AC10, AC12, AC20); qa-test should take the
+  fixture cases from those ACs. State stays SPEC_READY.
 
 ## Blocked (fill in only when BLOCKED)
 
