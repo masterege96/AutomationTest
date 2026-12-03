@@ -161,7 +161,7 @@ repositories (`fs.mkdtemp`, with `git worktree add` for second worktrees) and a 
   dead holder look alive (fix: `status` names the lock path; the person removes it by hand).
 - [ ] **AC25 (portable bash):** Given the script and the changed `verify.sh`, Then they use no `flock`, `setsid`,
   `/proc` or GNU-only option without a fallback, and pass `bash -n`; all tests pass on Linux CI.
-- [ ] **AC26 (Git Bash, by hand):** Given the person's Windows PC (Git Bash), Then one agent or the person runs the
+- [x] **AC26 (Git Bash, by hand):** Given the person's Windows PC (Git Bash), Then one agent or the person runs the
   touched tests there once (`bash scripts/db-lock.sh run -- npx vitest run tests/integration/db-lock.test.ts`) plus a
   manual Ctrl+C during `run -- sleep 60` (the lock is gone afterwards), and the result is in the Handoff.
 - [ ] **AC27 (no regression):** Given the branch, Then every existing `tests/integration/**` test passes on CI;
@@ -755,6 +755,20 @@ use their own temp repo (the real repo's lock is held by CI's verify.sh).
   full strength on Windows. The words now come first in the recorded command, and the test asserts they sit inside
   the first 200 of its 300 characters. Result on Linux: 65 passed. The negative control (no control-character
   cleaning) still fails AC34.
+
+### orchestrator, 2026-12-03 (AC26, Git Bash on the person's PC)
+
+Run by an agent through Remote Control on the person's PC (Git Bash: bash 5.3.15, MSYS 3.6.10), `db-lock.sh run --
+npx vitest run tests/integration/db-lock.test.ts`, no npm ci (installed packages as on main):
+- Run 1 at `cfb4f10`: 12 failed / 42 passed / 8 skipped, EPERM on cleanup, one leftover test job (stopped). Cause:
+  tests mixed Windows and MSYS PIDs (review S2) and PATH stubs lost to `/usr/bin` in Git's bash. Fixed in tests only.
+- Run 2 at `3a4a647`: 1 failed (AC34: Git Bash argv drops newline/CR from node) / 55 passed / 9 skipped. Fixed in
+  the test (`0874177`).
+- Run 3 at `0874177`: **56 passed, 0 failed, 9 skipped** (Linux-only checks), 73 s; lock free before and after; no
+  leftover db-lock.sh, sleep or node.exe; port 3000 free.
+- Ctrl+C (`run -- sleep 60` with job control, `kill -INT`): exit 130 within about 1 s, lock free, sleep gone; passed
+  three times (at `cfb4f10` twice, `3a4a647` once; `scripts/db-lock.sh` unchanged since).
+- Left on the PC: 125 empty `qa4g-*` temp folders from run 1 (the person may delete them).
 
 ## Blocked (fill in only when BLOCKED)
 
