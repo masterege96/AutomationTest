@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS |
+| State | DONE |
 | Owner role | devops-cicd (build: `scripts/gate-check.sh`), qa-test (tests: `tests/integration/gate-spoof.test.ts`) |
 | Branch | `ci/4ea-drift-issues-exception` |
 | Worktree | `../wt-4ea-devops-cicd` |
@@ -231,6 +231,10 @@ None: the design above is the person's option A as relayed; nothing widens it.
   `"issues": write` is outside the 4c reader's subset (4c already expects a FAIL for `"checks": write` block), so
   it is now an AC12 fail-closed case, not a happy path.
 - **Left to do:** verify.sh, security gate, review; the person's label after the last `scripts/**` push.
+
+### orchestrator, 2026-12-03
+
+- DONE: merged as `fd13c77` (PR #24); proven in the real gate after merge: merge-gate run 46006097124 on PR #23's head `5266897` (whose drift.yml keeps `issues: write`) started 2026-11-27 13:19:19 UTC and its job succeeded at 13:19:35 UTC, after `fd13c77` merged at 12:36:47 UTC, so the B2 exception worked live; the drift-issue path itself runs only on real drift. Recorded by task 4ed.
 
 ## Blocked (fill in only when BLOCKED)
 

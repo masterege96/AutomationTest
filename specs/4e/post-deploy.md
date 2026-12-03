@@ -45,24 +45,21 @@ as designed).
 | AC | Result | Evidence |
 |----|--------|----------|
 | AC31 first manual run green | **PASS** | Run 46019722169 (https://github.com/masterege96/AutomationTest/actions/runs/46019722169; `workflow_dispatch`, `main` at `f8aada3`, 2026-11-27 14:51 UTC): success; log `URL check: session pooler URL for drift_reader (format OK)`, `diff: 0 non-comment lines, sha256 e3b0c44298fc`, `No drift.`. No issue opened (the repo's newest issue/PR number is still #24). The log contains no `SUPABASE_ACCESS_TOKEN` and no `pooler.supabase` host or `drift_reader.<ref>` user (searched). Confirms brief assumptions A1 (no token needed) and that Supavisor accepts the custom role. |
-| AC32 after-deploy run green | **Open** | No merge to `main` since AC31. The trigger itself fired on `f8aada3` (run 46009599264 above, before the secret existed). The next merge (this record's PR) should show a green `check_run` drift run; git-release adds its run id here. Second half (a Preview on a non-main commit gives only a skipped drift run): seen once, run 47070208950 (`check_run` from the Preview on this branch's commit `a744a17`, 2026-12-03 08:50 UTC, skipped). |
+| AC32 after-deploy run green | **PASS** | Run 47078477860 (https://github.com/masterege96/AutomationTest/actions/runs/47078477860; `check_run`, started 2026-12-03 09:41 UTC after `Supabase Preview` succeeded on `c9bdf8f`, the PR #25 merge at 09:40:24 UTC): success, same three log lines as AC31. Second half (a Preview on a non-main commit gives only a skipped drift run): run 47070208950 (`check_run` from the skipped Preview on PR #25's commit `a744a17`, 2026-12-03 08:50 UTC, skipped). Added by task 4ed. |
 | AC33 nightly green | **PASS** | Run 46141233092 (https://github.com/masterege96/AutomationTest/actions/runs/46141233092; `schedule`, `f8aada3`, started 2026-11-28 11:43 UTC): success, same three log lines as AC31. Later scheduled runs 46259650502, 46430432224, 46744378193, 47018080506 (to 2026-12-03 02:14 UTC): all success. |
 
 Observation (not a failure): the cron is 03:17 UTC, but GitHub started the scheduled runs between 02:14 and 21:02 UTC,
 and no run started on 2026-12-02 (UTC). GitHub delays and sometimes drops scheduled runs on busy runners; the nightly
 check is "at most about a day apart", not "every night at 03:17".
 
-## Still open
+## Closed after AC32 (task 4ed, 2026-12-03)
 
-- AC32 (above).
-- After AC32 is green: the person deletes the old repository secrets `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`,
-  `SUPABASE_PROJECT_ID` and revokes the access token in their Supabase account (brief step 6); the orchestrator then
-  records the decision that closes `2026-11-25-4d-supabase-secrets-accepted-until-step4.md`, adds `Closes: L12, L13`
-  to `tasks/4e/lessons.md` and moves 4e to `DONE`. At the latest before 4i.
-- `PROJECT_CONTEXT.md` env table (three old drift rows to `SUPABASE_DRIFT_DB_URL`): waits for the person's OK, per the
-  brief's git-release note.
-- L4e.3 follow-ups stay open (devops-cicd).
+- The person deleted the old repository secrets and revoked the access token (brief step 6):
+  `tasks/decisions/2026-12-03-4e-old-supabase-secrets-removed.md`, which closes the 4d accepted-risk decision.
+- `PROJECT_CONTEXT.md` env table now lists `SUPABASE_DRIFT_DB_URL` only (the person picked "Yes, update it" on the orchestrator's card "Update the project's environment table to show
+  only the new drift secret?", 2026-12-03 10:00:54 UTC).
+- `Closes: L12, L13, L4d.1` and S26/S27: `tasks/4e/lessons.md` L4e.4. L4e.3 follow-ups stay open (devops-cicd).
 
 ## Result
 
-**VERIFYING.** AC31 and AC33 green in production; AC32 waits for the next merge to `main`.
+**DONE.** AC31, AC32 and AC33 green in production; old secrets removed. (Was VERIFYING until 2026-12-03.)

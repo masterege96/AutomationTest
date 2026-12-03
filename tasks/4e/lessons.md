@@ -48,3 +48,19 @@ never `drift=yes`. Whether the flags alone give SQL is unproven until the next l
 - 4ec gate I3: the client-side password hashing script used for `drift_reader` (`log_statement = ddl`) is not in the
   repo; a later password rotation needs the same route. Add it as a reviewed script (or require `psql \password`) with
   the role file. Owner: devops-cicd.
+
+## L4e.4. Drift check closes S26/S27 and the old token lessons (fixed in 4e)
+
+Closes: L12, L13, L4d.1
+
+- L12 (first drift run failed at `supabase link`) and L13 (drift token lacked scopes): the drift check no longer
+  links with a token; it connects as the read-only role `drift_reader` through `SUPABASE_DRIFT_DB_URL`, with a format
+  check that prints nothing (L12). Proven live: AC31-AC33 (`specs/4e/post-deploy.md`); the old secrets are deleted
+  and the token revoked (`tasks/decisions/2026-12-03-4e-old-supabase-secrets-removed.md`).
+- S26 (an unreadable diff reported as drift) and S27 (no after-deploy run), from L11: fixed in 4e
+  (`scripts/ci/drift-judge.sh` fails closed as "drift check broken"; the `check_run` trigger after `Supabase Preview`,
+  proven by AC32). L11 stays open for its other items.
+- L4d.1 (production credentials as repository secrets, production deploying from any branch): the repository
+  secrets are deleted and `production` is main-only (decision above). Rotating the database password that sat in
+  `SUPABASE_DB_PASSWORD` stays the person's call (L4d.1 fix text).
+

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | DONE |
 | Owner role | git-release |
 | Branch | `chore/4ec-post-deploy` |
 | Worktree | none (cloud checkout) |
@@ -68,6 +68,10 @@ specs/4e/post-deploy.md
   `log_statement` value was never recorded in a decision file. Fixed in 622e227 (wording, who wrote/tested the script,
   AC32 skipped-run evidence 47070208950, L4e.3 note for the script) and the new decision
   `tasks/decisions/2026-12-03-4e-drift-password-client-side-hash.md` (the person's card answer, 08:57 UTC).
+
+### orchestrator, 2026-12-03
+
+- DONE: merged as `c9bdf8f` (PR #25). Recorded by task 4ed.
 
 ## Blocked (fill in only when BLOCKED)
 
