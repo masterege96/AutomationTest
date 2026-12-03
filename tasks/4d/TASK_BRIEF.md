@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | DONE (PR #19, `1bccd4c`; full bootstrap-check PASS 33/33 recorded in task 4ed) |
 | Owner role | devops-cicd (build: `scripts/verify.sh`, `scripts/bootstrap-check.sh`, `roles/qa-test.md`); qa-test (tests: `tests/integration/**`, fixture dirs) |
 | Branch | `ci/4d-verify-fixes` |
 | Worktree | `../wt-4d-devops-cicd` |

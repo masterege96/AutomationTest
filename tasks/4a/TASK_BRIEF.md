@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | DONE (PR #16, `fcf8ec2`) |
 | Owner role | devops-cicd (`scripts/board.sh`, `scripts/lessons.sh`, the framework doc edits under the person's label, the state migration of existing briefs); qa-test (`tests/integration/**` tests of the two scripts) |
 | Branch | `chore/4a-per-task-files` |
 | Worktree | `../wt-4a-orchestrator` (single worktree; devops-cicd first, then qa-test, in sequence, never at the same time) |
