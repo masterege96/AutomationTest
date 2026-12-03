@@ -536,6 +536,90 @@ None blocks the build of option A; the defaults apply unless the person says oth
 is `LOCK_SCRIPT`). Under CI, the test process inherits verify.sh's `DB_LOCK_TOKEN`; tests that need a free lock must
 use their own temp repo (the real repo's lock is held by CI's verify.sh).
 
+### qa-test, 2026-12-03
+
+- **Changed:** `tests/integration/db-lock.test.ts` (new, 62 tests), `tests/integration/verify-fixes.test.ts` (AC6 and
+  the header comment moved from the fixed `/tmp/verify-<script>.log` paths to the per-run log dir verify.sh prints;
+  the spawned env now drops `DB_LOCK_*` and `GITHUB_ACTIONS`; no assertion weakened: AC6 now also asserts the log dir
+  is printed, lies inside the run's own `TMPDIR` and holds the only `verify-build.log`), `playwright.config.ts` (AC22
+  guard: the `vitest.config.ts` block copied with the Playwright message, placed before the env-var check). Not
+  touched: `scripts/**`, `vitest.config.ts`, `package.json`, `supabase/**`, `.github/**`. No `specs/4g/test-plan.md`:
+  it is outside this brief's allowed paths, so the plan is the table below.
+- **Method:** every run in temp git repos (`mkdtemp`, `git worktree add`), stub `supabase` / `npm` / `mkdir` first on
+  `PATH` (the `supabase` stub logs each call with `lock=yes|no`; the `mkdir` wrapper counts lock attempts for AC42 and
+  can hold one job just before the breaker for AC33). No Docker, stack, network or production. Spawned envs drop
+  `CI`, `GITHUB_*`, `GIT_DIR` & co., `DB_LOCK_*`, `NEXT_PUBLIC_*`, `MAILPIT_URL` unless a test sets them, so the
+  tests behave the same under CI's verify.sh (inherited token). No fixed sleeps: tests wait for files/exits; timing
+  ACs run in a sequential block with generous bounds (AC2: 2-10 s; AC41: >= 9.5 s, < 60 s). Signal, mode and symlink
+  tests are Linux-only (`it.runIf`); the rest is written to run on Git Bash too (AC26, by hand).
+- **Result:** `bash scripts/db-lock.sh run -- npx vitest run tests/integration/db-lock.test.ts
+  tests/integration/verify-fixes.test.ts`: 2 files, **253 passed** (db-lock 62, verify-fixes 191), ~47 s. `npx tsc
+  --noEmit` and `npx eslint` on the three files clean. Full suite not run (CI runs it).
+- **Negative controls (mutation runs on a scratch copy of the scripts, never on devops-cicd's files):** each of these
+  changes made the named test fail: symlink check removed (AC38), token hash not compared (AC11/AC30), kernel ignored
+  in the stale rule (AC9/AC32), URL userinfo not masked (AC35), `CI=true` skips the lock in verify.sh (AC12),
+  Playwright guard removed (AC22), release without the hash check (AC7), breaker re-read removed (AC33,
+  byte-identical test), SIGTERM not forwarded (AC41), control chars not sanitized (AC34), `start` output on stdout
+  (AC36), log-dir fallback to `/tmp` (AC37), 10 ms wait loop (AC2/AC42), no wait (AC3), bad origin not restarted
+  (AC18), nested run takes a new lock (AC11), no-record lock stale at any age / future mtime stale (AC8/AC32),
+  malformed record removed (AC32), log files 0644 (AC14), host and path in the busy summary (AC43).
+- **Bugs found in devops-cicd's code:** none. (Two failures during writing were test races, fixed in the test: AC33
+  W=0 counted the winner before its `<cmd>` had started; a static check read `RegExp#exec` as `exec(`.)
+- **Notes for gates:** AC37's `/tmp/verify-test.log` symlink case runs only when that path does not exist (CI); on a
+  PC with old log files the test instead checks those files hold none of the run's output. AC15 compares with a fixed
+  expected list (the gitleaks line may be either form, as installed or not). AC13 SIGINT on verify.sh is covered via
+  `run` (same code path); verify.sh itself is tested with SIGTERM.
+
+| AC | Test(s) in `tests/integration/db-lock.test.ts` (unless noted) | Level |
+|----|------|-------|
+| AC1 | "AC1: free lock -> ..." | integration |
+| AC2 | "AC2/AC42: held by a live process, DB_LOCK_WAIT_SECONDS=2 ..." | integration (timing) |
+| AC3 | "AC3: holder releases within the wait bound ..." | integration |
+| AC4 | "AC4: DB_LOCK_WAIT_SECONDS=0 ...", "AC4/AC34: bad DB_LOCK_WAIT_SECONDS values ..." | integration |
+| AC5 | "AC5: five jobs started at once ..." | integration |
+| AC6 | "AC6: <cmd> fails ...", "AC6/AC40: SIGINT -> exit 130, SIGTERM -> exit 143 ..." (Linux) | integration |
+| AC7 | "AC7: the record's token was replaced ..." | integration |
+| AC8 | "AC8: stale lock (this host, dead PID) ...", "AC8: a lock without a record ..." | integration |
+| AC9 | "AC9/AC32: a lock from another host ..." | integration |
+| AC10 | "AC10: held from worktree 1 ..." | integration |
+| AC11 | "AC11: a nested run ...", "AC11: verify.sh called by the holder ...", "AC11/AC30: forged or left-over tokens ...", "AC20: ... nested" | integration |
+| AC12 | "AC12: lock held ... verify.sh is busy with CI=true, --no-db, both, and --log-dir", "AC12/AC40: no off switch ..." | integration, static |
+| AC13 | "AC13: free lock -> lock line ...", "AC13/AC43: busy past the wait bound ...", "AC13/AC40: verify.sh releases the lock on SIGTERM ..." (Linux) | integration |
+| AC14 | "AC14/AC37/AC43: two runs ..."; `verify-fixes.test.ts` AC6 | integration |
+| AC15 | "AC15: CI=true and a free lock ..." | integration |
+| AC16 | "AC16/AC39: stack not running ..." | integration |
+| AC17 | "AC17: running stack with an acceptable origin ..." | integration |
+| AC18 | "AC18/AC39: unacceptable origin (4 cases) ...", "AC18: a failed start ..." | integration |
+| AC19 | "AC19: --no-db ...", "AC19: run ...", "AC19: no WARN when ..." | integration |
+| AC20 | "AC20/AC39: restart-stack ...", "AC20: ... failed start ...", "AC20: ... busy lock ... nested ..." | integration |
+| AC21 | "AC21: CI=true, stack running, no origin record ..." | integration |
+| AC22 | "AC23/AC22: in this repository ...", "AC22/AC23: unset or non-matching token ...", "AC22/AC23/AC32: malformed record or symlinked lock dir ..." | integration |
+| AC23 | same three tests | integration |
+| AC24 | "AC24/AC42: header and usage ..." | integration, static |
+| AC25 | "AC25: no flock, setsid or /proc ..." | static |
+| AC26 | live, by hand on the person's PC (not qa-test's) | - |
+| AC27 | `verify-fixes.test.ts` updated, 191 passed; unchanged protected files: verify.sh scope check | integration |
+| AC28, AC29 | bookkeeping and gates (not tests) | - |
+| AC30 | "AC1 ...", "AC11/AC30 ...", "AC30: the token is never stored or printed ..." | integration |
+| AC31 | "AC31: GIT_DIR / GIT_COMMON_DIR pointing elsewhere ..." | integration |
+| AC32 | "AC9/AC32 ...", "AC8: ... future", "AC32: malformed records ...", "AC32: the record can't be written ..." (Linux), "AC32/AC35: the record is one key=value line ..." | integration |
+| AC33 | "AC33: ... W=20 ... no two intervals overlap", "AC33: ... W=0 ...", "AC33: ... byte-identical" | integration |
+| AC34 | "AC34: injection in command words and the worktree path ...", "AC34: a record with pid=a[$(touch ...)] ...", "AC4/AC34 ...", "AC34: no eval, source ...", "AC40/AC34 ..." | integration, static |
+| AC35 | "AC35/row 13: secrets on the command line are masked ..." | integration |
+| AC36 | "AC36: stack keys ... never reach output ..." | integration |
+| AC37 | "AC14/AC37/AC43 ...", "AC37: symlinks at the old fixed log paths ..." (Linux), "AC37: TMPDIR names a directory that doesn't exist ..." | integration |
+| AC38 | "AC38: a symlink at the lock or breaker path ..." (Linux), "AC38: a symlink at the origin record path ..." (Linux), "AC38: every rm -r ..." | integration, static |
+| AC39 | supabase stub `lock=yes` on every call in AC16/AC18/AC20/AC21; "AC39/row 14: no data-destroying ..." | integration, static |
+| AC40 | "AC6/AC40 ...", "AC13/AC40 ...", "AC13/AC43 ..." (CI and not), "AC12/AC40 ...", "AC40/AC34 ..." | integration, static |
+| AC41 | "AC41: SIGTERM is forwarded ...", "AC41: ... ignores SIGTERM gets SIGKILL after 10 s ..." (Linux) | integration (timing) |
+| AC42 | "AC2/AC42 ..." (busy-line age, mkdir attempts), "AC1 ..." (status age, lock path), "AC42: the wait loop sleeps ...", "AC24/AC42 ..." | integration, static |
+| AC43 | "AC13/AC43 ...", "AC14/AC37/AC43 ..." | integration |
+| Row 13 | "AC35/row 13 ...", "AC14/AC37/AC43 ...", "AC36 ..." | integration |
+| Row 14 | "AC39/row 14 ..." | static |
+
+- **Next role must know:** security gate next. AC26 (Git Bash run of `tests/integration/db-lock.test.ts` and the
+  Ctrl+C check) is still open and must be done on the person's PC.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**

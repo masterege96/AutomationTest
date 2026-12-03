@@ -9,9 +9,10 @@
 // Secrets: every token-shaped value (JWTs, sb_secret_ keys, status values, shell-exported keys) is generated at run
 // time from random bytes and never committed. Literal prefixes are split where a scanner could read them as a key.
 //
-// Windows: Git Bash is called explicitly (a plain `bash` may be WSL). verify.sh writes fixed /tmp/verify-<script>.log
-// files; Git Bash's /tmp is the user's Windows temp dir (resolved once below), shared by concurrent runs. AC6 searches
-// those logs plus the run's own TMPDIR (build marker). The fixtures' npm scripts never print values, so sharing is safe.
+// Windows: Git Bash is called explicitly (a plain `bash` may be WSL). Since task 4g, verify.sh writes its logs to a new
+// per-run dir under ${TMPDIR:-/tmp} (`  (local test lock: taken; logs: <dir>)`); each fixture run gets its own TMPDIR,
+// so AC6 searches that run's log dir (and build marker) under it. verify.sh also takes the fixture repo's own local test
+// lock (tasks/4g); the spawned env drops DB_LOCK_* (the test process may hold the real repo's lock) and GITHUB_ACTIONS.
 // Speed: a fake `npm` on PATH runs `npm run <script>` straight from package.json (real npm costs ~1-2 s per call on
 // Windows); verify.sh itself is unchanged and still decides which scripts exist via node.
 import { spawn, spawnSync } from "node:child_process";
@@ -40,9 +41,9 @@ const posix = (p: string) => p.split("\\").join("/");
 const VERIFY = posix(join(ROOT, "scripts", "verify.sh"));
 const BOOTSTRAP = posix(join(ROOT, "scripts", "bootstrap-check.sh"));
 const RUN_TIMEOUT = 170_000;
-/** Git Bash's /tmp as a native path (verify.sh's fixed log dir). */
-const BASH_TMP =
-  process.platform === "win32" ? spawnSync(BASH, ["-c", "cygpath -w /tmp"], { encoding: "utf8" }).stdout.trim() : "/tmp";
+/** A path verify.sh printed (Git Bash form on Windows) as a native path. */
+const nativePath = (p: string) =>
+  process.platform === "win32" ? spawnSync(BASH, ["-c", 'cygpath -w "$1"', "_", p], { encoding: "utf8" }).stdout.trim() : p;
 const TEST_TIMEOUT = 180_000;
 
 // ---------- temp dirs ----------
@@ -82,7 +83,8 @@ function cleanEnv(tmp: string, path: string, extra: Record<string, string> = {})
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const k of Object.keys(env)) {
     const u = k.toUpperCase();
-    if (["CI", "GITHUB_HEAD_REF", "DESTRUCTIVE_APPROVED", ...SHELL_SECRET_VARS].includes(u)) delete env[k];
+    if (["CI", "GITHUB_HEAD_REF", "GITHUB_ACTIONS", "DESTRUCTIVE_APPROVED", ...SHELL_SECRET_VARS].includes(u)) delete env[k];
+    if (u.startsWith("DB_LOCK_")) delete env[k]; // tasks/4g: never the caller's lock token; fixtures take their own lock
     if (u === "TEMP" || u === "TMP" || u === "TMPDIR") delete env[k];
   }
   env[PATH_KEY] = path;
@@ -363,17 +365,23 @@ function walk(dir: string, skip: string[] = []): string[] {
   return out;
 }
 
-/** AC6: no value in stdout/stderr, in the run's temp files (verify-*.log) or in the repo working tree. */
+/** The per-run log dir verify.sh printed (tasks/4g AC14), as a native path; "" if none was printed. */
+function logDirOf(stdout: string): string {
+  const m = /^ {2}\(local test lock: (?:taken|held by the calling job); logs: (.+)\)$/m.exec(stdout);
+  return m ? nativePath(m[1]) : "";
+}
+
+/** AC6: no value in stdout/stderr, in the run's log dir and temp files (verify-*.log) or in the repo working tree. */
 function expectNoValues(expect: Expect, r: VerifyRun, values: string[]) {
   const sources: [string, string][] = [
     ["stdout", r.stdout],
     ["stderr", r.stderr],
   ];
+  // the run's own TMPDIR holds its log dir (verify-<script>.log, verify-db.log) and the build marker
+  const logDir = logDirOf(r.stdout);
+  expect(logDir, r.stdout).not.toBe("");
+  expect(posix(relative(r.tmp, logDir)).startsWith(".."), logDir).toBe(false);
   for (const f of walk(r.tmp)) sources.push([f, readFileSync(f, "latin1")]);
-  for (const n of readdirSync(BASH_TMP).filter((n) => n.startsWith("verify-"))) {
-    const p = join(BASH_TMP, n);
-    if (statSync(p).isFile()) sources.push([p, readFileSync(p, "latin1")]);
-  }
   // The fixture's own build wrote the bundle (that is the leak under test); everything else must be clean.
   for (const f of walk(r.repo, [".git", ".next/static", "dist", "build"])) sources.push([f, readFileSync(f, "latin1")]);
   for (const v of values) {
@@ -558,7 +566,9 @@ describe.concurrent("verify.sh client-bundle scan (AC1-AC13)", { timeout: TEST_T
     const leak = SERVER_NAMES.map((n, i) => `v${i}="${s[n]}";`).join("") + "\n";
     const r = await verify({ status: s, bundle: { [APP]: publicJs(s) + leak } });
     expectVerifyFail(expect, r, leakLine(SERVER_NAMES.join(" ")));
-    expect(existsSync(join(BASH_TMP, "verify-build.log"))).toBe(true); // the logs AC6 searches are where verify.sh writes
+    // the logs AC6 searches are where verify.sh writes: this run's log dir, inside its TMPDIR
+    expect(existsSync(join(logDirOf(r.stdout), "verify-build.log"))).toBe(true);
+    expect(walk(r.tmp).filter((f) => /verify-build\.log$/.test(f))).toEqual([join(logDirOf(r.stdout), "verify-build.log")]);
     expectNoValues(expect, r, SERVER_NAMES.map((n) => s[n]));
     // no build marker left behind
     expect(walk(r.tmp).filter((f) => /verify-build-mark/.test(f))).toEqual([]);
