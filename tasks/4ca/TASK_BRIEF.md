@@ -721,6 +721,56 @@ workflow run is red but PRs stay mergeable through the old check):**
 - **Next role must know:** report-job steps use default `if:`; whether they run after a whole-run cancellation is
   for AC33 to record. `verify.sh` was not run here (full suite on CI).
 
+### qa-test, 2026-12-03 (tests)
+
+- **Changed:** `tests/integration/gate-check.test.ts`, `gate-spoof.test.ts`, `verify-fixes.test.ts`, new
+  `gate-app.test.ts` and `gate-yml.ts` (shared gate.yml reader, not a test file). Commit `02bf9b5`. Nothing outside
+  `tests/integration/**` except this entry.
+- **Updated (AC16, no assertion weakened):** the 9 static tests now read the judge job `merge-gate` (steps, Gate is
+  last, one `uses:`, token only in the read step). Whole-file rules stay whole-file: the only `write` is
+  `permission-checks: write`, once in each App job's token step; the only `secrets.` is
+  `private-key: ${{ secrets.GATE_APP_PRIVATE_KEY }}`, once per App job's token step; actions = checkout + the token
+  action pinned to `f418cff...` (App jobs only, once each); every checkout `persist-credentials: false`, no `ref:`;
+  `permissions: {}` accepted (no scope); bash runs only gate-check.sh (judge) / gate-report.sh (gate-report); the git
+  checkout/switch ban now covers all jobs. Added: Gate's `rc=0 ... || rc=$? ... exit "$rc"` is its only exit.
+  `verify-fixes`: stub answers for `required_status_checks` and the three `merge-gate` paths (S19 assertions
+  unchanged); AC26's "no policy call" narrowed to production's path; `--offline` summary 2 -> 4 skipped plus the two
+  new SKIP lines asserted.
+- **New coverage:** AC1-AC7, AC9 static (`gate-app.test.ts`: environment only on the App jobs, no `${{` in their `run:`
+  blocks, no head ref/repo/title/body/labels/`github.sha`, token inputs exactly app-id/private-key/owner/repositories/
+  permission-checks, no cache/artifact/other action, token only as `GH_TOKEN` env, report env list, judge outputs);
+  the judge's output writing and read-time parsing run in bash from gate.yml's own text (F2 injection adds no output
+  key; >64 KiB cut keeps the last line; Date header only, body `Date:` ignored, none -> exit 1); gate-report.sh
+  fixtures with a stub `gh` for AC5, AC7, AC8 (21 cases), AC9, AC10 (13 cases), AC11, AC12 (18 cases), AC13 (control
+  chars, fence, 60,000 bytes with `(cut)`, no PR text/token/PEM in log or calls, `-f`/`-F` only). AC14 with main's
+  `gate.yml` and `gate-check.sh` at `491996d` (read from git; CI has full history): this PR's gate.yml and the 4cb
+  rename exempt under both scripts, + pull_request/push/workflow_dispatch -> NOT_EXEMPT + B4 lines. AC15: 20 B4 FAIL
+  cases (variable/secret, token action incl. a fork and any case, scalar/quoted/flow/block environment, `${{ }}`,
+  escapes, block scalar), no-label, B1 + B4 lines, 4 negatives, unchanged file passes. AC17 header strings. AC18-AC20:
+  every listed case (15368, null, -1, no key, no entry, 123456, protection 403/404, gh missing / not signed in,
+  environment missing / all / protected / other / main / two rules / `*` / tag / none / 403, policies 403, variable
+  equal / different / 403 / 404 / non-number never printed, `--offline`), and the [github]/S19/other lines
+  byte-identical to the base script in 6 scenarios.
+- **Results (local, through db-lock):** `gate-check.test.ts` 85/85 pass; `gate-spoof.test.ts` 305 pass, 3 fail;
+  `gate-app.test.ts` 107 pass, 1 fail; `verify-fixes.test.ts` 223/223 pass. `tsc --noEmit` and eslint clean.
+- **Failing tests = bugs for devops-cicd (scripts not changed by qa-test):**
+  1. `scripts/gate-check.sh` lines 458-465 (`envval`, `VK == "F"` branch): a flow-mapping environment is matched by
+     substring only, so an escaped or quote-doubled name GitHub decodes to `merge-gate` passes B4 (and B1, no literal
+     text). Input: changed `.github/workflows/x.yml` with job `deploy:` / `environment: { name: "merge\x2dgate" }`
+     (also `"\u006derge-gate"`, `'merge-''gate'`), `permissions: {}`. Expected: B4 FAIL line
+     `declares an environment that may be merge-gate ...`, exit 1. Actual: spoof PASS, `gate-check: PASS`, exit 0.
+     (Scalar and block-name escapes already fail as "can't be decoded".) Tests: gate-spoof "AC15: environment:
+     { name: ... } (flow, escape / quote doubling)". Suggested: in a flow value, a `\` or `''` (or any quote) fails
+     closed like the scalar case.
+  2. `scripts/gate-report.sh` line 79: `LAST=$(tail -n 1 "$WORK/out")` drops NUL bytes (bash command substitution),
+     so a last line `gate-check: PA<NUL>SS` with judge `success` gives `success` (`gate-check: PASS`, exit 0); AC7
+     asks for an exact match on the raw output. Low severity (gate-check writes that line; git paths can't hold
+     NUL). Expected: failure, exit 1. Test: gate-app "AC7: success, last line 'gate-check: PA<NUL>SS'".
+- **Next role must know:** the AC10 attempt-2 fixture shows R4 in action (an attempt-1 check left `pending` makes the
+  attempt-2 report `another run is still open`). AC14/AC19 base comparisons need commit `491996d` in the clone
+  (`fetch-depth: 0` on CI; a shallow clone fails those tests with a clear message, never skips). No test needs a
+  token or network.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
