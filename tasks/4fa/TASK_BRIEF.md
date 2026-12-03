@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | DONE (PR #28, `1ad8e0a`) |
 | Owner role | git-release |
 | Branch | `chore/4fa-close-4f` |
 | Worktree | none (cloud checkout) |

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | SPEC_READY (option A, pending the person's answer on Q1) |
+| State | IN_REVIEW |
 | Owner role | devops-cicd (build: `scripts/db-lock.sh`, `scripts/verify.sh`, `vitest.config.ts`); qa-test (tests: `tests/integration/**`, the guard in `playwright.config.ts`) |
 | Branch | `feat/4g-local-db-lock` |
 | Worktree | `../wt-4g-devops-cicd` (build), `../wt-4g-qa-test` (tests, same branch) |
@@ -619,6 +619,13 @@ use their own temp repo (the real repo's lock is held by CI's verify.sh).
 
 - **Next role must know:** security gate next. AC26 (Git Bash run of `tests/integration/db-lock.test.ts` and the
   Ctrl+C check) is still open and must be done on the person's PC.
+
+### orchestrator, 2026-12-03 (Q1 answered, IN_REVIEW)
+
+- Q1: the person picked option A, "One shared stack with a lock", on the decision card at 13:22:10 UTC; recorded in
+  `tasks/decisions/2026-12-03-4g-shared-stack-with-lock.md`. Option B is not built.
+- AC28: 4fa `DONE (PR #28, 1ad8e0a)`, 4fb `DONE (PR #29, 5e78b8a)`.
+- Next: security gate and code review, then PR; AC26 (Git Bash run on the person's PC) after the PR is open.
 
 ## Blocked (fill in only when BLOCKED)
 

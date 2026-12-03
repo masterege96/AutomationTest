@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | DONE (PR #29, `5e78b8a`) |
 | Owner role | devops-cicd |
 | Branch | `fix/4fb-cross-spawn` |
 | Worktree | none (cloud checkout) |
