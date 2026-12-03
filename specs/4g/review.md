@@ -1,5 +1,102 @@
 Result: APPROVE
 
+# Task 4g code review, round 2 (`cfb4f10..2f22415`)
+
+- **Reviewer:** code-reviewer, fresh context, 2026-12-03. This is round 2 of 2. Round 1 is kept below.
+- **Reviewed:** `git diff cfb4f10..2f22415`. The changed files are `scripts/db-lock.sh` (commits `0dfaae9`, `0eb7ee5`),
+  `tests/integration/db-lock.test.ts` (`3a4a647`, `0874177`) and `tasks/4g/TASK_BRIEF.md` (handoffs and the AC26
+  result). `scripts/verify.sh`, the configs and `verify-fixes.test.ts` did not change. Every path is in scope.
+- **Ran (once, under the lock):** `bash scripts/db-lock.sh run -- npx vitest run tests/integration/db-lock.test.ts
+  tests/integration/verify-fixes.test.ts`: 2 files, **256 passed** (db-lock 65, verify-fixes 191), 47 s, exit 0.
+- **AC26 (the orchestrator's record):** Git Bash at `0874177` gave 56 passed, 9 skipped, 0 failed, with no leftover
+  `db-lock.sh`, `sleep` or `node.exe` and port 3000 free. Ctrl+C gave exit 130 and freed the lock. This also covers
+  the round-1 note about orphaned `node.exe` processes and port 3000.
+- **Still required:** CI must be green on the PR head. The person must apply `framework-change-approved` after the
+  last push that changed `scripts/**` (`0eb7ee5` or later). Security must re-run its gate, in its own commit, because
+  `scripts/**` changed after `abfde74`.
+
+## The script fixes
+
+- **S1 (`try_take`, `0dfaae9`): resolved.**
+  - When `mkdir` fails and the lock dir is gone, `try_take` now retries the `mkdir`. It calls `fatal` only when
+    nothing is at the path twice in a row, which can only happen when `mkdir` itself fails (permissions). `vanished`
+    is reset to 0 whenever a lock dir is found.
+  - The loop now has 3 attempts instead of "2, with at most one stale break". That allows at most one more
+    stale-break attempt per `try_take` call, and every break still goes through the breaker and the byte-identical
+    re-read, so this is fine.
+  - If the lock vanishes on the third attempt, `try_take` returns 1 and `acquire` sleeps and retries; that path does
+    not exit with an error.
+  - The new test "review S1" is deterministic: its `mkdir` wrapper reports the failure only after the holder has
+    released, and the test asserts that the window was hit.
+- **N3 (`0dfaae9`): resolved.**
+  - `drop_unused_log_dir` runs only in verify mode, on the paths that end before any check starts: `busy`, `fatal`
+    and `usage_error`. It removes the dir with `rmdir`, which never removes a non-empty dir.
+  - `VERIFY_LOG_DIR` is set before `validate_wait`, so a bad `DB_LOCK_WAIT_SECONDS` also cleans up.
+  - The "review N3" test includes a control: a run that starts keeps its log dir (Q5).
+- **N1 (`0eb7ee5`): resolved.**
+  - `release()` now removes the lock dir only when three things are true: this job owns it (`OWN=1`), no record is
+    there, and this job never wrote one (`RECORD_WRITTEN=0`). It deletes only `holder.tmp.*` plain files, then
+    `rmdir`s the dir.
+  - `RECORD_WRITTEN` is set after the `mv`. If a signal arrives between the `mv` and that line, the record already
+    matches `MY_HASH`, so the first branch releases normally.
+  - The "review N1" test is Linux-only (it uses signals). It holds the job inside the holder-temp-file `mktemp`,
+    sends SIGTERM and checks: exit 143, the lock is gone, there is no "replaced" line, and the next run takes the lock
+    with no stale wait.
+- **New risks:** I found none. The only new deletions are `rmdir` calls and an `rm -f` of plain temp files, so the
+  AC38 rule (every `rm -r` uses `${VAR:?}`) still holds. No new env var or option was added (AC12, AC40). Both
+  static tests pass.
+
+## The test changes (Linux assertions compared line by line)
+
+- **PIDs:**
+  - `process.pid` and `child.pid` were replaced by PIDs that bash reports. The fake "live holder" is now
+    `LIVE_PID`, a bash process started in `beforeAll` that stays alive until `afterAll`. `hold()` returns
+    `lockPid`, which is its `<cmd>`'s `$PPID` (db-lock.sh's `$$`).
+  - Every replaced comparison is still exact (AC2, AC10, AC13/AC43, AC31, AC32/AC35, AC33 re-read, AC34).
+  - Linux keeps the old identity checks through `if (!WIN) expect(lockPid).toBe(String(child.pid))` in AC2 and AC34.
+- **Wrappers:** the `mkdir` PATH stub became an exported `BASH_FUNC_mkdir%%`. It applies to the same single job and
+  has the same attempt log and breaker gate. AC42's 2-5 attempt bounds and AC3's attempt wait are unchanged.
+- **AC34:** the control-character words are now built in bash (`$'...'`) behind a wrapper that `exec`s db-lock.sh,
+  so the PID is unchanged. The old separate `toContain(" x?pid=***")`, `("a?b")` and `("?]0;x?")` checks became one
+  contiguous `" _ x?pid=*** a?b ?]0;x? "` check plus a position bound, which is stricter. The full-words check
+  applies only under 300 characters, but the earlier checks don't depend on it. The marker, ESC/CR, one-line-per-key,
+  busy-holder and stale-PID assertions are unchanged.
+- **AC14:** the TMPDIR check was added in a Git Bash-safe form. The original `startsWith(posix(tmp) + "/verify.")`
+  stays on non-Windows.
+- **`alive` / `deadPid`:**
+  - `alive` is unchanged on Linux.
+  - `deadPid` now scans with bash `kill -0`, which on Linux gives the same results as before (EPERM still counts as
+    dead).
+- **Cleanup:** `afterAll` now opens every gate, gives children 15 s to exit, then kills what is left. The
+  EPERM-tolerant temp-dir removal and `taskkill /T` apply only on win32, and Linux still throws if a dir can't be
+  removed. This is justified: Windows keeps handles briefly. The `gateLoop` wait loops also end when their gate's dir
+  is removed, so no `sleep` loop can outlive the run.
+- **Skips:** no new Windows-only skip was added. The 9 Windows skips are the existing `it.runIf(LINUX)` tests
+  (signals, file modes, symlinks, `ulimit`) plus the new N1 signal test. All use POSIX features that Git Bash can't
+  reproduce faithfully, and AC26's hand checks cover Ctrl+C.
+- **Flakiness:**
+  - The new tests wait on gate files, not on timing.
+  - `hold()` now writes its started-file through tmp+`mv`, which removes a partial-read race.
+  - The S1 test uses `DB_LOCK_WAIT_SECONDS=10`, so the retry has room.
+  - I found no new timing bound.
+
+## Findings, round 2
+
+| # | File:line | Severity | Finding | Owner |
+|---|-----------|----------|---------|-------|
+| S1 | `scripts/db-lock.sh` `try_take` | resolved | Fixed in `0dfaae9`, with a regression test. | devops-cicd |
+| S2 | `tests/integration/db-lock.test.ts` | resolved | Fixed in `3a4a647` and `0874177`. AC26 passed on Git Bash at `0874177`. | qa-test |
+| N1 | `scripts/db-lock.sh` `release` | resolved | Fixed in `0eb7ee5`, with a regression test. | devops-cicd |
+| N3 | `scripts/db-lock.sh` `drop_unused_log_dir` | resolved | Fixed in `0dfaae9`, with a regression test. | devops-cicd |
+| N2, N4, N5, N6 | see round 1 | nit, open | Not changed and still non-blocking. N2 is accepted, as security's F3 is. N4 and N5 can go to a later devops-cicd task. N6 is for the framework PR. | as in round 1 |
+| R2.1 | `scripts/db-lock.sh` `drop_unused_log_dir` | nit | `run --verify --log-dir <dir>` ends by `rmdir`ing `<dir>` if it is empty and the run is busy. Only verify.sh passes this flag (the header marks it as internal). `rmdir` never deletes contents. No action needed. | - |
+
+There are no blockers and no open should-fix items. Result: **APPROVE**.
+
+---
+
+# Round 1
+
 # Task 4g code review: local test lock, per-run log dir, stack-origin check, runner guards
 
 - **Reviewer:** code-reviewer, fresh context, 2026-12-03. Round 1.
