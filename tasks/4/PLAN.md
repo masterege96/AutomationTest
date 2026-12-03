@@ -53,12 +53,12 @@ open framework PR.
 
 | Step | Goal | Done when |
 |------|------|-----------|
-| **5** Second app from the template | Bootstrap a fresh project from the 4i template and build one feature end to end with something the pilot lacked (related tables, roles or sharing). | Every place where the rules were to-do-specific or needed the orchestrator's hand-holding is a lesson with a fix. |
+| **5** Second app from the template | Bootstrap a fresh project from the 4i template and build one feature end to end with something the pilot lacked (related tables, roles or sharing). The app (the person, 2026-12-03): an ERP-style dashboard with three parts: **Dev status** (software development status pulled from GitHub Projects boards), **Customers** (a customer tracker along the lines of HubSpot) and **Subscriptions** (the subscriptions for each app). | Every place where the rules were to-do-specific or needed the orchestrator's hand-holding is a lesson with a fix. |
 | **6** Orchestration as scripts | The orchestrator's manual glue (routing, merging builder worktrees, conflict handling, the local DB lock from 4g) becomes a role contract plus scripts (e.g. `scripts/next-task.sh`). Includes the decision on agent merge rules / GitHub auto-merge. | A fresh agent drives a task from brief to PR with only the repo; the person only approves. |
 | **7** Metrics | Per task: time, fix loops, which gate caught what, API cost (a small metrics file per task next to `board.sh` / `lessons.sh`). | Honest numbers per feature before any bigger decision. |
 | **8** Multi-person hardening | GitHub App gate (4c-app) live, least-privilege tokens, secret-rotation and incident runbooks tested once, branch protection checked automatically, a second-reviewer path. | bootstrap-check covers it; one dry run of each runbook recorded. |
 | **9** To-do app release (in parallel, when the person picks a host) | Host, task 3b (Turnstile), release checklist R1-R10, real-user test. | Task 3 DONE. |
-| **10** UI (control panel) | Only after steps 5-9. | — |
+| **10** UI (control panel) | Only after steps 5-9. Shape (the person, 2026-12-03): a downloadable desktop app (Electron or Tauri around the Claude Agent SDK) where customers subscribe in the app (Stripe or Paddle) and use their own repos and their own API key. | — |
 
 ## Process change (2026-11-26, the person)
 
