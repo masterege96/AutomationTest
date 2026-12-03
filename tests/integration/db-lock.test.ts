@@ -1893,15 +1893,25 @@ describe.concurrent("G. security (AC30, AC32, AC34, AC35, AC38)", { timeout: TES
     const m1b = posix(join(mk, "m1b"));
     const repo = makeRepo({ name: "wt 'q$(touch qa4g-m2)" });
     guardRepo(repo);
-    const words = ["x\npid=1\nhost=qa-forged-host", "a\rb", `${ESC}]0;x\u0007`, `$(touch ${m1})`, `\`touch ${m1b}\``];
     const d = tempDir("qa4g-inj-");
     const started = join(d, "started");
     const gate = join(d, "gate");
     gates.push(gate);
+    // The control-character words are built inside bash ($'...'): node -> Git's bash.exe argv conversion (MSYS)
+    // drops or mangles newlines and CRs, so passing them as argv from node would not test the script on Windows.
+    // The wrapper execs db-lock.sh (same PID). The words come first in the recorded command, well inside its
+    // 300-character cut, whatever the temp path length; the two paths come last.
+    const wrapper = join(d, "wrapper.sh");
+    writeFileSync(
+      wrapper,
+      `exec bash "$1" run -- bash -c "$2" _ $'x\\npid=1\\nhost=qa-forged-host' $'a\\rb' $'\\e]0;x\\a' "$3" "$4" "$5" "$6"\n`,
+    );
+    const inner = `echo "$PPID" > "$6.tmp"; mv "$6.tmp" "$6"; ${gateLoop(7)}`;
     const holder = start(
-      ["run", "--", "bash", "-c", `echo "$PPID" > "$1.tmp"; mv "$1.tmp" "$1"; ${gateLoop(2)}`, "_", posix(started), posix(gate), ...words],
+      [LOCK_SH, inner, `$(touch ${m1})`, `\`touch ${m1b}\``, posix(started), posix(gate)],
       repo,
       env(ctx, repo),
+      posix(wrapper),
     );
     await waitFor("holder start", () => existsSync(started));
     const holderPid = readFileSync(started, "utf8").trim(); // db-lock.sh's `$$`, as recorded
@@ -1913,10 +1923,13 @@ describe.concurrent("G. security (AC30, AC32, AC34, AC35, AC38)", { timeout: TES
     expect(rec).toContain(`host=${HOST}\n`);
     expect(rec).not.toContain(ESC);
     expect(rec).not.toContain(CR);
-    expect(rec).toContain("command=bash -c "); // the forged lines are inside the one command line
-    expect(rec).toContain(" x?pid=***");
-    expect(rec).toContain("a?b");
-    expect(rec).toContain("?]0;x?");
+    // the forged lines are inside the one command line, control characters as "?"
+    const cmd = /^command=(.*)$/m.exec(rec)![1];
+    const words = ` _ x?pid=*** a?b ?]0;x? $(touch ${m1}) `;
+    expect(cmd.startsWith("bash -c ")).toBe(true);
+    expect(cmd).toContain(" _ x?pid=*** a?b ?]0;x? ");
+    expect(cmd.indexOf(" _ x?pid=***")).toBeLessThan(200); // checked text well inside the 300-character cut
+    if (cmd.length < 300) expect(cmd).toContain(words);
     expect(rec).toContain(`worktree=${bashPath(repo)}\n`);
     // a second job sees the real holder
     const busy = await lockSh(["run", "--", "true"], repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "0" }));

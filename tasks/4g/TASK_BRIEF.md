@@ -749,6 +749,12 @@ use their own temp repo (the real repo's lock is held by CI's verify.sh).
   Windows behaviour of the fixes is reasoned, not run. The two parts most worth watching are the
   `BASH_FUNC_*%%` env import through `bash.exe` and `taskkill` cleanup. The run should leave no `db-lock.sh` or
   `sleep` process behind.
+- **Round 2b (AC26 at `3a4a647`: 55 passed, 9 skipped, 1 failed):** AC34 failed on Git Bash because MSYS argv
+  conversion from node to `bash.exe` drops newlines and CRs. The AC34 holder's control-character words are now built
+  inside bash (`$'...'` in a wrapper that `exec`s `db-lock.sh run`), on every platform, so the `?` assertions keep
+  full strength on Windows. The words now come first in the recorded command, and the test asserts they sit inside
+  the first 200 of its 300 characters. Result on Linux: 65 passed. The negative control (no control-character
+  cleaning) still fails AC34.
 
 ## Blocked (fill in only when BLOCKED)
 
