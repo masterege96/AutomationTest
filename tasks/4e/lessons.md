@@ -45,3 +45,6 @@ never `drift=yes`. Whether the flags alone give SQL is unproven until the next l
   devops-cicd.
 - R4: the final check in `supabase/production/drift-role.sql` doesn't assert `rolconfig` (read-only default,
   statement timeout). Owner: devops-cicd.
+- 4ec gate I3: the client-side password hashing script used for `drift_reader` (`log_statement = ddl`) is not in the
+  repo; a later password rotation needs the same route. Add it as a reviewed script (or require `psql \password`) with
+  the role file. Owner: devops-cicd.
