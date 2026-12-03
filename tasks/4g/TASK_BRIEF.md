@@ -627,6 +627,38 @@ use their own temp repo (the real repo's lock is held by CI's verify.sh).
 - AC28: 4fa `DONE (PR #28, 1ad8e0a)`, 4fb `DONE (PR #29, 5e78b8a)`.
 - Next: security gate and code review, then PR; AC26 (Git Bash run on the person's PC) after the PR is open.
 
+### devops-cicd, 2026-12-03 (review S1 fix)
+
+- **Changed:** `scripts/db-lock.sh` only.
+  - **S1:** in `try_take`, when `mkdir` fails and nothing is at the lock path (the holder released in between), the
+    script now tries `mkdir` again instead of exiting 1. `fatal "could not create the local test lock at <lock>"`
+    happens only when `mkdir` fails twice in a row with nothing at the path. Stale-lock handling is unchanged (still
+    only under the breaker, byte-identical re-read).
+  - **N3:** in `run --verify` mode, the log dir verify.sh made for the run is removed with
+    `rmdir -- "${VERIFY_LOG_DIR:?}"` (only while it is still empty) when the run stops before verify.sh's checks:
+    busy, an unusable lock (symlink, record write failure, not a git repo) or the `DB_LOCK_WAIT_SECONDS` usage error.
+    A run that started never loses its log dir (Q5 unchanged). `scripts/verify.sh` is unchanged.
+  - Not done: N1 (signal between `mkdir` and the record `mv`), not requested.
+- **Verified:**
+  - Reviewer's `mkdir`-wrapper case: the old script printed `could not create the local test lock at ...` and exited 1;
+    the new one ran `<cmd>` and exited 0.
+  - Busy verify.sh (`DB_LOCK_WAIT_SECONDS=0`) and `DB_LOCK_WAIT_SECONDS=abc` (exit 2) leave no `verify.*` dir in
+    TMPDIR.
+  - `bash scripts/db-lock.sh run -- npx vitest run tests/integration/db-lock.test.ts`: 1 file, 62 tests passed.
+- **Test for qa-test (S1 regression, in `tests/integration/db-lock.test.ts`):**
+  - **Setup:** a temp repo. Job A runs `db-lock.sh run -- sleep 2` and holds the lock.
+  - **Wrapper:** put a `mkdir` wrapper first on `PATH` for job B only. It runs the real `/bin/mkdir "$@"` and exits
+    0 if that succeeds. On the first failing call whose last argument ends in `/local-test-lock`, it creates a gate
+    file, waits (`sleep 0.1` loop) until that path no longer exists, then exits 1. Every other call passes through.
+  - **Run:** start job B with `DB_LOCK_WAIT_SECONDS=10 db-lock.sh run -- <cmd writing a marker>` about 0.5 s after A.
+  - **Expect:** the gate file exists (the race window was hit), B exits 0, the marker is written, stderr has no
+    `could not create the local test lock`, and the lock is gone afterwards.
+  - **Negative control:** against `git show cee6b89:scripts/db-lock.sh`, B exits 1 with that message.
+  - **N3 test:** with `TMPDIR` set to an empty temp dir and the lock held by another job, `verify.sh` with
+    `DB_LOCK_WAIT_SECONDS=0` (exit 1) and with `DB_LOCK_WAIT_SECONDS=abc` (exit 2) leaves TMPDIR empty.
+- **Gates:** this is a code change after `review.md` and `security-gate.md`, so both gates and the
+  `framework-change-approved` label are needed again (`scripts/**`).
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
