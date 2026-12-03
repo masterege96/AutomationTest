@@ -720,6 +720,12 @@ workflow run is red but PRs stay mergeable through the old check):**
   AC24/AC25 (orchestrator); after merge P1-P9, AC27-AC34.
 - **Next role must know:** report-job steps use default `if:`; whether they run after a whole-run cancellation is
   for AC33 to record. `verify.sh` was not run here (full suite on CI).
+- **Fix after qa-test (`9fa5405`):** (1) gate-check.sh B4: an `environment:` flow mapping containing a quote
+  or backslash now FAILs as "can't be decoded with certainty" (may be merge-gate), like the plain and block forms
+  (was: plain-text match only, so `{ name: "merge\x2dgate" }` and quote forms passed). (2) gate-report.sh: a last
+  line containing a NUL byte never equals a verdict line (`$(...)` dropped the NUL, so `gate-check: PA<NUL>SS`
+  counted as PASS); NULs elsewhere in the output are still only removed from the shown text. Tests:
+  `gate-spoof.test.ts` 308/308, `gate-app.test.ts` 108/108 (through `scripts/db-lock.sh`); `bash -n` clean.
 
 ### qa-test, 2026-12-03 (tests)
 
