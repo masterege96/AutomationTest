@@ -1,0 +1,318 @@
+# Task 4g: one local test job at a time (lock for the shared local Supabase stack, per-run log dir)
+
+| Field | Value |
+|-------|-------|
+| State | SPEC_READY (option A, pending the person's answer on Q1) |
+| Owner role | devops-cicd (build: `scripts/db-lock.sh`, `scripts/verify.sh`, `vitest.config.ts`); qa-test (tests: `tests/integration/**`, the guard in `playwright.config.ts`) |
+| Branch | `feat/4g-local-db-lock` |
+| Worktree | `../wt-4g-devops-cicd` (build), `../wt-4g-qa-test` (tests, same branch) |
+| Depends on | 4fb (PR #29, merged); base `origin/main` at `5e78b8a` |
+
+## Request
+
+The person, 2026-11-26 (`tasks/decisions/2026-11-26-4h-full-suite-on-ci-only.md`): "full suite runs on github, pc only
+runs tests a change touches, one test job at a time, and githubs run must pass before any merge".
+
+`tasks/4/PLAN.md`, "Process change": "add the local test lock / per-run log dir from 4g so a second test job cannot
+start." Plan row 4g: "one stack with a lock file that `verify.sh` takes" or per-worktree stacks; **Decision** needed
+(Q1).
+
+What went wrong in task 3 (`tasks/3/TASK_BRIEF.md` lines ~390-411, orchestrator notes): all worktrees share one local
+stack (`project_id = "AutomationTest"`, ports 55420-55429) and one fixed Playwright port (3000). One builder's
+`supabase db reset` wiped the data under another builder's running tests. The stack read its email templates
+(`supabase/templates/*.html`, `content_path` in `supabase/config.toml`) from the worktree that started it; that
+worktree was later deleted, so sign-in emails lost the 6-digit code until the stack was restarted. Separately,
+`verify.sh` writes fixed log paths (`${TMPDIR:-/tmp}/verify-db.log`, `/tmp/verify-<script>.log`), so two runs overwrite
+each other's logs (L3, L4d.3).
+
+## Goal
+
+On the person's PC, only one test job that can touch the local stack runs at a time, across every worktree and agent.
+A second job waits a bounded time and then stops with "database busy" and the holder's details, instead of resetting
+the database under the first. Each `verify.sh` run keeps its logs in its own folder. Before database tests run, the
+stack is known to have been started from a checkout that still exists (so its email templates exist). In CI, where each
+job has its own runner, all of this is invisible and cannot be switched off.
+
+## Definitions (used by every AC)
+
+- **The script**: `scripts/db-lock.sh` (new, bash). Subcommands: `run -- <command...>`, `status`, `restart-stack`.
+  How it is built is devops-cicd's choice within the ACs.
+- **The lock**: one per repository, shared by all its worktrees: it lives under the git common directory
+  (`git rev-parse --git-common-dir`), never under `TMPDIR` and never in a tracked path. Taking it must be atomic on
+  Linux and on Git Bash for Windows (e.g. `mkdir`); `flock` is not used.
+- **Holder record**: written inside the lock when it is taken: a random token, PID, host name, worktree top-level
+  path, start time (UTC, ISO 8601), the command (each `NAME=value` word shown as `NAME=***`), and the run's log dir
+  (if any). Never environment values.
+- **Holding**: a process holds the lock when the env var `DB_LOCK_TOKEN` it inherits equals the token in the current
+  holder record. A token that doesn't match the record counts as not holding.
+- **Wait bound**: `DB_LOCK_WAIT_SECONDS`, an integer 0-3600, default 600 (Q3). 0 = don't wait.
+- **Busy line**: `database busy: the local test lock is held by pid <pid> on <host> since <time> (<worktree>: <command>)`.
+- **Stale lock**: (a) holder host equals this host and the PID is not running, or (b) the lock exists without a
+  readable holder record and is older than 60 seconds. A lock from another host is never stale.
+- **Stack origin record**: written next to the lock whenever the script or `verify.sh` starts the stack: the worktree
+  top-level path that ran `supabase start` and the time.
+- **Acceptable origin**: the recorded path is the main checkout (first entry of `git worktree list`) or the current
+  worktree, it still exists, and every `content_path` file named in its `supabase/config.toml` exists under it. Paths
+  are compared as the same directory (symlinks resolved; on Windows `/c/x` = `C:/x` = `C:\x`, case-insensitive).
+- **Exit codes of the script**: the command's own code for `run`; 2 = usage error; 75 = database busy.
+
+## Acceptance criteria
+
+All ACs are tested by Vitest tests under `tests/integration/` that run the real script and `verify.sh` in temporary git
+repositories (`fs.mkdtemp`, with `git worktree add` for second worktrees) and a stub `supabase` command first on
+`PATH` that records its calls. No test needs Docker, the real stack or the network. Spawned runs remove `CI`,
+`GITHUB_ACTIONS` and `DB_LOCK_*` from the environment except where an AC sets them.
+
+### A. The lock
+
+- [ ] **AC1 (free lock):** Given no lock, When `bash scripts/db-lock.sh run -- <cmd>` runs, Then `<cmd>` runs with
+  `DB_LOCK_TOKEN` set, `db-lock.sh status` during the run prints `local test lock: held by pid ...` with every holder
+  record field, the script exits with `<cmd>`'s exit code (0 and non-zero cases), and after it exits the lock is gone
+  and `status` prints `local test lock: free`.
+- [ ] **AC2 (second job waits, then busy):** Given the lock is held by a live process and `DB_LOCK_WAIT_SECONDS=2`,
+  When a second `run -- <cmd>` starts, Then it prints the busy line once, `<cmd>` never runs, it exits 75 after about
+  2 seconds (not before 2, under 10), and the holder's lock and record are unchanged.
+- [ ] **AC3 (waits and proceeds):** Given the holder releases within the wait bound, When the second job is waiting,
+  Then it takes the lock and runs `<cmd>` (exit code passed through).
+- [ ] **AC4 (no wait, bad value):** Given `DB_LOCK_WAIT_SECONDS=0` and a held lock, Then the second job exits 75 at
+  once. Given `DB_LOCK_WAIT_SECONDS` is `-1`, `3601`, `abc` or `" 5 "`, Then the script prints
+  `usage error: DB_LOCK_WAIT_SECONDS must be a whole number of seconds from 0 to 3600`, runs nothing and exits 2.
+- [ ] **AC5 (one winner):** Given five `run` jobs started at the same moment with `DB_LOCK_WAIT_SECONDS=0`, Then
+  exactly one runs its command and four exit 75.
+- [ ] **AC6 (release on every exit):** Given a held lock, When `<cmd>` fails, or the script gets SIGINT or SIGTERM,
+  Then the lock is released (Linux test for the signals; Git Bash checked by hand, AC26).
+- [ ] **AC7 (never releases another job's lock):** Given the holder record's token was replaced while `<cmd>` ran,
+  When the script exits, Then it leaves that lock in place.
+- [ ] **AC8 (stale, same host):** Given a lock whose record names this host and a PID that is not running, When `run`
+  starts, Then it prints `removed a stale local test lock (pid <pid> on <host>, <worktree>, since <time>)`, takes the
+  lock and runs `<cmd>`. Given a lock with no readable record, it is removed only when older than 60 seconds (test
+  sets the mtime explicitly); a younger one is treated as held.
+- [ ] **AC9 (other host, never removed):** Given a lock whose record names another host (PID irrelevant), Then it is
+  treated as held (busy line, exit 75 after the wait) and is never removed by the script.
+- [ ] **AC10 (shared across worktrees, not across repositories):** Given a lock held from worktree 1 of a repository,
+  When `run` starts in worktree 2 of the same repository, Then it is busy. When `run` starts in a different repository,
+  Then it is not affected.
+- [ ] **AC11 (nesting):** Given a job holds the lock, When a command it started calls `run` or `verify.sh` with the
+  inherited `DB_LOCK_TOKEN`, Then the inner call proceeds at once, does not write a new holder record and does not
+  release the lock when it ends. Given a `DB_LOCK_TOKEN` that doesn't match the record (forged or left over), Then it
+  is treated as a second job (busy).
+- [ ] **AC12 (no off switch):** Given the lock is held by another live process and `DB_LOCK_WAIT_SECONDS=0`, When
+  `verify.sh` runs with `CI=true`, with `--no-db`, or with both, Then each run is busy (AC13). No option or env var
+  of the script or `verify.sh` skips the lock (the only knob is the wait bound); a test greps both files for any such
+  switch.
+
+### B. verify.sh
+
+- [ ] **AC13 (verify.sh takes the lock first):** Given a free lock, When `bash scripts/verify.sh` runs (any arguments),
+  Then it takes the lock before its first check, holds it until its last line, releases it on every exit (pass, fail,
+  SIGINT/SIGTERM), and prints `  (local test lock: taken; logs: <dir>)` before the first check. Given a busy lock past
+  the wait bound, Then it runs no check (no `[scope]` line, no `npm run`, no `supabase` call), its last line is
+  `verify.sh: FAIL database busy (held by pid <pid> on <host> since <time>, <worktree>)`, and it exits 1.
+- [ ] **AC14 (per-run log dir):** Given two `verify.sh` runs one after the other, Then each prints its own new log dir
+  under `${TMPDIR:-/tmp}`, the database log and every `npm run <script>` log of that run are inside it, the FAIL tails
+  verify.sh prints come from that run's files, and no file is written to the old fixed paths
+  `${TMPDIR:-/tmp}/verify-db.log` or `/tmp/verify-<script>.log`. On Linux the dir is mode 0700. The holder record
+  names the dir. verify.sh never deletes a log dir (Q5).
+- [ ] **AC15 (CI unchanged):** Given `CI=true` and a free lock (one job per runner), When verify.sh runs, Then the
+  lock line is informational only: the PASS/FAIL/SKIP counts and the list of check lines are the same as with the lock
+  code removed (a fixture run compares the check lines with an expected list), and "skipped, but required in CI" still
+  fails as before.
+
+### C. Where the stack was started
+
+- [ ] **AC16 (origin recorded):** Given the stack is not running, When verify.sh (without `--no-db`) or
+  `db-lock.sh restart-stack` starts it, Then the stack origin record names the current worktree.
+- [ ] **AC17 (acceptable origin, no action):** Given the stack is running and its origin is acceptable, When verify.sh
+  runs the `[database]` step, Then it does not stop or start the stack (the stub records no `stop`/`start`) and prints
+  `  (local stack started from <path>)`.
+- [ ] **AC18 (unacceptable origin, restart under the lock):** Given the stack is running and its origin record names
+  another worktree, a path that no longer exists, an origin where a `content_path` template file is missing, or there
+  is no record (locally), When verify.sh (without `--no-db`) runs `[database]`, Then while holding the lock it runs
+  `supabase stop` (never `--no-backup`), then `supabase start` from the current worktree, records the new origin,
+  prints `  (restarted the local stack: it was started from <path | an unknown place>)` and continues with `db reset`.
+  A failed start is the existing FAIL "local database could not start" with the log tail. (Default of Q2.)
+- [ ] **AC19 (`--no-db` and `run` only warn):** Given an unacceptable origin, When verify.sh runs with `--no-db`, or
+  `db-lock.sh run` runs any command, Then nothing is stopped or started, and one line is printed:
+  `WARN local stack was started from <path | an unknown place>; restart it with: bash scripts/db-lock.sh restart-stack`.
+  The warning is not counted in verify.sh's totals.
+- [ ] **AC20 (restart-stack):** Given a free lock (or a held one via AC11 nesting), When `db-lock.sh restart-stack`
+  runs, Then it takes the lock, stops and starts the stack from the current worktree, records the origin, releases the
+  lock, and exits 0; a failed start exits 1 with the last 20 lines of the CLI output. Given a busy lock, it exits 75
+  without calling `supabase`.
+- [ ] **AC21 (CI origin):** Given `CI=true`, the stack running and no origin record (ci.yml starts the stack before
+  verify.sh), Then verify.sh does not restart it and prints `  (local stack started by the CI workflow in this
+  checkout)`. A record that names another path still restarts (AC18).
+
+### D. Test runners refuse to run without the lock
+
+- [ ] **AC22 (Playwright):** Given `DB_LOCK_TOKEN` is unset or doesn't match the holder record, When
+  `npx playwright test` loads `playwright.config.ts`, Then it fails before building or starting the web server, with
+  `local test lock not held: run it as  bash scripts/db-lock.sh run -- npx playwright test <files>` (checked before the
+  existing env-var check). With the lock held (via `run` or verify.sh), it loads as today. Same in CI, where verify.sh
+  holds the lock.
+- [ ] **AC23 (Vitest):** Same rule and message (with `npx vitest run <files>`) for `vitest.config.ts`. (Default of Q4.)
+
+### E. Docs, portability, no regression
+
+- [ ] **AC24 (usage in the script):** Given the script's header comment and `db-lock.sh` with no or unknown arguments
+  (exit 2), Then they state the subcommands, `DB_LOCK_WAIT_SECONDS`, the exit codes, where the lock lives, the stale
+  rules, and a "what this can't catch" list: a plain `npx supabase db reset` / `start` / `stop` typed outside the
+  script; a second clone of the repository (separate git dir) sharing the same stack; PID reuse on Windows making a
+  dead holder look alive (fix: `status` names the lock path; the person removes it by hand).
+- [ ] **AC25 (portable bash):** Given the script and the changed `verify.sh`, Then they use no `flock`, `setsid`,
+  `/proc` or GNU-only option without a fallback, and pass `bash -n`; all tests pass on Linux CI.
+- [ ] **AC26 (Git Bash, by hand):** Given the person's Windows PC (Git Bash), Then one agent or the person runs the
+  touched tests there once (`bash scripts/db-lock.sh run -- npx vitest run tests/integration/db-lock.test.ts`) plus a
+  manual Ctrl+C during `run -- sleep 60` (the lock is gone afterwards), and the result is in the Handoff.
+- [ ] **AC27 (no regression):** Given the branch, Then every existing `tests/integration/**` test passes on CI;
+  `tests/integration/verify-fixes.test.ts` is updated from the fixed `/tmp/verify-<script>.log` paths to the per-run
+  dir verify.sh prints (no assertion weakened). `supabase/config.toml`, `package.json`, the lockfile and
+  `.github/**` don't change.
+
+### F. Bookkeeping and gates
+
+- [ ] **AC28 (4fa and 4fb closed):** Given this PR's `tasks/**` changes, Then the State row of
+  `tasks/4fa/TASK_BRIEF.md` reads `DONE (PR #28, 1ad8e0a)`, that of `tasks/4fb/TASK_BRIEF.md` reads
+  `DONE (PR #29, 5e78b8a)`, and `bash scripts/board.sh` shows both as DONE (orchestrator/git-release edit).
+- [ ] **AC29 (gates):** security gate PASS and review APPROVE, each in its own commit after the last code change; CI
+  (`verify`, `db-check`, `secrets`) green; the person's `framework-change-approved` label, applied after the last push
+  that changed `scripts/**` (protected path, AGENT_RULES 18a; agents never add it).
+
+## Security rows that apply
+
+From `rules/security-baseline.md`. Rows 1, 2, 4-12: N/A (no route, UI, data model, payment, upload or AI). Security
+confirms or adds rows in Design.
+
+- [ ] **Row 13 / row 3 (secrets):** `supabase start` output (in the database log) prints local stack keys. Controls
+  AC14 (per-run dir, 0700 on Linux, created with `mktemp -d`, never a fixed or predictable path), AC1 / Definitions
+  (holder record holds no environment values; `NAME=value` arguments masked). **Abuse tests:** AC14 (a pre-created
+  file or symlink at an old fixed log path is not written to or followed); AC1 (a `run -- env SECRET_X=abc123 true`
+  record shows `SECRET_X=***`, and `abc123` appears in no `status` output).
+- [ ] **Row 14 (production access):** N/A by design: the script only touches the local stack; no production URL,
+  ref or token is read. Abuse test: a test greps the script for `supabase.co`, `--linked`, `--db-url`,
+  `SUPABASE_ACCESS_TOKEN` (none).
+- [ ] **Integrity of the local gate (L11 spirit):** the lock is an accident guard between cooperating agents, not a
+  security boundary; a forged `DB_LOCK_TOKEN` must equal the current record to count (AC11), and nothing can switch
+  the lock off (AC12). CI is unaffected (AC15, AC21). Security notes that the stale-lock removal must never remove a
+  lock from another host (AC9) and must not follow a symlink placed at the lock path.
+- **Merge-gate note:** `scripts/**` is a protected path: the PR needs the person's `framework-change-approved` label,
+  re-applied after any push that changes a protected file (ORCHESTRATOR.md 3a). `playwright.config.ts`,
+  `vitest.config.ts` and `tests/**` are not protected.
+
+## Scope
+
+**Allowed paths** (verify.sh fails the task if anything else changes). `tasks/**` is always allowed.
+
+```
+# devops-cicd (build)
+scripts/db-lock.sh          # new
+scripts/verify.sh           # lock, per-run log dir, stack-origin check
+vitest.config.ts            # AC23 guard only
+# qa-test (tests and the Playwright guard)
+tests/integration/**
+playwright.config.ts        # AC22 guard only
+# security (Design)
+specs/4g/threat-model.md
+```
+
+**Tests the PC runs** (decision 2026-11-26: only the touched tests, one job at a time, the full suite on GitHub CI).
+Until this PR is merged the lock doesn't exist, so the orchestrator makes sure no other test job runs on the PC:
+`npx vitest run tests/integration/db-lock.test.ts tests/integration/verify-fixes.test.ts`. After merge, the same through
+`bash scripts/db-lock.sh run -- ...`.
+
+**Out of scope:**
+
+- Option B, per-worktree stacks (Q1). Also a per-worktree Playwright port.
+- `ORCHESTRATOR.md` (section 3 IN_REVIEW row, 3a) and role-contract wording ("verify.sh passes on your branch", "run
+  touched tests through `db-lock.sh run`"): the later framework PR from `tasks/4/PLAN.md` "Process change".
+- The read-only DB role for drift from plan row 4g: done in 4e.
+- `package.json` scripts (no `npm run` wrapper), `supabase/config.toml` (ports and `project_id` stay), `.github/**`
+  (ci.yml's `db-check` job calls the CLI directly on its own runner and needs no lock), `scripts/bootstrap-check.sh`.
+- The other L4d.3 follow-ups (destructive-scan fail-closed, `.next/server/app` scan); only its fixed-log-path item is
+  fixed here (AC14).
+- Cleaning up old per-run log dirs (Q5).
+
+## Inputs
+
+- `scripts/verify.sh` at `5e78b8a`: `[database]` starts the stack only when `supabase status` fails, then `db reset`,
+  `test db`, `db lint`; logs at `${TMPDIR:-/tmp}/verify-db.log` and `/tmp/verify-<script>.log` (fixed paths).
+- `supabase/config.toml`: `project_id = "AutomationTest"`, ports 55420-55429 (L3), `content_path` for
+  `[auth.email.template.magic_link]` and `[auth.email.template.confirmation]` (task 3). Templates are read only at
+  `supabase start`.
+- `playwright.config.ts`: fixed port 3000, `workers: 1`, `reuseExistingServer: false`, builds the app itself.
+- `vitest.config.ts`: excludes `tests/e2e/**`.
+- `.github/workflows/ci.yml`: `verify` starts the stack, then runs `bash scripts/verify.sh` with `CI=true`; `db-check`
+  runs the CLI directly. One job per runner.
+- Lessons: `tasks/lessons.md` L2, L3 (one appended DB log, start failure shown); `tasks/4d/lessons.md` L4d.3 (fixed
+  `/tmp` paths; "ties in with 4g's lock"); example tests `tests/integration/verify-fixes.test.ts` (Git Bash on Windows
+  called explicitly, temp dirs, stub commands on `PATH`).
+- No `specs/4g/schema.md` (no migration). `specs/4g/threat-model.md` from security.
+
+## Destructive change?
+
+- [x] No (local tooling only; no migration, no production. `restart-stack` and AC18 run `supabase stop` without
+  `--no-backup`, so the local data volume is kept; `db reset` already wipes local data today)
+- [ ] Yes
+
+## Open questions
+
+None blocks the build of option A; the defaults apply unless the person says otherwise before the gates.
+
+- **Q1 (A or B):** (A) one shared stack + this lock, per-run log dir, stale detection, origin check; or (B) one stack
+  per worktree (own `project_id` and port block derived from the worktree name, e.g. a `scripts/worktree-env.sh`).
+  **Default: A** (this brief). **B: rejected pending the person's card.** Reasons: each stack is about 2 GB of RAM
+  and ~10 containers; the person asked for one test job at a time anyway; `site_url`, the redirect list and
+  Playwright's fixed port 3000 would also need per-worktree values (more change in `config.toml`, a protected file);
+  B still doesn't stop two jobs in the *same* worktree. If the person picks B, this brief goes back to product-spec.
+- **Q2 (unacceptable stack origin):** verify.sh restarts the stack itself under the lock (AC18), or FAILs and tells
+  the person/agent to run `restart-stack`? **Default:** restart automatically (data is reset next anyway); `run` and
+  `--no-db` only warn (AC19).
+- **Q3 (wait bound):** **Default:** wait up to 10 minutes (an e2e run takes several), then "database busy".
+  Alternative: fail at once (`0`).
+- **Q4 (Vitest too):** the person said "one test job at a time", so the guard covers Vitest as well as Playwright
+  (AC23), although Vitest tests don't use the stack. **Default:** yes. Alternative: only Playwright and DB steps.
+- **Q5 (old log dirs):** **Default:** kept; the OS temp cleanup removes them. Alternative: verify.sh keeps the last 10.
+
+## Handoff notes for others
+
+- **devops-cicd:** write a short "contract for qa-test" Handoff entry before the build (exact output lines, exit
+  codes, where the lock and origin record live, how a test fakes a dead PID and another host, how the stub `supabase`
+  is found). Keep verify.sh's existing checks and messages unchanged apart from the log paths.
+- **qa-test:** set mtimes explicitly in stale-lock fixtures (L4d.3 lesson); strip `DB_LOCK_*`, `CI`, `GITHUB_ACTIONS`
+  from spawned envs except where the AC sets them; the AC22/AC23 tests spawn the runner with no `DB_LOCK_TOKEN`
+  (the test process itself runs under the lock).
+- **security:** threat model before the build (rows above; symlink at the lock and log paths; another-host lock).
+- **Orchestrator:** AC28 State rows (4fa, 4fb). After merge, tell every builder: touched tests run as
+  `bash scripts/db-lock.sh run -- <command>`; never call `supabase db reset` / `start` / `stop` directly.
+
+### After merge, the person's steps (plain words)
+
+1. In the main checkout: `git checkout main`, `git pull`.
+2. Make sure no agent is running tests, then run once from the main checkout:
+   `bash scripts/db-lock.sh restart-stack`. It restarts the local Supabase stack from the main checkout and records
+   that, so the email templates always come from a folder that stays. (If you skip this, the first `verify.sh` run
+   restarts it once by itself.)
+3. If a test job ever stops with "database busy" and you know nothing else is running: `bash scripts/db-lock.sh status`
+   shows who holds it and where the lock folder is. A lock left by a crashed job on this PC is removed automatically
+   on the next run; a lock that names another computer (e.g. WSL) you delete by hand (the folder `status` names).
+4. AC26: one Git Bash run of the touched tests and a Ctrl+C check, by you or an agent on your PC; send the result to
+   the orchestrator.
+
+---
+
+## Handoff (each role appends; never delete earlier entries)
+
+### product-spec, 2026-12-03
+
+- **Changed:** `tasks/4g/TASK_BRIEF.md` (new).
+- **Verified:** read `tasks/4/PLAN.md` (row 4g, "Process change"), the 2026-11-26 decision, `tasks/3/TASK_BRIEF.md`
+  (~380-415), `tasks/lessons.md` L2/L3, `tasks/4d/lessons.md` L4d.3, `scripts/verify.sh`, `supabase/config.toml`,
+  `playwright.config.ts`, `vitest.config.ts`, `package.json`, `.github/workflows/ci.yml`, `roles/README.md` ownership.
+- **Left to do:** the person's answer to Q1 (card); security threat model; build; tests; AC28 State rows.
+- **Next role must know:** 29 ACs; `scripts/**` protected (label). verify-fixes.test.ts depends on the old fixed log
+  paths and must move with AC14.
+
+## Blocked (fill in only when BLOCKED)
+
+- **Missing:**
+- **Who must provide it:**
