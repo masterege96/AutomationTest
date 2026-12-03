@@ -29,7 +29,7 @@ dev-only dependency (via `eslint`). The person was told not to run `npm audit fi
 
 ## Security rows that apply
 
-- Dependency hygiene (supply chain): only a patch-level update of an existing transitive dev dependency.
+- Dependency hygiene (supply chain): only a minor update (7.0.6 to 7.1.2, inside eslint's `^7.0.6` range) of an existing transitive dev dependency.
 
 ## Scope
 
