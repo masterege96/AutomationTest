@@ -1,4 +1,4 @@
-Result: CHANGES_REQUESTED
+Result: APPROVE
 
 # Code review: task 4ec (task 4e post-deploy record, AC31-AC33), round 1
 
@@ -57,3 +57,58 @@ Result: CHANGES_REQUESTED
 
 One should-fix, so CHANGES_REQUESTED. Every fact checked against GitHub (merge time and commit, Preview time, all run
 ids, events, head shas, start times, conclusions and quoted log lines) matches the record.
+
+## Round 2
+
+- **Role:** code-reviewer, 2026-12-03, judged `git diff f71c27e HEAD` (`622e227`, `46bebf2`), HEAD `46bebf2`, base
+  `origin/main` (`f8aada3`). Inputs: `roles/code-reviewer.md`, `specs/4e/security-gate.md` Q2, `tasks/4ec/TASK_BRIEF.md`,
+  the four changed files, the other `tasks/decisions/` files (format), GitHub REST `actions/runs/47070208950` and
+  `commits/a744a17/check-runs`. The project thread can't be read here, so quoted words are judged for internal
+  consistency only. The first line above (`Result: APPROVE`) is for HEAD `46bebf2`; round 1's result was for `a744a17`.
+
+### Round-1 items
+
+| Item | Severity | Status | Evidence |
+|------|----------|--------|----------|
+| Password route called "allowed" by the brief; `log_statement` value not in a decision file | should-fix | **Resolved** | `post-deploy.md:21-32` now names both Q2 item 3 routes, says the orchestrator "used an equivalent of the `\password` route" instead of having the person install `psql`, and links the new decision. `tasks/decisions/2026-12-03-4e-drift-password-client-side-hash.md` records `ddl` (value only, Q2 item 1), the client-side SCRAM route as the person's approved equivalent (Q2 item 3), that the plain-text-logged option is not used, and the rule for later rotations. A separate decision file instead of the Q1 file is what round 1 asked for. Residual: see nit N1. |
+| Who wrote / tested the script | nit | **Resolved** | `post-deploy.md:25-26`: "written by the orchestrator and tested by it against a local PostgreSQL 16 in the cloud container". "No agent saw it" (`:31-32`) now clearly covers the password only; the script's absence from the repo is tracked as `tasks/4e/lessons.md` L4e.3 (4ec gate I3, owner devops-cicd). |
+| AC32 skipped-run half | nit | **Resolved** | `post-deploy.md:48`. REST: run 47070208950 is `drift`, `check_run`, created/started 2026-12-03T08:50:30Z, completed, `skipped`; `commits/a744a17/check-runs` has "Supabase Preview" `skipped`, completed 08:50:23Z (7 s earlier). The run's own `head_branch`/`head_sha` are `main`/`f8aada3`, as expected for a `check_run` event (it always runs from the default branch); the link to `a744a17` is by timing, which the record states fairly ("seen once"). Still Open overall, correctly. |
+
+### Decision file
+
+- **Format:** same shape as the other 4e/4ea/4h files: `# Decision: ...` title, Date (with UTC time), Task, Who, Source,
+  `## Decision` with numbered items. Name follows `YYYY-MM-DD-<task>-<slug>.md`. OK.
+- **Quoted words framed honestly:** two different things are kept apart. The 2026-11-27 13:47:04 UTC thread message
+  ("it says log_statement ddl") is given as the person's words. The 2026-12-03 08:57:03 UTC answer is described as a
+  card tap ("picked "Yes, record it" on the orchestrator's decision card"), with the card title and the option's
+  text quoted as the card's text, not as the person's own words, and the file does not say "in their own words" for
+  it (unlike the typed approvals in the 4e/4h files). That matches how the 4ea file records a tap. Internally
+  consistent: the tap (08:57:03) precedes the commit `46bebf2` (08:57:17); the decision's Date "2026-12-03 (08:57
+  UTC), recording steps done on 2026-11-27" matches; `post-deploy.md:21` cites the same 13:47 UTC report; 13:47 is
+  after the merge (13:43:06) and the "success" at 13:56 UTC is before the first format-failing run (14:01:15) and
+  AC31 (14:51:49). The option text ("you approve the hash-on-your-PC route you used") supports decision item 2's
+  "The person approves this route as equivalent to `psql \password`".
+- **No secrets:** the verifier appears only as `'<verifier>'` / `SCRAM-SHA-256$4096:...`; no password, URL, pooler
+  host, ref or token in the diff (pattern search: the only hit is the unchanged AC31 row naming `pooler.supabase` as
+  a search term).
+
+### Scope
+
+`specs/4e/post-deploy.md` (allowed) and `tasks/**` only (`tasks/4e/lessons.md`, `tasks/4ec/TASK_BRIEF.md`, the new
+decision). No code, workflow or protected file. The 4ec brief's handoff appends a round-1 note without deleting
+earlier entries.
+
+### Findings (round 2)
+
+- **N1, tasks/4e/TASK_BRIEF.md:523-525, nit, owner: orchestrator.** The 4e handoff note still says the verifier was
+  hashed "(the `psql \password` route of step 2)". Softer than the old "as the brief allows", but the same imprecision
+  round 1 named. Handoff entries are append-only, so don't rewrite it; if the 4e brief is touched again (AC32 run id),
+  append "route: client-side SCRAM equivalent of `psql \password`, see decision
+  `2026-12-03-4e-drift-password-client-side-hash.md`". The authoritative record (`post-deploy.md`) and the decision
+  are correct, so this doesn't block.
+- **N2, tasks/decisions/2026-12-03-4e-drift-password-client-side-hash.md:19, nit, owner: orchestrator.** "The person
+  did not accept the password being logged in plain text" is true but can read as a refusal; the card did not offer
+  that option. "That option was not offered or chosen" would be more exact. Optional.
+
+No blocker or should-fix open; every round-1 item is resolved. **APPROVE** for HEAD `46bebf2` (AC4 still needs the
+security gate for this head and green CI on the 4ec PR).
