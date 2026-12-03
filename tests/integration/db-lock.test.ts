@@ -16,6 +16,12 @@
 // that name a time (AC2: >= 2 s and < 10 s; AC41: SIGKILL after 10 s) run in a sequential block.
 //
 // Windows (AC26, by hand): Git Bash is called explicitly. Signal, file-mode and symlink tests run on Linux only.
+// PIDs: the script records and checks MSYS PIDs (`$$`, `kill -0`) on Git Bash, which differ from node's Windows PIDs
+// (child.pid, process.pid). So every PID the tests write into a record or compare with one comes from bash itself:
+// the live fake holder is a bash process that printed its own `$$` (LIVE_PID), and hold() reads the script's PID as
+// its <cmd>'s `$PPID`. Liveness is checked with bash's `kill -0` on Windows.
+// Wrappers for commands that live in /usr/bin (mkdir, mktemp) are exported bash functions (BASH_FUNC_<name>%%), not
+// PATH stubs: Git for Windows' bash.exe puts /usr/bin first on PATH, so a PATH stub for those would be skipped.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -37,7 +43,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const ROOT = process.cwd();
 const WIN = process.platform === "win32";
@@ -62,7 +68,9 @@ const bashPath = (p: string) => sh('cd -P -- "$1" && pwd -P', posix(p));
 const temps: string[] = [];
 const children = new Set<ChildProcess>();
 const gates: string[] = [];
-afterAll(() => {
+const running = (c: ChildProcess) => c.exitCode === null && c.signalCode === null;
+afterAll(async () => {
+  // 1. open every gate: waiting <cmd>s (and the live fake holder) end by themselves
   for (const g of gates) {
     try {
       writeFileSync(g, "");
@@ -70,9 +78,25 @@ afterAll(() => {
       /* dir already gone */
     }
   }
-  for (const c of children) if (c.exitCode === null && c.signalCode === null) c.kill("SIGKILL");
-  for (const d of temps) rmSync(d, { recursive: true, force: true });
-});
+  // 2. give them time to exit, then kill what is left, as a process tree (Windows: taskkill /T; the bash wait loops
+  //    also end once their gate's dir is removed in step 3)
+  const end = Date.now() + 15_000;
+  while ([...children].some(running) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+  for (const c of children) {
+    if (!running(c)) continue;
+    if (WIN) spawnSync("taskkill", ["/T", "/F", "/PID", String(c.pid)], { stdio: "ignore" });
+    else c.kill("SIGKILL");
+  }
+  // 3. remove the temp dirs; Windows may briefly keep a handle open (EPERM/EBUSY): retry, then report, not fail
+  for (const d of temps) {
+    try {
+      rmSync(d, { recursive: true, force: true, maxRetries: WIN ? 10 : 0, retryDelay: 200 });
+    } catch (e) {
+      if (!WIN) throw e;
+      console.warn(`could not remove temp dir ${d}: ${(e as Error).message}`);
+    }
+  }
+}, 60_000);
 function tempDir(prefix: string): string {
   const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   temps.push(d);
@@ -100,19 +124,24 @@ async function waitFor(what: string, pred: () => boolean, timeoutMs = 60_000): P
     await new Promise((r) => setTimeout(r, 25));
   }
 }
-function alive(pid: number): boolean {
+/** Is a PID (as bash sees it: MSYS PIDs on Git Bash) running? */
+function alive(pid: number | string): boolean {
+  if (WIN) return spawnSync(BASH, ["-c", 'kill -0 "$1" 2>/dev/null', "_", String(pid)]).status === 0;
   try {
-    process.kill(pid, 0);
+    process.kill(Number(pid), 0);
     return true;
   } catch {
     return false;
   }
 }
-/** A PID that no process uses right now (checked, not assumed). */
+/** A PID that no process uses right now, as bash sees it (checked, not assumed). */
 function deadPid(): number {
-  for (let p = 999_999; p > 900_000; p--) if (!alive(p)) return p;
-  throw new Error("no free pid found");
+  const p = sh('for p in $(seq 999999 -1 999000); do kill -0 "$p" 2>/dev/null || { echo "$p"; break; }; done');
+  if (!/^\d+$/.test(p)) throw new Error("no free pid found");
+  return Number(p);
 }
+/** Wait loop for a gate file "$N" in bash: ends when the gate exists or its dir was removed (cleanup). */
+const gateLoop = (n: number) => `while [ ! -e "$${n}" ] && [ -d "\${${n}%/*}" ]; do sleep 0.05; done`;
 
 // ---------- git repos ----------
 function git(cwd: string, ...args: string[]): string {
@@ -195,9 +224,8 @@ interface Ctx {
 /**
  * Stub dir: `supabase` (records "<args> lock=yes|no" using $QA_LOCK; `status` exits 0 only while the state file
  * `running` exists; `start` prints a stack key line and creates `running`, or with `start-fails` prints 30 lines and
- * exits 1; `status -o env` prints sentinel stack keys), `npm` (runs package.json scripts directly, logs calls) and
- * `mkdir` (logs attempts on the lock path when $QA_MKDIR_LOG is set; holds a breaker mkdir until $QA_BREAKER_GATE
- * exists; then runs the real mkdir).
+ * exits 1; `status -o env` prints sentinel stack keys) and `npm` (runs package.json scripts directly, logs calls).
+ * mkdir/mktemp wrappers: see wrapMkdir() / wrapMktemp().
  */
 function makeCtx(o: { running?: boolean; startFails?: boolean } = {}): Ctx {
   const d = tempDir("qa4g-ctx-");
@@ -239,18 +267,6 @@ function makeCtx(o: { running?: boolean; startFails?: boolean } = {}): Ctx {
       "",
     ].join("\n"),
   );
-  const realMkdir = sh("command -v mkdir");
-  writeExecutable(
-    join(bin, "mkdir"),
-    [
-      "#!/usr/bin/env bash",
-      'if [ -n "${QA_MKDIR_LOG:-}" ]; then for a in "$@"; do case "$a" in */local-test-lock) echo attempt >> "$QA_MKDIR_LOG" ;; esac; done; fi',
-      // with $QA_BREAKER_GATE: announce the breaker attempt, then wait for the gate file before taking it
-      'if [ -n "${QA_BREAKER_GATE:-}" ]; then for a in "$@"; do case "$a" in *.breaker) : > "$QA_BREAKER_GATE.waiting"; while [ ! -e "$QA_BREAKER_GATE" ]; do sleep 0.05; done ;; esac; done; fi',
-      `exec ${JSON.stringify(realMkdir)} "$@"`,
-      "",
-    ].join("\n"),
-  );
   if (o.running) writeFileSync(join(state, "running"), "");
   if (o.startFails) writeFileSync(join(state, "start-fails"), "");
   const readLines = (f: string) => (existsSync(f) ? readFileSync(f, "utf8").split(/\r?\n/).filter(Boolean) : []);
@@ -263,6 +279,56 @@ function makeCtx(o: { running?: boolean; startFails?: boolean } = {}): Ctx {
     mkdirAttempts: () => readLines(join(state, "mkdir.log")).length,
   };
 }
+
+/**
+ * Env for one job whose `mkdir` is wrapped (an exported bash function, so it wins over /usr/bin on Git Bash too):
+ * - log: append "attempt" to `log` for every mkdir of the lock path (AC3, AC42);
+ * - breakerGate: before the breaker mkdir, create "<gate>.waiting" and wait for <gate> (AC33 re-read);
+ * - vanishGate (S1): on the first failing mkdir of the lock path, create <gate>, wait until the lock path is gone
+ *   (the holder released), then return the failure, so the script sees "mkdir failed, nothing there".
+ */
+function wrapMkdir(o: { log?: string; breakerGate?: string; vanishGate?: string }): Record<string, string> {
+  const e: Record<string, string> = {
+    "BASH_FUNC_mkdir%%": [
+      "() { local last; for last in \"$@\"; do :; done",
+      'if [ -n "${QA_MKDIR_LOG:-}" ]; then case "$last" in */local-test-lock) echo attempt >> "$QA_MKDIR_LOG" ;; esac; fi',
+      'if [ -n "${QA_BREAKER_GATE:-}" ]; then case "$last" in *.breaker) : > "$QA_BREAKER_GATE.waiting"; while [ ! -e "$QA_BREAKER_GATE" ] && [ -d "${QA_BREAKER_GATE%/*}" ]; do sleep 0.05; done ;; esac; fi',
+      'if [ -n "${QA_VANISH_GATE:-}" ]; then case "$last" in */local-test-lock) command mkdir "$@" && return 0',
+      '  if [ ! -e "$QA_VANISH_GATE" ]; then : > "$QA_VANISH_GATE"; while [ -e "$last" ] && [ -d "${QA_VANISH_GATE%/*}" ]; do sleep 0.1; done; fi',
+      "  return 1 ;; esac; fi",
+      'command mkdir "$@"; }',
+    ].join("\n"),
+  };
+  if (o.log) e.QA_MKDIR_LOG = posix(o.log);
+  if (o.breakerGate) e.QA_BREAKER_GATE = posix(o.breakerGate);
+  if (o.vanishGate) e.QA_VANISH_GATE = posix(o.vanishGate);
+  return e;
+}
+/** N1: `mktemp` of the holder temp file creates <gate> and waits for <gate>.go (job held between mkdir and record). */
+function wrapMktemp(gate: string): Record<string, string> {
+  return {
+    "BASH_FUNC_mktemp%%": [
+      '() { case "$*" in *holder.tmp.*) : > "$QA_MKTEMP_GATE"',
+      '  while [ ! -e "$QA_MKTEMP_GATE.go" ] && [ -d "${QA_MKTEMP_GATE%/*}" ]; do sleep 0.05; done ;; esac',
+      'command mktemp "$@"; }',
+    ].join("\n"),
+    QA_MKTEMP_GATE: posix(gate),
+  };
+}
+
+// ---------- a live process for fake holder records (its PID as bash sees it) ----------
+let LIVE_PID = "";
+beforeAll(async () => {
+  const d = tempDir("qa4g-live-");
+  const pidFile = join(d, "pid");
+  const gate = join(d, "gate");
+  gates.push(gate);
+  const c = spawn(BASH, ["-c", `echo $$ > "$1"; ${gateLoop(2)}`, "_", posix(pidFile), posix(gate)], { stdio: "ignore" });
+  children.add(c);
+  await waitFor("the live fake holder", () => existsSync(pidFile) && /^\d+\n$/.test(readFileSync(pidFile, "utf8")), 30_000);
+  LIVE_PID = readFileSync(pidFile, "utf8").trim();
+  expect(alive(LIVE_PID)).toBe(true);
+}, 60_000);
 
 /**
  * process.env without CI, GITHUB_*, GIT_DIR & co., DB_LOCK_* and secret vars; TMPDIR = the ctx's tmp; stubs first on
@@ -335,17 +401,21 @@ async function hold(repo: string, ctx: Ctx, extra: Record<string, string | undef
   const gate = join(d, "gate");
   gates.push(gate);
   const s = start(
-    ["run", "--", "bash", "-c", 'echo "$DB_LOCK_TOKEN" > "$1"; while [ ! -e "$2" ]; do sleep 0.05; done; exit "$3"', "_", posix(started), posix(gate), String(code)],
+    // <cmd> writes its token and its parent's PID (db-lock.sh's own `$$`, the PID in the record) on two lines
+    ["run", "--", "bash", "-c", `printf '%s\\n%s\\n' "$DB_LOCK_TOKEN" "$PPID" > "$1.tmp"; mv "$1.tmp" "$1"; ${gateLoop(2)}; exit "$3"`, "_", posix(started), posix(gate), String(code)],
     repo,
     env(ctx, repo, extra),
   );
   let exited = false;
   void s.done.then(() => (exited = true));
-  await waitFor("the holder's command to start", () => (existsSync(started) && readFileSync(started, "utf8").length > 0) || exited);
+  await waitFor("the holder's command to start", () => existsSync(started) || exited);
   if (exited) throw new Error(`holder exited early: ${JSON.stringify(await s.done)}`);
+  const [token, lockPid] = readFileSync(started, "utf8").split("\n");
   return {
     ...s,
-    token: readFileSync(started, "utf8").trim(),
+    token,
+    /** the PID db-lock.sh records (`$$`; on Git Bash an MSYS PID, not child.pid) */
+    lockPid,
     release: async () => {
       writeFileSync(gate, "");
       return s.done;
@@ -374,7 +444,7 @@ function fakeLock(repo: string, over: Partial<Rec> = {}, raw?: string): { token:
   const token = rnd(32);
   const rec: Rec = {
     token_sha256: sha256(token),
-    pid: String(process.pid),
+    pid: LIVE_PID,
     host: HOST,
     os: OS,
     kernel: KERNEL,
@@ -500,7 +570,7 @@ describe.concurrent("A. the lock: run, status, busy, stale, nesting (AC1-AC12)",
     const h = await hold(repo, ctx);
     const marker = join(ctx.tmp, "second-ran");
     const mlog = join(ctx.state, "mkdir.log");
-    const second = start(["run", "--", ...touchCmd(marker, 7)], repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "60", QA_MKDIR_LOG: posix(mlog) }));
+    const second = start(["run", "--", ...touchCmd(marker, 7)], repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "60", ...wrapMkdir({ log: mlog }) }));
     // the second job has tried at least once (and found the lock held) before the holder releases
     await waitFor("the second job's first attempt", () => ctx.mkdirAttempts() >= 1);
     expect(existsSync(marker)).toBe(false);
@@ -559,7 +629,7 @@ describe.concurrent("A. the lock: run, status, busy, stale, nesting (AC1-AC12)",
     gates.push(gate);
     const jobs = [0, 1, 2, 3, 4].map((i) =>
       start(
-        ["run", "--", "bash", "-c", 'echo ran > "$1"; while [ ! -e "$2" ]; do sleep 0.05; done', "_", posix(join(d, `ran-${i}`)), posix(gate)],
+        ["run", "--", "bash", "-c", `echo ran > "$1"; ${gateLoop(2)}`, "_", posix(join(d, `ran-${i}`)), posix(gate)],
         repo,
         env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "0" }),
       ),
@@ -677,10 +747,10 @@ describe.concurrent("A. the lock: run, status, busy, stale, nesting (AC1-AC12)",
     const r2 = await lockSh(["run", "--", ...touchCmd(m2)], wt2, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "0" }));
     expect(r2.code).toBe(75);
     expect(busyLines(r2.stderr)[0]).toMatch(BUSY_RE);
-    expect(BUSY_RE.exec(busyLines(r2.stderr)[0])![1]).toBe(String(h.pid));
+    expect(BUSY_RE.exec(busyLines(r2.stderr)[0])![1]).toBe(h.lockPid);
     expect(existsSync(m2)).toBe(false);
     const st = await lockSh(["status"], wt2, env(ctx, repo));
-    expect(lines(st.stdout)[0]).toMatch(new RegExp(`^local test lock: held by pid ${h.pid} `));
+    expect(lines(st.stdout)[0]).toMatch(new RegExp(`^local test lock: held by pid ${h.lockPid} `));
     // a different repository
     const other = makeRepo();
     const m3 = join(ctx.tmp, "m3");
@@ -813,7 +883,7 @@ describe("timing and signals (AC2, AC6, AC13, AC33, AC40-AC42)", { timeout: TEST
     const rec = readFileSync(holderPath(repo), "utf8");
     const marker = join(ctx.tmp, "m");
     const mlog = join(ctx.state, "mkdir.log");
-    const r = await lockSh(["run", "--", ...touchCmd(marker)], repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "2", QA_MKDIR_LOG: posix(mlog) }));
+    const r = await lockSh(["run", "--", ...touchCmd(marker)], repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "2", ...wrapMkdir({ log: mlog }) }));
     expect(r.code).toBe(75);
     expect(r.ms).toBeGreaterThanOrEqual(2_000);
     expect(r.ms).toBeLessThan(10_000);
@@ -822,7 +892,8 @@ describe("timing and signals (AC2, AC6, AC13, AC33, AC40-AC42)", { timeout: TEST
     expect(busy).toHaveLength(1);
     const m = BUSY_RE.exec(busy[0]);
     expect(m, busy[0]).not.toBeNull();
-    expect(m![1]).toBe(String(h.pid));
+    expect(m![1]).toBe(h.lockPid);
+    if (!WIN) expect(h.lockPid).toBe(String(h.pid));
     expect(m![2]).toBe(HOST);
     expect(m![4]).toBe(bashPath(repo));
     expect(m![5]).toMatch(/^bash -c /);
@@ -831,7 +902,7 @@ describe("timing and signals (AC2, AC6, AC13, AC33, AC40-AC42)", { timeout: TEST
     expect(ctx.mkdirAttempts()).toBeGreaterThanOrEqual(2);
     expect(ctx.mkdirAttempts()).toBeLessThanOrEqual(5);
     expect(readFileSync(holderPath(repo), "utf8")).toBe(rec);
-    expect(alive(h.pid)).toBe(true);
+    expect(alive(h.lockPid)).toBe(true);
     expect((await h.release()).code).toBe(0);
   });
 
@@ -951,7 +1022,7 @@ describe("timing and signals (AC2, AC6, AC13, AC33, AC40-AC42)", { timeout: TEST
     gates.push(gate);
     const jobs = [0, 1, 2, 3, 4].map((i) =>
       start(
-        ["run", "--", "bash", "-c", 'echo ran > "$1"; while [ ! -e "$2" ]; do sleep 0.05; done', "_", posix(join(d, `ran-${i}`)), posix(gate)],
+        ["run", "--", "bash", "-c", `echo ran > "$1"; ${gateLoop(2)}`, "_", posix(join(d, `ran-${i}`)), posix(gate)],
         repo,
         env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "0" }),
       ),
@@ -979,12 +1050,12 @@ describe("timing and signals (AC2, AC6, AC13, AC33, AC40-AC42)", { timeout: TEST
     gates.push(g);
     // B judges the lock stale, then is held just before it takes the breaker
     const bRan = join(ctx.tmp, "b-ran");
-    const b = start(["run", "--", ...touchCmd(bRan)], repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "0", QA_BREAKER_GATE: posix(g) }));
+    const b = start(["run", "--", ...touchCmd(bRan)], repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "0", ...wrapMkdir({ breakerGate: g }) }));
     await waitFor("B to reach the breaker", () => existsSync(`${g}.waiting`));
     // meanwhile A removes the stale lock and takes it (a live holder now)
     const a = await hold(repo, ctx, { DB_LOCK_WAIT_SECONDS: "0" });
     const aRec = readFileSync(holderPath(repo), "utf8");
-    expect(aRec).toContain(`pid=${a.pid}\n`);
+    expect(aRec).toContain(`pid=${a.lockPid}\n`);
     // B now gets the breaker: the record differs from the one it judged, so A's live lock stays
     writeFileSync(g, "");
     const rb = await b.done;
@@ -994,6 +1065,48 @@ describe("timing and signals (AC2, AC6, AC13, AC33, AC40-AC42)", { timeout: TEST
     expect(readFileSync(holderPath(repo), "utf8")).toBe(aRec);
     expect(existsSync(breakerPath(repo))).toBe(false);
     expect((await a.release()).code).toBe(0);
+  });
+
+  it("review S1: the lock vanishes between a failed mkdir and the check (holder released) -> the waiting job retries and runs", async () => {
+    const repo = makeRepo();
+    const ctx = makeCtx();
+    const h = await hold(repo, ctx);
+    const gate = join(ctx.tmp, "vanish-gate");
+    const marker = join(ctx.tmp, "b-ran");
+    // B's first failing mkdir of the lock path waits until the holder has released, then reports the failure
+    const b = start(["run", "--", ...touchCmd(marker)], repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "10", ...wrapMkdir({ vanishGate: gate }) }));
+    await waitFor("B's mkdir to fail on the held lock", () => existsSync(gate));
+    expect((await h.release()).code).toBe(0);
+    const r = await b.done;
+    expect(existsSync(gate)).toBe(true); // the race window was hit
+    expect(r.code, r.stdout + r.stderr).toBe(0);
+    expect(readFileSync(marker, "utf8")).toBe("ran\n");
+    expect(r.stderr + r.stdout).not.toContain("could not create the local test lock");
+    expect(lockExists(repo)).toBe(false);
+  });
+
+  it.runIf(LINUX)("review N1: a signal between mkdir and the record -> exit 143, the record-less lock dir is removed, no 'replaced' line", async () => {
+    const repo = makeRepo();
+    const ctx = makeCtx();
+    const gate = join(ctx.tmp, "mktemp-gate");
+    gates.push(`${gate}.go`);
+    const marker = join(ctx.tmp, "m");
+    const s = start(["run", "--", ...touchCmd(marker)], repo, env(ctx, repo, wrapMktemp(gate)));
+    await waitFor("the job to be between its mkdir and its record", () => existsSync(gate));
+    expect(lockExists(repo)).toBe(true);
+    expect(existsSync(holderPath(repo))).toBe(false);
+    s.child.kill("SIGTERM");
+    writeFileSync(`${gate}.go`, ""); // let mktemp return: bash runs the TERM trap after it
+    const r = await s.done;
+    expect(r.code).toBe(143);
+    expect(lockExists(repo)).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+    expect(r.stderr).not.toContain("replaced by another job");
+    // the next run takes the lock at once (no 60 s stale wait)
+    const next = await lockSh(["run", "--", ...touchCmd(marker)], repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "0" }));
+    expect(next.code, next.stderr).toBe(0);
+    expect(next.stderr).not.toContain("removed a stale");
+    expect(existsSync(marker)).toBe(true);
   });
 
   it.runIf(LINUX)("AC13/AC40: verify.sh releases the lock on SIGTERM (exit 143) with no orphaned check left running", async () => {
@@ -1067,7 +1180,7 @@ describe.concurrent("B. verify.sh and the lock (AC13-AC15, AC37, AC43)", { timeo
       expect(busyLines(r.stdout)).toHaveLength(1);
       expect(busyLines(r.stdout)[0]).toContain("qa-secret-hostname");
       const last = lastLine(r.stdout);
-      expect(last).toBe(`verify.sh: FAIL database busy (held by pid ${process.pid} since 2026-12-03T10:00:00Z, worktree wt-other)`);
+      expect(last).toBe(`verify.sh: FAIL database busy (held by pid ${LIVE_PID} since 2026-12-03T10:00:00Z, worktree wt-other)`);
       expect(last).not.toContain("qa-secret-hostname");
       expect(last).not.toContain("/");
       // the busy line is right above an empty line and the summary
@@ -1100,7 +1213,9 @@ describe.concurrent("B. verify.sh and the lock (AC13-AC15, AC37, AC43)", { timeo
       const r = await verifySh(VERIFY_ARGS, repo, env(ctxDb, repo));
       expect(r.code).toBe(1);
       const dir = logDirOf(r.stdout);
-      expect(dir.startsWith(posix(ctxDb.tmp) + "/verify.")).toBe(true);
+      // under this run's TMPDIR (compared as bash sees both: Git Bash prints /c/... or /tmp forms of TEMP)
+      expect(bashPath(dir.slice(0, dir.lastIndexOf("/")))).toBe(bashPath(ctxDb.tmp));
+      if (!WIN) expect(dir.startsWith(posix(ctxDb.tmp) + "/verify.")).toBe(true);
       expect(dir.slice(dir.lastIndexOf("/") + 1)).toMatch(/^verify\.[A-Za-z0-9]{10,}$/);
       const nd = nativeOf(dir);
       expect(existsSync(nd)).toBe(true); // never deleted
@@ -1165,6 +1280,24 @@ describe.concurrent("B. verify.sh and the lock (AC13-AC15, AC37, AC43)", { timeo
     expect(ctx.npmCalls()).toEqual([]);
     expect(readdirSync(ctx.tmp)).toEqual([]);
     expect(lockExists(repo)).toBe(false);
+  });
+
+  it("review N3: a busy run or a bad DB_LOCK_WAIT_SECONDS leaves no empty log dir in TMPDIR", async () => {
+    const ctx = makeCtx();
+    const repo = makeRepo({ pkg: "pass" });
+    fakeLock(repo);
+    const busy = await verifySh(VERIFY_ARGS, repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "0" }));
+    expect(busy.code).toBe(1);
+    expect(lastLine(busy.stdout)).toMatch(/^verify\.sh: FAIL database busy /);
+    expect(readdirSync(ctx.tmp)).toEqual([]);
+    const bad = await verifySh(VERIFY_ARGS, repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "abc" }));
+    expect(bad.code).toBe(2);
+    expect(readdirSync(ctx.tmp)).toEqual([]);
+    // control: a run that starts keeps its log dir (Q5)
+    rmSync(lockDir(repo), { recursive: true });
+    const ok = await verifySh(VERIFY_ARGS, repo, env(ctx, repo));
+    expect(ok.code, ok.stdout).toBe(0);
+    expect(readdirSync(ctx.tmp).filter((n) => n.startsWith("verify."))).toHaveLength(1);
   });
 
   it("AC15: CI=true and a free lock -> the same check lines and counts as without the lock; required skips still fail", async () => {
@@ -1609,7 +1742,7 @@ describe.concurrent("D. runner guards (AC22, AC23, AC31)", { timeout: TEST_TIMEO
       expect(r.code, label).toBe(75);
       expect(existsSync(m), label).toBe(false);
       const st = await lockSh(["status"], repo, e);
-      expect(lines(st.stdout)[0], label).toMatch(new RegExp(`^local test lock: held by pid ${process.pid} `));
+      expect(lines(st.stdout)[0], label).toMatch(new RegExp(`^local test lock: held by pid ${LIVE_PID} `));
       expect(lines(st.stdout), label).toContain(`  lock path: ${lockPath}`);
       const rs = await lockSh(["restart-stack"], repo, e);
       expect(rs.code, label).toBe(75);
@@ -1741,7 +1874,7 @@ describe.concurrent("G. security (AC30, AC32, AC34, AC35, AC38)", { timeout: TES
     const h = await hold(repo, ctx);
     const rec = readFileSync(holderPath(repo), "utf8");
     expect(rec.split("\n").slice(0, -1).map((l) => l.slice(0, l.indexOf("=")))).toEqual(REC_KEYS);
-    expect(rec).toMatch(new RegExp(`^token_sha256=[0-9a-f]{64}\\npid=${h.pid}\\nhost=${escapeRe(HOST)}\\nos=${escapeRe(OS)}\\nkernel=${escapeRe(KERNEL)}\\nworktree=${escapeRe(bashPath(repo))}\\nstarted=\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ\\ncommand=bash -c .*\\nlog_dir=\\n$`));
+    expect(rec).toMatch(new RegExp(`^token_sha256=[0-9a-f]{64}\\npid=${h.lockPid}\\nhost=${escapeRe(HOST)}\\nos=${escapeRe(OS)}\\nkernel=${escapeRe(KERNEL)}\\nworktree=${escapeRe(bashPath(repo))}\\nstarted=\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ\\ncommand=bash -c .*\\nlog_dir=\\n$`));
     if (LINUX) {
       expect(statSync(holderPath(repo)).mode & 0o777).toBe(0o600);
       expect(statSync(lockDir(repo)).mode & 0o777).toBe(0o700);
@@ -1766,15 +1899,17 @@ describe.concurrent("G. security (AC30, AC32, AC34, AC35, AC38)", { timeout: TES
     const gate = join(d, "gate");
     gates.push(gate);
     const holder = start(
-      ["run", "--", "bash", "-c", 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.05; done', "_", posix(started), posix(gate), ...words],
+      ["run", "--", "bash", "-c", `echo "$PPID" > "$1.tmp"; mv "$1.tmp" "$1"; ${gateLoop(2)}`, "_", posix(started), posix(gate), ...words],
       repo,
       env(ctx, repo),
     );
     await waitFor("holder start", () => existsSync(started));
+    const holderPid = readFileSync(started, "utf8").trim(); // db-lock.sh's `$$`, as recorded
     const rec = readFileSync(holderPath(repo), "utf8");
     const recLines = rec.split("\n").slice(0, -1);
     expect(recLines.map((l) => l.slice(0, l.indexOf("=")))).toEqual(REC_KEYS);
-    expect(rec).toContain(`pid=${holder.pid}\n`);
+    expect(rec).toContain(`pid=${holderPid}\n`);
+    if (!WIN) expect(holderPid).toBe(String(holder.pid));
     expect(rec).toContain(`host=${HOST}\n`);
     expect(rec).not.toContain(ESC);
     expect(rec).not.toContain(CR);
@@ -1788,7 +1923,7 @@ describe.concurrent("G. security (AC30, AC32, AC34, AC35, AC38)", { timeout: TES
     expect(busy.code).toBe(75);
     const bm = BUSY_RE.exec(busyLines(busy.stderr)[0]);
     expect(bm, busy.stderr).not.toBeNull();
-    expect(bm![1]).toBe(String(holder.pid));
+    expect(bm![1]).toBe(holderPid);
     expect(bm![2]).toBe(HOST);
     const st = await lockSh(["status"], repo, env(ctx, repo));
     const v = await verifySh(VERIFY_ARGS, repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "0" }));
@@ -1807,7 +1942,7 @@ describe.concurrent("G. security (AC30, AC32, AC34, AC35, AC38)", { timeout: TES
       await holder.done;
       const r = await lockSh(["run", "--", "true"], repo, env(ctx, repo, { DB_LOCK_WAIT_SECONDS: "0" }));
       expect(r.code, r.stderr).toBe(0);
-      expect(r.stderr).toContain(`removed a stale local test lock (pid ${holder.pid} on ${HOST}, `);
+      expect(r.stderr).toContain(`removed a stale local test lock (pid ${holderPid} on ${HOST}, `);
     } else {
       writeFileSync(gate, "");
       await holder.done;

@@ -693,6 +693,63 @@ use their own temp repo (the real repo's lock is held by CI's verify.sh).
 - **Gates:** code changed again after the gates, so security and review must run again. The person must re-label
   `framework-change-approved` after the push.
 
+### qa-test, 2026-12-03 (round 2: Git Bash, S1/N1/N3)
+
+- **Changed:** `tests/integration/db-lock.test.ts` only (62 -> 65 tests). No script, config or other test touched.
+- **AC26 failures (12 on Git Bash at `cfb4f10`), root causes fixed in the tests:**
+  - **PIDs (review S2), 10 of 12** (AC4, AC10, AC11/AC30, AC12, AC2/AC42, AC20, AC31, AC32/AC35, AC34, and through
+    them AC13/AC43): fake "live" holders used node's `process.pid` and comparisons used `child.pid`, both Windows
+    PIDs; the script records and checks MSYS PIDs, so the fake holder looked dead and was removed as stale. Now:
+    - the fake live holder is one long-lived bash process started in `beforeAll` that prints its own `$$`
+      (`LIVE_PID`);
+    - `hold()` reads the PID the script records as its `<cmd>`'s `$PPID`; the AC34 holder does the same;
+    - `alive()` and `deadPid()` ask bash (`kill -0`) on Windows.
+    On Linux every assertion is as before, plus a check that this PID equals `child.pid`.
+  - **`mkdir` wrapper skipped (AC3, AC33 re-read, AC2/AC42 attempt count):** Git for Windows' `bin/bash.exe` puts
+    `/usr/bin` first on `PATH`, so the `mkdir` PATH stub never ran. The wrappers for `mkdir` and the new `mktemp` are
+    now exported bash functions (`BASH_FUNC_mkdir%%`, `BASH_FUNC_mktemp%%`), passed to the one job that needs them.
+    They take precedence over `PATH` on both platforms. The `supabase`/`npm` stubs stay on `PATH`; they are not in
+    `/usr/bin`, and they worked on Git Bash.
+  - **AC14/AC37/AC43 (path form):** the printed log dir was compared as a string with `TMPDIR`. Git Bash prints its
+    own form (`/c/...` or `/tmp`). It is now compared as bash sees both paths (`cd -P; pwd -P`). The exact string
+    check is kept on Linux.
+  - **Left-over job and cleanup EPERM:**
+    - every bash wait loop now also ends when its gate's directory is removed;
+    - `afterAll` opens all gates, waits up to 15 s for the children, then kills what is left as a tree
+      (`taskkill /T /F` on Windows, SIGKILL on Linux);
+    - temp dirs are removed with `maxRetries` on Windows, where a remaining EPERM/EBUSY is logged as a warning;
+      on Linux a cleanup error still fails the run.
+- **Checks that are Linux-only on purpose (unchanged unless named):**
+  - signals: AC6/AC40, AC13 SIGTERM, AC41 x2, and the new **N1** (SIGTERM);
+  - file modes (0600/0700);
+  - symlinks: AC37, AC38 x2;
+  - `ulimit -f 0`: AC32;
+  - new in this round: `child.pid` equals the recorded PID (AC2, AC34), `/tmp/verify-*.log`, and the exact
+    `TMPDIR` string prefix of the log dir (AC14).
+- **New regression tests, as devops-cicd's handoffs describe them:**
+  - **S1:** "review S1: the lock vanishes between a failed mkdir and the check". Holder A is a real job. B's
+    `mkdir` wrapper, on B's first failing lock `mkdir`, creates a gate and waits until A has released. The test
+    releases A once the gate exists. No timed sleeps.
+  - **N1 (Linux):** "review N1: a signal between mkdir and the record". A `mktemp` wrapper holds the job at
+    `holder.tmp.*` and creates a gate. The test sends SIGTERM and then lets `mktemp` return. It expects exit 143,
+    no lock dir, no marker, no "replaced" line, and that the next `run` with `DB_LOCK_WAIT_SECONDS=0` takes the
+    lock with no stale removal.
+  - **N3:** "review N3: a busy run or a bad DB_LOCK_WAIT_SECONDS leaves no empty log dir". With `TMPDIR` empty and
+    the lock held, verify.sh with `DB_LOCK_WAIT_SECONDS=0` (exit 1) and `abc` (exit 2) leaves `TMPDIR` empty. The
+    control is a run that starts, which keeps its one `verify.*` dir.
+- **Negative controls (scratch copy with `git show cee6b89:scripts/db-lock.sh`):**
+  - S1 fails with `could not create the local test lock at ...`;
+  - N1 fails because the lock dir is left behind;
+  - N3 fails because `verify.*` is left in `TMPDIR`.
+  All three pass with the current script (`c736ecc`). I re-checked two earlier mutants on the function wrappers: a
+  10 ms wait loop still fails AC2/AC42, and removing the breaker re-read still fails AC33.
+- **Result (Linux):** `bash scripts/db-lock.sh run -- npx vitest run tests/integration/db-lock.test.ts`: **65
+  passed**. `tsc --noEmit` and `eslint` on the file are clean. No bug found in the scripts.
+- **Next:** AC26 must run again on the person's PC (Git Bash) with this commit. I can't run Windows here, so the
+  Windows behaviour of the fixes is reasoned, not run. The two parts most worth watching are the
+  `BASH_FUNC_*%%` env import through `bash.exe` and `taskkill` cleanup. The run should leave no `db-lock.sh` or
+  `sleep` process behind.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
