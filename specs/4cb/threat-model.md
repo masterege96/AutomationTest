@@ -494,3 +494,20 @@ Gaps (exact wording for the brief):
 
 When G1-G4 are in the brief (G5, G6 recommended), the verdict becomes `Brief re-read: OK`; security re-checks only
 those lines, no new design pass. Nothing here blocks product-spec from editing now; the build should wait for it.
+
+### Re-check of G1-G6 (2026-12-04, brief at `fe013fa`)
+
+Checked only the lines `fe013fa` changed in `tasks/4cb/TASK_BRIEF.md`, against G1-G6 above:
+- G1: present. The Sibling definition has `head_sha` equal to the Head. AC9 has the listing URL, `--paginate`, the
+  6-field `--jq`, and the "not exactly 6 fields is malformed" rule.
+- G2: present. "Finished run" 2 names the six `status` values, and AC11b has the `foo` fixture.
+- G3: present. The AC12 static test covers only the non-comment `gh api` calls, with continuation lines joined.
+- G4: present. "Finished run" 2 requires `run_attempt` >= `<attempt>` in every case, the "Anything else" list names
+  a lower attempt, and AC11b has the fixture.
+- G5: present (AC13b).
+- G6: present (the Sibling definition, and AC11a with its fixture).
+
+All six match the wording asked for. The changed lines open nothing new: each one only narrows when a check is
+ignored or makes a test more exact.
+
+**Brief re-read: OK**. No gaps remain, and the build may start.
