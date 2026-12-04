@@ -122,6 +122,9 @@ Copied from `tasks/4i/TASK_BRIEF.md` (AC-H1); that brief is the source of truth.
   and `ALLOWED_KEYS` in `prod-auth.mjs` byte-identical to AutomationTest; each target that needs a paid Supabase plan
   is named in the README with its source and date. README: on "REFUSED", record what production shows through a PR
   with a decision file; never loosen a target or `ALLOWED_KEYS` to make it pass.
+  - **Deviation accepted (2026-12-04, the person):** 10 `expected` values stay the Supabase CLI 3.2.0 defaults (not
+    read from a new hosted project), and `mailer_autoconfirm` cites the docs page as it is now. Source for those
+    keys: `tasks/decisions/2026-12-04-4ib2-f16-cli-defaults.md`.
 
 ## Security rows that apply
 

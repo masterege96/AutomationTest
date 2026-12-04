@@ -30,7 +30,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as ProdAuth from "../../scripts/prod-auth.mjs";
 
 const ROOT = process.cwd();
@@ -132,21 +132,26 @@ beforeAll(() => {
     join(stubBin, "git"),
     `#!/bin/sh\n{ printf 'git'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\\n'; } >> "$BOOT_GIT_LOG"\nexec "${realGit}" "$@"\n`,
   );
-  // fault injection: FAIL_MV_ON / FAIL_MKTEMP_ON = the call number (1-based) that fails
+  // fault injection: FAIL_MV_ON / FAIL_MKTEMP_ON = the call number (1-based) that fails; TERM_ON_MV = the mv call
+  // (1-based) during which the script gets SIGTERM (the mv itself still runs)
   for (const [name, real, v] of [
     ["mv", realMv, "FAIL_MV_ON"],
     ["mktemp", realMktemp, "FAIL_MKTEMP_ON"],
   ]) {
     writeExe(
       join(stubBin, name),
-      `#!/bin/sh\nif [ -n "\${${v}:-}" ]; then n=$(( $(cat "$BOOT_FAULT_COUNT.${name}" 2>/dev/null || echo 0) + 1 )); echo $n > "$BOOT_FAULT_COUNT.${name}"; [ "$n" = "\${${v}}" ] && exit 1; fi\nexec "${real}" "$@"\n`,
+      `#!/bin/sh\nif [ -n "\${${v}:-}" ]; then n=$(( $(cat "$BOOT_FAULT_COUNT.${name}" 2>/dev/null || echo 0) + 1 )); echo $n > "$BOOT_FAULT_COUNT.${name}"; [ "$n" = "\${${v}}" ] && exit 1; fi\n` +
+        (name === "mv"
+          ? `if [ -n "\${TERM_ON_MV:-}" ]; then n=$(( $(cat "$BOOT_FAULT_COUNT.term" 2>/dev/null || echo 0) + 1 )); echo $n > "$BOOT_FAULT_COUNT.term"; [ "$n" = "$TERM_ON_MV" ] && kill -TERM $PPID; fi\n`
+          : "") +
+        `exec "${real}" "$@"\n`,
     );
   }
 }, TIMEOUT);
 
 afterAll(() => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
-});
+}, TIMEOUT); // the scratch tree holds many exported copies; removing it can take over 10 s on a loaded CI runner
 
 // ---------- helpers ----------
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
@@ -176,15 +181,20 @@ function changed(a: Map<string, string>, b: Map<string, string>): string[] {
 }
 
 let n = 0;
-/** A fresh copy of the template repo (with .git). */
+const copies: string[] = [];
+/** A fresh copy of the template repo (with .git), removed after the test. */
 function work(): string {
   const d = join(scratch, `w${++n}`);
   cpSync(tpl, d, { recursive: true, verbatimSymlinks: true });
+  copies.push(d);
   return d;
 }
+afterEach(() => {
+  for (const d of copies.splice(0)) rmSync(d, { recursive: true, force: true });
+});
 
 type Run = { status: number | null; out: string; err: string; all: string; stubCalls: string[]; gitCalls: string[] };
-type Opts = { env?: Record<string, string>; input?: string | Buffer; cwd?: string; lcAll?: string };
+type Opts = { env?: Record<string, string>; input?: string | Buffer; cwd?: string; lcAll?: string; pty?: string };
 
 function run(dir: string, args: string[], o: Opts = {}): Run {
   const log = join(scratch, `log${++n}`);
@@ -200,7 +210,11 @@ function run(dir: string, args: string[], o: Opts = {}): Run {
     BOOT_FAULT_COUNT: `${log}.fault`,
     ...o.env,
   };
-  const r = spawnSync("/bin/bash", [join(dir, SCRIPT_REL), ...args], {
+  // pty: run under util-linux `script` (path given), so stdin is a real terminal with line editing
+  const cmd: [string, string[]] = o.pty
+    ? [o.pty, ["-qec", ["/bin/bash", join(dir, SCRIPT_REL), ...args].join(" "), "/dev/null"]]
+    : ["/bin/bash", [join(dir, SCRIPT_REL), ...args]];
+  const r = spawnSync(cmd[0], cmd[1], {
     cwd: o.cwd ?? dir,
     env: env as NodeJS.ProcessEnv,
     input: o.input ?? "",
@@ -959,13 +973,14 @@ describe("AC-C5: already bootstrapped -> exit 1, nothing changed", () => {
     expect(r.out).toContain(ALREADY);
     expect(changed(s, snapshot(d))).toEqual([]);
   });
-  it("PROJECT_CONTEXT.md missing", () => {
+  it("PROJECT_CONTEXT.md missing is refused as a missing target, not as already bootstrapped", () => {
     const d = work();
     rmSync(join(d, "PROJECT_CONTEXT.md"));
     const s = snapshot(d);
     const r = run(d, [...NI, ...flags(GOOD)]);
     expect(r.status).toBe(1);
-    expect(r.out).toContain(ALREADY);
+    expect(r.out).toContain("refused: PROJECT_CONTEXT.md is not a regular file inside this repo. Nothing was written.");
+    expect(r.out).not.toContain(ALREADY);
     expect(changed(s, snapshot(d))).toEqual([]);
   });
   it("in interactive mode too, before any prompt", () => {
@@ -1109,6 +1124,13 @@ describe("AC-C3: all-or-nothing writes", () => {
     const r = run(d, [...NI, ...flags(GOOD)], { env: { FAIL_MKTEMP_ON: String(k) } });
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/Nothing was written\.$/m);
+    expectUnchanged(d);
+  });
+  it.each([1, 2, 3, 4])("SIGTERM during rename %i -> every file put back, no temp or backup left", (k) => {
+    const d = work();
+    const r = run(d, [...NI, ...flags(GOOD)], { env: { TERM_ON_MV: String(k) } });
+    expect(r.status, r.all).toBe(1);
+    expect(r.out).toContain("bootstrap-new-project: interrupted. Nothing was written.");
     expectUnchanged(d);
   });
   it.each([1, 2, 3, 4])("a rename (mv) fails on call %i -> every file unchanged, no temp left", (k) => {
@@ -1418,5 +1440,24 @@ describe("AC-F16: the template's supabase/production/auth.json", () => {
       expect(s, m.key).not.toMatch(/pilot|AutomationTest|automationtest|task 4|PR #|\b4[a-z]\b/i);
     }
     expect(tText()).not.toMatch(/pilot|AutomationTest/i);
+  });
+});
+
+// ======================================================================================================
+// A real terminal (code review 4ib-2, finding 2): the answer is read as a whole line, so Backspace edits it.
+const SCRIPT_BIN = ["/usr/bin/script", "/bin/script"].find((p) => existsSync(p)) ?? "";
+describe("interactive at a real terminal (pty via util-linux script)", () => {
+  it("a typo corrected with Backspace is accepted", (ctx) => {
+    if (!SCRIPT_BIN) {
+      if (process.env.CI === "true") throw new Error("util-linux script not found in CI");
+      ctx.skip("util-linux `script` is not installed: no pseudo-terminal to drive");
+    }
+    const d = work();
+    const input = "Widgex\x7ft\nSells hats.\nacme/widget\n1\nnot decided\n1\n\n\n";
+    const r = run(d, [], { pty: SCRIPT_BIN, input });
+    expect(r.status, r.all).toBe(0);
+    expect(r.all).not.toContain("refused:");
+    expect(ctxLine(d, "Name")).toBe("- **Name:** Widget");
+    expect(JSON.parse(read(d, "package.json")).name).toBe("widget");
   });
 });

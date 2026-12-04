@@ -24,7 +24,9 @@ Never pass a key, token, password, connection string, project ref, App id or pri
 EOF
   exit 2
 }
-[ "${BASH_VERSINFO[0]}" -ge 4 ] || { echo "bootstrap-new-project: needs bash 4 or newer" >&2; exit 2; }
+# bash 4.3 or newer: associative arrays (4.0) and namerefs, `local -n` (4.3)
+(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )) \
+  || { echo "bootstrap-new-project: needs bash 4.3 or newer" >&2; exit 2; }
 
 declare -A A=(
   [name]="${BOOTSTRAP_NAME-}" [description]="${BOOTSTRAP_DESCRIPTION-}" [repo]="${BOOTSTRAP_REPO-}"
@@ -68,10 +70,7 @@ in_repo() {
 }
 TARGETS=(PROJECT_CONTEXT.md package.json package-lock.json supabase/config.toml)
 for f in "${TARGETS[@]}"; do
-  if ! in_repo "$f"; then
-    if [ "$f" = PROJECT_CONTEXT.md ] && [ ! -e "$f" ] && [ ! -L "$f" ]; then
-      echo "bootstrap-new-project: already bootstrapped (PROJECT_CONTEXT.md has no placeholder left). Nothing changed."; exit 1
-    fi
+  if ! in_repo "$f"; then # a missing target too (PROJECT_CONTEXT.md included)
     echo "refused: $f is not a regular file inside this repo. Nothing was written."; exit 1
   fi
 done
@@ -158,6 +157,11 @@ fi
 # --- ask (interactive) or take the given answers ---
 read_answer() { # one line from stdin; a NUL byte in it makes the answer refused
   local line="" c nul=0
+  if [ -t 0 ]; then # a terminal: whole lines, so the terminal's line editing (Backspace, Ctrl-U) works
+    IFS= read -r line || true
+    printf '%s' "$line"; return
+  fi
+  # piped input: byte by byte, so a NUL byte (which a terminal can't send) is seen
   while IFS= read -r -n 1 -d '' c; do # NUL is the delimiter here, so a NUL byte reads as an empty character
     [ -z "$c" ] && { nul=1; continue; }
     [ "$c" = $'\n' ] && break
@@ -242,9 +246,22 @@ fill() {
 }
 
 # --- write all-or-nothing: temp files next to each target, a backup link of each original, then renames ---
-TMPS=() BAKS=()
+TMPS=() BAKS=() RENAMED=0
 cleanup() { [ ${#TMPS[@]} -gt 0 ] && rm -f -- "${TMPS[@]}"; [ ${#BAKS[@]} -gt 0 ] && rm -f -- "${BAKS[@]}"; }
-die() { cleanup; echo "bootstrap-new-project: $1. Nothing was written."; exit 1; }
+# die <why>: puts back the first $RENAMED targets (ln -f, not mv: the original inode, mode and content come back),
+# removes temps and backups. If a put-back fails, that backup is kept and named, and the message says so.
+die() {
+  trap '' INT TERM HUP
+  local j bad=""
+  for ((j = 0; j < RENAMED; j++)); do ln -f -- "${BAKS[$j]}" "${TARGETS[$j]}" 2>/dev/null || bad+=" ${TARGETS[$j]} (original kept as ${BAKS[$j]})"; done
+  if [ -n "$bad" ]; then
+    rm -f -- "${TMPS[@]}"
+    echo "bootstrap-new-project: $1, and could not put back:$bad. Restore them by hand (git checkout -- <file>)."
+    exit 1
+  fi
+  cleanup; echo "bootstrap-new-project: $1. Nothing was written."; exit 1
+}
+trap 'die "interrupted"' INT TERM HUP
 for f in "${TARGETS[@]}"; do
   if [ "$f" = PROJECT_CONTEXT.md ]; then text=$(fill "$CONTEXT" "${!V[@]}" && printf x) || die "$f holds an unknown placeholder"
   else # only the exact {{PROJECT_SLUG}} marker; other {{ }} (e.g. config.toml's SMS template) stay as they are
@@ -264,23 +281,23 @@ for i in "${!TARGETS[@]}"; do # the originals stay reachable until every rename 
   ln -- "$f" "$bak" 2>/dev/null || cp -p -- "$f" "$bak" 2>/dev/null || die "can't back up $f"
 done
 for i in "${!TARGETS[@]}"; do
-  mv -f -- "${TMPS[$i]}" "${TARGETS[$i]}" && continue
-  # put back every file already replaced (ln -f, not mv: the original inode, mode and content come back)
-  bad=""
-  for ((j = 0; j < i; j++)); do ln -f -- "${BAKS[$j]}" "${TARGETS[$j]}" 2>/dev/null || bad+=" ${TARGETS[$j]} (original kept as ${BAKS[$j]})"; done
-  if [ -n "$bad" ]; then
-    rm -f -- "${TMPS[@]}"
-    echo "bootstrap-new-project: can't replace ${TARGETS[$i]}, and could not put back:$bad. Restore them by hand (git checkout -- <file>)."
-    exit 1
-  fi
-  die "can't replace ${TARGETS[$i]}"
+  RENAMED=$((i + 1)) # counted first: putting back a target that wasn't replaced yet is harmless
+  mv -f -- "${TMPS[$i]}" "${TARGETS[$i]}" || { RENAMED=$i; die "can't replace ${TARGETS[$i]}"; }
 done
+trap '' INT TERM HUP
 rm -f -- "${BAKS[@]}"
-TMPS=() BAKS=()
+TMPS=() BAKS=() RENAMED=0
+trap - INT TERM HUP
 WROTE="${TARGETS[*]}"
+# Q5: the template's own maintenance brief, if a template version ships one (the export has no T line for it today;
+# the branch stays so a later template version can add it without a bootstrap change).
 if in_repo tasks/template/TASK_BRIEF.md; then # never through a symlinked tasks/ or tasks/template/ (F10)
-  rm -f tasks/template/TASK_BRIEF.md && rmdir tasks/template 2>/dev/null
-  WROTE="$WROTE; removed tasks/template/TASK_BRIEF.md (the template's own maintenance brief)"
+  if rm -f -- tasks/template/TASK_BRIEF.md && [ ! -e tasks/template/TASK_BRIEF.md ]; then
+    rmdir tasks/template 2>/dev/null
+    WROTE="$WROTE; removed tasks/template/TASK_BRIEF.md (the template's own maintenance brief)"
+  else
+    WROTE="$WROTE; could not remove tasks/template/TASK_BRIEF.md: remove it by hand"
+  fi
 fi
 
 echo "wrote: $WROTE (slug: $SLUG)"
