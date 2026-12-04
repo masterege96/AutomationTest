@@ -1,4 +1,38 @@
-Result: CHANGES_REQUESTED
+Result: APPROVE
+
+# Round 2: task 4ia, PR #37, head 8e7b53a
+
+Reviewed `git diff 3def58f..8e7b53a` (devops-cicd's round-1 fix commit) and its Handoff entry
+("devops-cicd, 2026-12-04 (slice 4ia: code review round 1 ...)").
+
+- **CI on 8e7b53a (REST check-runs):** `verify` success (`verify.sh: PASS 20/20 (0 skipped)`), `db-check`, `secrets`,
+  `gate-open`, `gate-report` success. `gate-run` / `merge-gate` fail only on this review not yet being APPROVE, both
+  gate files predating the last code change, and the missing `framework-change-approved` label: the expected
+  pre-gate state.
+- **Finding 1 (blocker): resolved.** 0334322 adds the carried `specs/4i/threat-model.md` to the 4ia allowed paths
+  (the umbrella allows `specs/4i*/threat-model.md`); `[scope]` passes in CI.
+- **Finding 2 (blocker, AC-A5): resolved.** `verify-fixes.test.ts` AC34 lists `pilot-history-bootstrap.test.ts` only
+  where it exists (`existsSync` was already imported); the other two files stay in the list. Re-ran in the fresh-history
+  copy with every P path deleted (same setup as round 1, the changed files copied in): verify-fixes 123/123,
+  bootstrap-check 155/155.
+- **Finding 3 (AC-A3): resolved.** The environment-missing fix now says "(it holds your merge-gate App's id and key)";
+  the A3 test asserts "your merge-gate App" for every case, and `TEXT_4IA` maps the old text to the new one.
+- **Finding 4 (AC-A6) and nit 6: resolved.** The Conventions rows and the baseline N/A table are named placeholders
+  in the one list (23 used = 23 listed). The list names them without braces, so a filled-in file holds no `{{`. The
+  hosting-type check in bootstrap-check still FAILs on an unfilled copy (`{` isn't a letter).
+- **Finding 5 (pilot's own settings pass in full mode): accepted-pending,** as the orchestrator decided. The person
+  runs `bash scripts/bootstrap-check.sh` on the PC, and the orchestrator records the result in the Handoff before
+  merge. If it isn't PASS (RISK lines for S19 allowed), the merge waits.
+- **Nit 7:** 3b no longer names task 4h. The conditional archive clauses stay (task-scripts AC13); accepted, and 4ib
+  may drop them. **Nit 8:** the `[github]` protection fix lines name step 7. The gh-missing line names none, because
+  no checklist step installs gh: accepted.
+
+New code is text-only (fix strings, test regexes, template text); nothing else changed. No new findings.
+
+---
+
+# Round 1 (kept for the record)
+
 
 # Code review: task 4ia (slice A of 4i), PR #37, head 81644b7 (+ 7527084 security gate)
 
