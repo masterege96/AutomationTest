@@ -1006,6 +1006,27 @@ updated in place (`--hash`, exit 3, kinds, globs, `host`, gitleaks config, owner
 - **Verified:** `export-template.test.ts` 207/207 through `db-lock.sh run` (real gitleaks 8.30.1 on `PATH`). qa-test
   to review the new tests (the last 7 `describe` blocks).
 
+### qa-test, 2026-12-04 (slice 4ib-1: review of the round-1 fix tests)
+
+- **Reviewed** the last 7 `describe` blocks of `tests/integration/export-template.test.ts` and devops-cicd's two
+  entries above at bdfd2b3. Each fix has a negative control; the gaps found are covered by a new block
+  "qa-test controls for the round-1 fixes" (20 tests): hashed mixed-case e-mail against other mixed case; an e-mail
+  and a two-word name with accents planted in NFD; an NFD name in a file name; fullwidth text (needs NFKD, NFD alone
+  misses it); a hashed host as an e-mail domain, as a deep subdomain with a port, and in a directory name; no hit for
+  `xmyproj.example.org`, `db-myproj.example.org`, `myproj.example.net`, `Josef` vs `José`; shapes in directory names
+  (ref at top level and deep, supabase, vercel, e-mail), in a T output path and in an allowlisted binary's path;
+  gitleaks' own fatal exit 1 is exit 3 with the out dir removed (stub; before, only the real-gitleaks test caught
+  it); a leak is still exit 1 with the export's `--exit-code`.
+- **Revert checks (script patched locally, restored, not committed):** fold NFKD -> NFD fails the fullwidth test;
+  no parent domains fails 2 host tests; no path shape scan fails 6; `--exit-code 1` fails the leak test; no mark
+  dropping fails the NFD e-mail test. The real-gitleaks controls (skip list, broken config) fail with the old config
+  where gitleaks is on `PATH` (CI); locally without gitleaks they return early.
+- **Verified:** `bash scripts/db-lock.sh run -- npx vitest run tests/integration/export-template.test.ts` with real
+  gitleaks 8.30.1 on `PATH`: **227/227 passed**. eslint clean. No bug found.
+- **Notes (not bugs under the contract):** a hashed host inside a longer host (`myproj.example.org.evil.com`) and a
+  hashed e-mail with a `+tag` are not matched; hashed values inside UTF-16 files are not matched (the deny list
+  does catch UTF-16). Left for security to judge.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
