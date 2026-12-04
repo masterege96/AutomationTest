@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (4ia DONE, PR #37; slice 4ib-1 in qa-test on `feat/4ib-template-export` (`tasks/4ib/`); slice 4ib-2 building on `feat/4ib2-bootstrap-readme` (`tasks/4ib2/`)) |
+| State | IN_PROGRESS (4ia DONE, PR #37; slice 4ib-1 in qa-test on `feat/4ib-template-export` (`tasks/4ib/`); slice 4ib-2 on `feat/4ib2-bootstrap-readme` (`tasks/4ib2/`); slice 4ib-3 building on `feat/4ib3-template-ci` (`tasks/4ib3/`)) |
 | Owner role | devops-cicd (build: export, bootstrap script, template-only files, workflow and script changes); qa-test (tests: `tests/integration/**`); security (design note before the build, then the gate); git-release (first publish to the template repo, with the person); product-spec (sub-briefs 4ia-4ie from this brief) |
 | Branch | one per slice (section "Slices"): `chore/4ia-template-ready`, `feat/4ib-template-export`, `ci/4ic-gate-private-repos`, `chore/4id-template-publish`, `feat/4ie-plugin-and-skills`. This brief itself: `docs/4i-template-packaging` |
 | Worktree | `../wt-4i<x>-<role>` per slice (e.g. `../wt-4ia-devops-cicd`, `../wt-4ia-qa-test`) |
@@ -965,6 +965,38 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   no value. Symlinked `PROJECT_CONTEXT.md`: refused. Interactive: refused answer asked again; Enter takes the remote
   default. Not exercised: a failure between temp write and rename (needs a non-root fixture; qa-test).
 - **No test file changed in 4ib-2**, so no local test run; the qa-test tests for the bootstrap come next.
+
+### devops-cicd, 2026-12-04 (slice 4ib-3: template CI job, placeholder app; contract for qa-test)
+
+- **Branch** `feat/4ib3-template-ci` from d7065f4 (4ib-2); sub-brief `tasks/4ib3/TASK_BRIEF.md`.
+- **Contract for qa-test (4ib-3):**
+  - Workflow `.github/workflows/template.yml` (pilot-only, P in the manifest): `on: pull_request` (opened,
+    synchronize, reopened), workflow `permissions: contents: read`, one job id and name `template-export`, no
+    `environment:`, no `secrets.`, no artifact step, checkout of the PR head sha with `persist-credentials: false`.
+    Steps: export into `$RUNNER_TEMP/template` (and a second export, `diff -r`); `specs/` absent, `tasks/` holds only
+    the 3 skeleton files, `board.sh` and `lessons.sh` exit 0; `git init` (main) and a commit; bootstrap
+    `--non-interactive` (name "Template check"), no `{{` left, `git status` exactly the 4 targets; branch
+    `chore/tmplchk-verify` with brief `tasks/tmplchk/TASK_BRIEF.md` (allowed path `README.md`); pinned npm, `npm ci`,
+    Chromium, `supabase start`, masked `NEXT_PUBLIC_SUPABASE_URL` / `_ANON_KEY`; `verify.sh --brief
+    tasks/tmplchk/TASK_BRIEF.md` with `CI=true`. verify.sh covers AC-B9 (`npm run test` = Vitest over the exported
+    `tests/integration/**`, `supabase test db`) and AC-B11 (build, bundle scan, `test:e2e`).
+  - Template-only files (T): `app/layout.tsx`, `app/page.tsx` (heading "New project", no auth, no DB, no fonts),
+    `next.config.ts` (the baseline headers of this repo's file, no `cacheComponents`, no pilot comments),
+    `playwright.config.ts` (the lock guard byte-identical to this repo's, no required env vars, same web server),
+    `tests/e2e/home.spec.ts` (source `templates/template-repo/tests/e2e/home-spec.ts`, so this repo's Vitest doesn't
+    collect it): page 200, an `h1`, `X-Frame-Options DENY`, `nosniff`, referrer policy, HSTS. This repo's
+    `next.config.ts` and `playwright.config.ts` become P.
+  - Dependency set: unchanged (`@supabase/ssr`, `@supabase/supabase-js`, `next`, `react`, `react-dom`, `zod`; dev
+    `@playwright/test`, `@types/*`, `eslint`, `eslint-config-next`, `supabase`, `typescript`, `vitest`). Reason: one
+    lockfile for both repos (no second lockfile to keep in step), and a Supabase/Next.js project uses all of them.
+  - `prod-auth.test.ts`: `IN_TEMPLATE` = `TEMPLATE_VERSION` exists. `FILE_TEXT` is the committed `auth.json`;
+    `AUTH_TEXT` (injected into behaviour ACs) is that file with every `expected` set to its `target` in the template,
+    the file itself here. AC2 in the template checks `TEMPLATE_EXPECTED`, targets/units/paths as AC2, sources citing
+    `supabase.com/docs/` or `Supabase CLI 3.2.0` and no checklist run; AC6 skips the pilot checklist pins there;
+    AC39/AC40 hash `FILE_TEXT` (the spawned script reads the file). New test "F16 (task 4i)" checks the T source here.
+    The template `auth.json` sources hold no `https://` (AC1 forbids URLs in the file) and its `not_managed` entries
+    keep a `checklist` key ("README: Production auth settings").
+  - `gate-app.test.ts` TM1: the workflow list ignores `template.yml` (pilot-only); every file's job names still checked.
 
 ## Blocked (fill in only when BLOCKED)
 
