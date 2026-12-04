@@ -38,6 +38,7 @@ F rules/AGENT_RULES.md
 F rules/database-and-deploy.md
 F rules/security-baseline.md
 F scripts/board.sh
+F scripts/bootstrap-new-project.sh
 F scripts/bootstrap-check.sh
 F scripts/ci/drift-judge.sh
 F scripts/ci/drift-url-check.sh
@@ -53,8 +54,6 @@ F supabase/migrations/20261125104017_init.sql
 F supabase/migrations/20261125135502_default_privileges_baseline.sql
 F supabase/migrations/20261125150215_function_privileges.sql
 F supabase/production/drift-role.sql
-# until 4ib-2 (F16: a template auth.json with a new project's documented defaults)
-F supabase/production/auth.json
 F supabase/templates/confirmation.html
 F supabase/templates/magic_link.html
 F supabase/tests/00_bootstrap_test.sql
@@ -86,6 +85,8 @@ S supabase/config.toml 1 project_id = "AutomationTest" => project_id = "{{PROJEC
 
 T templates/PROJECT_CONTEXT.md PROJECT_CONTEXT.md
 T templates/template-repo/CHANGELOG.md CHANGELOG.md
+T templates/template-repo/README.md README.md
+T templates/template-repo/supabase/production/auth.json supabase/production/auth.json
 T templates/template-repo/tasks/README.md tasks/README.md
 T templates/template-repo/tasks/decisions/README.md tasks/decisions/README.md
 T templates/template-repo/tasks/incidents/README.md tasks/incidents/README.md
@@ -107,7 +108,9 @@ P tests/integration/csp.test.ts
 P tests/integration/security-headers.test.ts
 P tests/integration/pilot-history-*.test.ts
 P tests/integration/export-template.test.ts
+P tests/integration/bootstrap-new-project.test.ts
 P supabase/migrations/20261125165117_create_todos.sql
 P supabase/tests/03_todos_test.sql
+P supabase/production/auth.json
 P scripts/export-template.mjs
 P scripts/template/**

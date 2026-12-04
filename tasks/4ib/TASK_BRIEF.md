@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (devops-cicd building; drafted by devops-cicd for the orchestrator/product-spec to confirm) |
+| State | DONE (PR #38, 2047908) |
 | Owner role | devops-cicd (export script, lists, template-only sources); qa-test (export fixture and abuse tests) |
 | Branch | `feat/4ib-template-export` |
 | Worktree | `/home/claude/wt-4ib` (agent machine) |
