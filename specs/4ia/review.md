@@ -1,5 +1,36 @@
 Result: APPROVE
 
+# Round 3: task 4ia, PR #37, head b7353e9
+
+This round re-reviews a change made after the round 2 APPROVE, not a third bounce of rejected work: the person's real
+full-mode run at f184a59 gave 41/42 PASS. The only FAIL was `no organization secrets named GATE_APP_* or SUPABASE_*
+(could not read: HTTP 422)`. Reviewed `git diff f184a59..b7353e9` (`scripts/bootstrap-check.sh`,
+`tests/integration/bootstrap-check.test.ts`).
+
+- **Change:** an org-secrets listing answered with 422 now takes the same path as 404. The script reads
+  `repos/{owner}/{repo}` and PASSes `(personal account: none)` only when the repository's own top-level `owner.type`
+  is `User`. Any other code, or a 404/422 whose owner is not a User (or can't be read or parsed), still FAILs with
+  `(could not read: HTTP <code>)` and the README step 5 fix. The fail-closed property of T12/AC-A8 (c) is kept: a 422
+  doesn't PASS by itself. `GH_CODE` is restored to the org-secrets code before the FAIL line, as for 404. The change
+  is one condition plus a comment, with no other behaviour change.
+- **Tests (abuse cases attack the new path):** 422 on a personal-account repo -> PASS and the owner lookup is made;
+  422 with an organization owner, 422 with the repository unreadable, 422 on an organization-owned fork whose
+  `parent` owner is a User -> FAIL (could not read: HTTP 422). A 500 -> FAIL. Earlier 404/403 cases unchanged.
+  Re-ran via `bash scripts/db-lock.sh run -- npx vitest run tests/integration/bootstrap-check.test.ts`: 160/160
+  (155 before + 5). `pilot-history-bootstrap.test.ts` strips `[settings]` before comparing, so this change doesn't
+  touch it.
+- **CI on b7353e9 (REST check-runs):** `verify` success (`verify.sh: PASS 20/20 (0 skipped)`), `db-check`,
+  `secrets`, `gate-open`, `gate-report` success. `gate-run` / `merge-gate` wait for the gate files and the label, as
+  expected.
+- **Finding 5 (pilot's settings pass in full mode):** still accepted-pending. The orchestrator records the person's
+  run at b7353e9 in the Handoff before merge. With this fix the one FAIL seen at f184a59 should become PASS; the
+  merge waits if the run isn't PASS (S19 RISK lines allowed).
+
+No new findings.
+
+---
+
+
 # Round 2: task 4ia, PR #37, head 8e7b53a
 
 Reviewed `git diff 3def58f..8e7b53a` (devops-cicd's round-1 fix commit) and its Handoff entry
