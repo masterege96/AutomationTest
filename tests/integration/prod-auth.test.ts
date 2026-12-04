@@ -402,15 +402,9 @@ function git(args: string[]): { code: number | null; stdout: string } {
   const r = spawnSync("git", args, { cwd: ROOT, encoding: "utf8", timeout: 30_000 });
   return { code: r.status, stdout: r.stdout ?? "" };
 }
-// The branch base: merge-base with origin/main (CI checks out with fetch-depth 0). After the merge it equals HEAD, so
-// the diff checks below hold trivially and the content checks remain. A checkout without origin/main skips them.
-const mb = git(["merge-base", "origin/main", "HEAD"]);
-const BASE = mb.code === 0 ? mb.stdout.trim() : "";
-const branchDiff = () =>
-  git(["diff", "--name-status", "--no-renames", BASE])
-    .stdout.split("\n")
-    .filter(Boolean)
-    .map((l) => l.split("\t") as [string, string]);
+// Task 4ia (AC-A7): the checks on what task 4f's branch changed (AC1 second half, AC27, AC28) compared the current
+// branch with origin/main, so any later branch that adds a migration, a DB test or a config.toml change failed them.
+// They now check task 4f's own change (its squash merge on main) in the pilot-only pilot-history-prod-auth.test.ts.
 
 /** AC1: secret-looking content in the values file. Returns the problems found. */
 function fileSecretProblems(text: string): string[] {
@@ -463,15 +457,14 @@ describe("A. the values file (AC1-AC6)", () => {
     }
   });
 
-  it.skipIf(!BASE)("AC1: on the branch, auth.json is added and no migration, DB test, seed or config.toml changes", () => {
+  it("AC1: auth.json is tracked by git", () => {
     expect(git(["ls-files", "--error-unmatch", "supabase/production/auth.json"]).code).toBe(0);
-    const diff = branchDiff();
-    for (const [status, path] of diff) {
-      expect(path, `${status} ${path}`).not.toMatch(/^supabase\/(migrations|tests)\//);
-      expect(path).not.toBe("supabase/seed.sql");
-      expect(path).not.toBe("supabase/config.toml");
-      if (path === "supabase/production/auth.json") expect(status).toBe("A");
-    }
+  });
+
+  it("AC-A7 (task 4ia): no check in this file depends on what the current branch changes", () => {
+    const self = readLF(join(ROOT, "tests", "integration", "prod-auth.test.ts"));
+    const code = self.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+    for (const word of ["merge" + "-base", "origin" + "/main", "--name" + "-status"]) expect(code).not.toContain(word);
   });
 
   it("AC2: the managed list holds exactly the 16 keys of runs 1-3 with expected = target = the value, unit and source", () => {
@@ -1323,19 +1316,7 @@ describe("G. docs, rules, no regression (AC26-AC28)", () => {
     expect(hosted).toContain("custom SMTP is mandatory for real users");
   });
 
-  it.skipIf(!BASE)("AC27: on the branch, only rule 4 and the auth row change in rules/database-and-deploy.md", () => {
-    const d = git(["diff", "--no-color", "--unified=0", BASE, "--", "rules/database-and-deploy.md"]).stdout.split("\n");
-    const removed = d.filter((l) => l.startsWith("-") && !l.startsWith("---"));
-    const added = d.filter((l) => l.startsWith("+") && !l.startsWith("+++"));
-    if (removed.length + added.length === 0) return; // after the merge: nothing to compare
-    const prefixes = ["| 4 |", "| Auth emails, rate limits, CAPTCHA |"];
-    expect(removed.map((l) => prefixes.findIndex((p) => l.slice(1).startsWith(p)))).toEqual([0, 1]);
-    expect(added.map((l) => prefixes.findIndex((p) => l.slice(1).startsWith(p)))).toEqual([0, 1]);
-  });
-
-  it.skipIf(!BASE)("AC28: tests/integration/auth-config.test.ts is unchanged on the branch", () => {
-    expect(branchDiff().filter(([, f]) => f === "tests/integration/auth-config.test.ts")).toEqual([]);
-  });
+  // Task 4ia: AC27 and the AC28 branch check moved to pilot-history-prod-auth.test.ts (task 4f's own change).
 
   it("AC28: no token-, JWT- or key-shaped literal in auth.json or this test file (gitleaks would flag it)", () => {
     const self = readLF(join(ROOT, "tests", "integration", "prod-auth.test.ts"));
