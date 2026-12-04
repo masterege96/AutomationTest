@@ -25,8 +25,11 @@ the GitHub or Supabase settings page named in the step.
    private: see "Your copy" below (a private repo needs a paid GitHub plan for steps 5-7).
    Check: the new repo has one commit on `main`.
 2. **Local tools.** Node and npm at the versions in `.nvmrc` and `package.json` (`packageManager`), Docker (for the
-   local Supabase stack), then `npm ci`. On Windows use Git Bash for the `bash scripts/...` commands.
-   Check: `node --version` matches `.nvmrc`; `npm ci` ends without errors.
+   local Supabase stack), then `npm ci`. The GitHub CLI `gh`, signed in with `gh auth login`: the `[github]` and
+   `[settings]` lines of `bash scripts/bootstrap-check.sh` (the checks of steps 5, 6, 7 and 10) read your repo's
+   settings through it and FAIL with "gh CLI missing or not signed in" without it. On Windows use Git Bash for the
+   `bash scripts/...` commands (not for `prod-auth.mjs`, see step 6).
+   Check: `node --version` matches `.nvmrc`; `npm ci` ends without errors; `gh auth status` shows you signed in.
 3. **Bootstrap.** `bash scripts/bootstrap-new-project.sh`. It asks for the project name, what it does, the GitHub
    `owner/name`, hosting type, production URL (or "not decided"), deploy path and, optionally, the Supabase project's
    display name and region. It never asks for a secret and refuses anything that looks like one. Review the changes
@@ -53,8 +56,10 @@ the GitHub or Supabase settings page named in the step.
    the deploy path you gave in step 3: the Supabase GitHub integration (dashboard > Project Settings > Integrations),
    or a CI job running `supabase db push` on `main`. Environment `production`, deployment branches exactly `main`,
    with the secret `SUPABASE_DRIFT_DB_URL`; run `supabase/production/drift-role.sql` once in your project's SQL editor
-   (it makes the read-only role that URL uses). Production auth settings: `node scripts/prod-auth.mjs --project-ref
-   <ref>` on your own computer (check first, then `--apply`; see "Production auth settings" below).
+   (it makes the read-only role that URL uses). The role's password step and the URL's form (Session pooler URL, user
+   `drift_reader.<project ref>`) are in that file's header comments; type the password, never save it in a file.
+   Production auth settings: `node scripts/prod-auth.mjs --project-ref <ref>` on your own computer (check first, then
+   `--apply`; how to run it: "Production auth settings" below).
    Check: the `production` lines of `bash scripts/bootstrap-check.sh` PASS; prod-auth's check ends "all at target".
 7. **(you) Branch protection and Actions settings.** Repo > Settings > Branches > Add rule for `main`: require a pull
    request, 0 approvals; require status checks `verify`, `db-check`, `secrets` (source GitHub Actions) and
@@ -95,6 +100,18 @@ that your first check run confirms); `target` is what the framework wants. If th
 holds values nobody expected), don't edit `auth.json` to match: record what production shows in a
 `tasks/decisions/` file through a PR, and change `expected` only in that PR. Never loosen a `target` or
 `ALLOWED_KEYS` in `scripts/prod-auth.mjs` to make a check pass.
+
+Running `node scripts/prod-auth.mjs --project-ref <ref>` (you, on your own computer):
+
+- **Where:** on Windows in **PowerShell or cmd, not Git Bash**: Git Bash's terminal can't hide what you type, so the
+  script refuses there. On macOS or Linux, any terminal.
+- **`<ref>`:** your project's ID, from the Supabase Dashboard > Project Settings > General. It is not a secret, but
+  keep it out of files, chats and issues anyway.
+- **Token:** right before the run, make a Supabase personal access token (Dashboard > your account > Access Tokens),
+  with the fewest permissions and the shortest expiry offered. Paste it only at the script's hidden prompt; never as an
+  argument, in a file or in a chat.
+- **After every run** (check runs too: even a read token can read project secrets): revoke the token on the same
+  Access Tokens page, and close the window.
 
 Needs a paid Supabase plan: `password_hibp_enabled: true` (leaked password protection is "available on the Pro Plan
 and above", https://supabase.com/docs/guides/auth/password-security, read 2026-12-04). On the Free plan record that in

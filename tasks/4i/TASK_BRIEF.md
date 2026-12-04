@@ -912,7 +912,8 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
     Non-interactive: a missing required answer (repo counts as given when the remote yields one) exits 2 with
     `missing: <what>` and the usage text; a refused answer exits 1. A flag or set env var with an empty value is
     refused as `empty` (exit 1), not treated as missing; for the two optional answers (Supabase name and region) an
-    empty value is skipped, as Enter is in interactive mode. Interactive reads stdin one byte at a time with NUL as the
+    empty value is skipped, as Enter is in interactive mode. Interactive at a terminal reads whole lines (`read -r`), so the
+    terminal's line editing (Backspace, Ctrl-U) works; with piped stdin it reads one byte at a time with NUL as the
     delimiter, so a NUL byte is seen and refused; at the end of piped input a refused answer exits 1.
   - Prompts start with the line `This script never asks for a key, token, password, connection string, project ref,
     App id or private key. Don't type one.` Prompt texts: `Project name: `, `What it does (2 sentences): `, `GitHub
@@ -948,8 +949,13 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
     putting a file back fails too, the message says `can't replace <file>, and could not put back: <file> (original
     kept as <backup>). Restore them by hand (git checkout -- <file>).` and the backup stays. The Q5 removal of
     `tasks/template/TASK_BRIEF.md` uses the same rule as the targets (no symlinked `tasks` or `tasks/template`).
-  - `PROJECT_CONTEXT.md` without `{{` (or missing): `bootstrap-new-project: already bootstrapped (PROJECT_CONTEXT.md
-    has no placeholder left). Nothing changed.`, exit 1.
+  - `PROJECT_CONTEXT.md` without `{{`: `bootstrap-new-project: already bootstrapped (PROJECT_CONTEXT.md has no
+    placeholder left). Nothing changed.`, exit 1. A missing `PROJECT_CONTEXT.md` is a missing target (`refused:
+    PROJECT_CONTEXT.md is not a regular file inside this repo. Nothing was written.`).
+  - INT, TERM or HUP from the temp files to the last rename: the same put-back as a failed rename, then
+    `bootstrap-new-project: interrupted. Nothing was written.`, exit 1. A Q5 removal that fails is reported in the
+    `wrote:` line (`could not remove tasks/template/TASK_BRIEF.md: remove it by hand`); the run still exits 0.
+    Needs bash 4.3 or newer (exit 2 otherwise).
   - Success: `wrote: <files>`, then the last two lines `Next: README.md, "Phase 0 checklist" (from step 3: review,
     commit, push main)` and `Then run: bash scripts/bootstrap-check.sh`; exit 0. Exit codes: 0 done, 1 refused /
     already bootstrapped / unsafe target / write failed / not a git repo, 2 usage.
@@ -1203,6 +1209,26 @@ updated in place (`--hash`, exit 3, kinds, globs, `host`, gitleaks config, owner
 - **Test names:** the 6 "BUG CANDIDATE" names renamed after their behaviour. qa-test's manifest line
   `P tests/integration/bootstrap-new-project.test.ts` confirmed.
 - **Verified:** `bootstrap-new-project.test.ts` 431/431 through `db-lock.sh run`.
+
+### devops-cicd, 2026-12-04 (slice 4ib-2: code review round 1, `specs/4ib2/review.md` at 7615f0c)
+
+Finding 1 was fixed by the orchestrator in a06d650. The contract entry above is updated in place.
+- **2 (blocker, terminal editing):** at a terminal `read_answer` reads a whole line with `IFS= read -r`; the byte-wise
+  NUL-aware loop is kept for piped stdin only. New test: util-linux `script -qec` drives a real pty, types `Widgex`,
+  Backspace (0x7f), `t`, Enter and the other answers; the name `Widget` is accepted (skipped with a reason where
+  `script` is missing; required in CI). The old script loops on the refusal there (checked by hand).
+- **3 (README step 6):** PowerShell or cmd, not Git Bash, and why; making the access token right before the run,
+  fewest permissions and shortest expiry; revoking it after every run; `<ref>` from Project Settings > General; the
+  drift role's password and URL form point to `supabase/production/drift-role.sql`'s header. No values.
+- **4 (README step 2):** `gh` and `gh auth login`, naming the `[github]`/`[settings]` checks of steps 5, 6, 7 and 10.
+  This goes beyond AC-D1's tool list for step 2.
+- **5 (F16):** decided by the person: `tasks/decisions/2026-12-04-4ib2-f16-cli-defaults.md`; the 4ib2 brief's
+  AC-F16 points to it. `auth.json` is unchanged (the decision file isn't exported, so the template file can't cite it).
+- **Nits:** INT/TERM/HUP trapped from the temp files to the last rename, with the same put-back as a failed rename
+  (new tests: SIGTERM during each of the 4 renames, every file put back); a missing `PROJECT_CONTEXT.md` gets the
+  missing-target refusal; the Q5 removal's result is checked (kept for a later template version that ships the
+  brief; the export has no T line for it today); bash gate 4.3; each test's copy is removed after the test.
+- **Verified:** `bootstrap-new-project.test.ts` 436/436 through `db-lock.sh run`; export of the head PASS.
 
 ## Blocked (fill in only when BLOCKED)
 
