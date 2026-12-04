@@ -1,6 +1,6 @@
 // Task 4ca: shared reader for the static checks on .github/workflows/gate.yml (gate-check.test.ts, gate-spoof.test.ts,
-// gate-app.test.ts). Not a test file. gate.yml has three jobs since task 4ca: merge-gate (the judge: the 4b/4c steps,
-// unchanged), gate-open and gate-report (the GitHub App jobs). The 4b/4c step checks read the judge job only; the
+// gate-app.test.ts). Not a test file. gate.yml has three jobs since task 4ca: gate-run (the judge: the 4b/4c steps,
+// unchanged; job id merge-gate until task 4cb renamed it), gate-open and gate-report (the GitHub App jobs). The 4b/4c step checks read the judge job only; the
 // rules they applied to the whole file are kept for the whole file, with only the App jobs' token-step inputs allowed.
 
 export interface Step {
@@ -8,7 +8,7 @@ export interface Step {
   text: string;
 }
 
-export const JUDGE_JOB = "merge-gate";
+export const JUDGE_JOB = "gate-run";
 export const APP_JOBS = ["gate-open", "gate-report"] as const;
 export const TOKEN_ACTION = "actions/create-github-app-token";
 /** v3.4.0, provenance recorded in tasks/4ca/TASK_BRIEF.md (devops-cicd Handoff, AC4 (a)). */

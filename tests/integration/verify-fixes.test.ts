@@ -1931,6 +1931,78 @@ describe.concurrent("bootstrap-check [merge-gate] App pin and environment (task 
 });
 
 // =====================================================================================================
+// D2. bootstrap-check after the judge job's rename (task 4cb AC6)
+// =====================================================================================================
+// Brief: tasks/4cb/TASK_BRIEF.md AC6. The task's base is main at 2ba244c (4ca merged), read from git (CI checks out
+// the full history). The only change allowed: the fix line under the "pinned to GitHub Actions (15368)" FAIL gains
+// the 4cb sentence. Every other line, its order and the exit code are byte-identical to the base script's.
+const BASE_4CB = "2ba244c";
+const AC6_TEXT = "Since task 4cb no workflow job posts a merge-gate check, so with this source no PR can merge (step P5 of tasks/4ca/TASK_BRIEF.md)";
+let base4cbScript: string | undefined;
+function base4cb(): string {
+  if (!base4cbScript) {
+    const show = spawnSync("git", ["show", `${BASE_4CB}:scripts/bootstrap-check.sh`], { cwd: ROOT, encoding: "utf8" });
+    if (show.status !== 0) throw new Error(`git show ${BASE_4CB}:scripts/bootstrap-check.sh (needs the full history): ${show.stderr}`);
+    base4cbScript = join(tempDir("qa4cb-base-"), "bootstrap-check.sh");
+    writeFileSync(base4cbScript, show.stdout);
+  }
+  return posix(base4cbScript);
+}
+
+describe.concurrent("bootstrap-check [merge-gate] after the rename (task 4cb AC6)", { timeout: TEST_TIMEOUT }, () => {
+  it("AC6: required check merge-gate from app_id 15368 -> the existing FAIL line; its fix line also says no workflow job posts merge-gate since 4cb (P5)", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, checks: requiredChecks(15368) });
+    expect(mgSection(r), r.stdout).toEqual([MG_FAIL, MGE_PASS]);
+    const fix = fixOf(r.stdout, MG_FAIL);
+    expect(fix).toHaveLength(1);
+    expect(fix[0]).toMatch(P5_FIX_RE);
+    expect(fix[0]).toContain("(now: GitHub Actions, app id 15368)");
+    expect(fix[0].toLowerCase()).toContain(AC6_TEXT.toLowerCase());
+    expectBootFail(expect, r, 1);
+    expectMgCalls(expect, r.calls);
+  });
+
+  it("AC6: the 4cb sentence is only on the 15368 fix line (any source, no entry, other app id: fix lines as at 2ba244c)", async ({ expect }) => {
+    for (const sc of [{ ...GOOD, checks: requiredChecks(null) }, { ...GOOD, mgVar: mgVar("654321") }]) {
+      const [a, b] = await Promise.all([bootstrap(sc), bootstrap(sc, [], {}, base4cb())]);
+      expect(fixOf(a.stdout, MG_FAIL)).toEqual(fixOf(b.stdout, MG_FAIL));
+      expect(a.stdout).not.toContain("Since task 4cb");
+    }
+  });
+
+  // The 6 scenarios of 4ca AC20 (the "existing lines unchanged" set), now against the 4cb base: the whole output,
+  // [merge-gate] section and summary included, and the exit code.
+  const SCENARIOS_4CB: [string, GhScenario | "no-gh", string[], Record<string, string>, boolean][] = [
+    ["GOOD", GOOD, [], {}, false],
+    ["--offline", GOOD, ["--offline"], {}, false],
+    ["gh missing", "no-gh", [], {}, false],
+    ["production 404", { ...GOOD, env: E404 }, [], {}, false],
+    ["S19 accepted risk (decision open)", FINDINGS, [], DEC_FILE, false],
+    ["merge-gate all FAIL (15368 pin, environment 404)", { ...GOOD, checks: requiredChecks(15368), mgEnv: E404 }, [], {}, true],
+  ];
+  for (const [label, sc, args, files, pinned15368] of SCENARIOS_4CB) {
+    it(`AC6: every line, its order and the exit code byte-identical to ${BASE_4CB} (${label})`, async ({ expect }) => {
+      const [a, b] = await Promise.all([bootstrap(sc, args, files), bootstrap(sc, args, files, base4cb())]);
+      expect(a.code, a.stdout).toBe(b.code);
+      const oldLines = outLines(b.stdout);
+      const newLines = outLines(a.stdout);
+      expect(newLines.length, a.stdout).toBe(oldLines.length);
+      // The fix line right under the 15368 FAIL line is the only one allowed to differ.
+      const failAt = oldLines.indexOf(MG_FAIL);
+      const fixAt = pinned15368 ? oldLines.findIndex((l, k) => k > failAt && l.trimStart().startsWith("fix: ")) : -1;
+      if (pinned15368) {
+        expect(failAt).toBeGreaterThan(0);
+        expect(newLines[failAt]).toBe(MG_FAIL);
+        expect(newLines[fixAt]).not.toBe(oldLines[fixAt]);
+        expect(newLines[fixAt].startsWith(oldLines[fixAt].replace(/\s+$/, ""))).toBe(true);
+        expect(newLines[fixAt]).toContain(AC6_TEXT);
+      }
+      for (let k = 0; k < oldLines.length; k++) if (k !== fixAt) expect(newLines[k], `line ${k + 1}`).toBe(oldLines[k]);
+    });
+  }
+});
+
+// =====================================================================================================
 // E. AC34 (static part): nothing secret-shaped is committed with these tests
 // =====================================================================================================
 describe("AC34: test sources hold no secret-shaped strings (gitleaks scans history)", () => {

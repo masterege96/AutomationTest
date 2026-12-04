@@ -210,7 +210,8 @@ else
     elif ! [[ "$MG_APP" =~ ^[1-9][0-9]*$ ]]; then
       bad "$MG_NAME" "$MG_FIX (now: any source)"
     elif [ "$MG_APP" = 15368 ]; then
-      bad "$MG_NAME" "$MG_FIX (now: GitHub Actions, app id 15368)"
+      # Task 4cb AC6: no workflow job posts a merge-gate check any more (the judge job is gate-run).
+      bad "$MG_NAME" "$MG_FIX (now: GitHub Actions, app id 15368). Since task 4cb no workflow job posts a merge-gate check, so with this source no PR can merge (step P5 of tasks/4ca/TASK_BRIEF.md)"
     elif gh_get "repos/{owner}/{repo}/environments/merge-gate/variables/GATE_APP_ID"; then
       MG_VAR=$(printf '%s' "$GH_BODY" | grep -oE '"value":"[^"]*"' | head -1 | sed -E 's/^"value":"(.*)"$/\1/')
       if [ "$MG_VAR" = "$MG_APP" ]; then

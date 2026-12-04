@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | DONE (PR #31, 2ba244c; live AC27-AC34 in live-checks.md) |
 | Owner role | devops-cicd (build: `.github/workflows/gate.yml`, `scripts/gate-check.sh`, `scripts/bootstrap-check.sh`, optional new `scripts/gate-report.sh`); qa-test (tests: `tests/integration/**`) |
 | Branch | `ci/4ca-github-app-gate` |
 | Worktree | `../wt-4ca-devops-cicd` (build), `../wt-4ca-qa-test` (tests, same branch) |
@@ -776,6 +776,18 @@ workflow run is red but PRs stay mergeable through the old check):**
   attempt-2 report `another run is still open`). AC14/AC19 base comparisons need commit `491996d` in the clone
   (`fetch-depth: 0` on CI; a shallow clone fails those tests with a clear message, never skips). No test needs a
   token or network.
+
+### orchestrator, 2026-12-04 (closed by 4cb AC21)
+
+- **Live checks:** AC27-AC34 were run on throwaway PR #32 on 2026-12-03 and all pass. The record is
+  `tasks/4ca/live-checks.md` (brought into the repo by task 4cb, AC20).
+- **App pin:** App id 6043332 is pinned as the source of the required check `merge-gate` (AC28, read back).
+- **R4:** cause (b) was seen live in AC33 (stuck check 144536096001 `47185444352.1.pending` blocked run 47186139298's
+  PASS) and is fixed by task 4cb.
+- **Review finding 4:** recorded: a cancelled run's `gate-report` ran and completed its App check (live-checks.md,
+  "Review finding 4 / security R4 cause (b)").
+- **PR #32's branches:** `chore/9z-live-4ca` (`cf14529`) and `test/9z-side` (`2ba244c`) still exist; the person deletes
+  them (tasks/4cb/TASK_BRIEF.md Q4).
 
 ## Blocked (fill in only when BLOCKED)
 

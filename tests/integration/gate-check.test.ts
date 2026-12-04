@@ -792,7 +792,7 @@ describe("gate-check.sh F1 regression: label vs. the last push that changed the 
 
 const GATE_YML = readFileSync(join(ROOT, ".github", "workflows", "gate.yml"), "utf8").replace(/\r\n/g, "\n");
 const YML_LINES = GATE_YML.split("\n");
-// Task 4ca: gate.yml has three jobs (merge-gate = the judge, gate-open, gate-report; reader in ./gate-yml). The 4b step
+// Task 4ca: gate.yml has three jobs (gate-run = the judge since task 4cb, gate-open, gate-report; reader in ./gate-yml). The 4b step
 // checks below read the judge job, whose steps and pass/fail are unchanged. Where a 4b test scanned the whole file,
 // the whole-file rule stays, with only the App jobs' token-step inputs allowed (AC4); the App jobs themselves are
 // checked in gate-app.test.ts (AC3, AC4).
@@ -940,7 +940,11 @@ describe("gate.yml static checks (task 4b AC23, AC24)", () => {
     const withToken = all.filter((s) => /github\.token/.test(s.text));
     expect(withToken.map((s) => s.name)).toEqual(["Read label time and push times (GitHub API, read only)"]);
     expect(withToken[0].text).toMatch(/^\s+GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}\s*$/m);
-    expect((GATE_YML.match(/github\.token/g) ?? []).length).toBe(1);
+    // Task 4cb AC13a: the only other use is the report step's RUNS_READ_TOKEN (the runs lookup), never GH_TOKEN there.
+    expect((GATE_YML.match(/github\.token/g) ?? []).length).toBe(2);
+    const reportUses = steps("gate-report").filter((s) => /github\.token/.test(s.text));
+    expect(reportUses.map((s) => s.name)).toEqual(["Report the verdict on the App check"]);
+    expect(reportUses[0].text.split("\n").filter((l) => /github\.token/.test(l)).map((l) => l.trim())).toEqual(["RUNS_READ_TOKEN: ${{ github.token }}"]);
     const gate = all.find((s) => /scripts\/gate-check\.sh/.test(s.text));
     expect(commands(gate?.text ?? "").join(" ")).not.toMatch(/GH_TOKEN|token/i);
     expect(all.indexOf(withToken[0])).toBeLessThan(all.indexOf(gate as Step));
