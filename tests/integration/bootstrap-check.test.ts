@@ -1055,3 +1055,119 @@ describe.concurrent("bootstrap-check [settings]: qa-test additions (task 4ia AC-
     });
   }
 });
+
+// ---------- task 4ic (AC-E7, threat model T9): the repository owner line at the top of [settings] ----------
+// qa-test additions: personal, organization and unreadable owners in full mode; offline and "gh not signed in" unchanged.
+// Only the repository's own top-level owner.type decides (never a parent, source or template_repository owner).
+describe.concurrent("bootstrap-check [settings] repository owner line (task 4ic AC-E7)", { timeout: TEST_TIMEOUT }, () => {
+  const REPO_GET = "api --method GET repos/{owner}/{repo}";
+  const OWNER_FIX = `fix: make the repository under your personal account ${STEP(1)}`;
+  const UNREAD_FIX = `fix: gh needs read access to this repository ${STEP(1)}`;
+  const OWNER_UNREAD = (why: string) => `${fail(OWNER)} (could not read: ${why})`;
+  const OWNER_UNREAD_RE = /^ {2}FAIL {2}merge-gate label approval: personal-account repo \(could not read: [^)]+\)$/;
+  const orgOwner = { login: "qa-org", id: 7, type: "Organization", site_admin: false };
+  const userRepo = { id: 9, name: "upstream", owner: { login: "qa-person", id: 8, type: "User", site_admin: false } };
+
+  it("personal-account repo (owner User) -> PASS as the first [settings] line, one read-only owner lookup, exit 0", async ({ expect }) => {
+    const r = await bootstrap(GOOD);
+    expect(settings(r)[0]).toBe(OWNER);
+    expect(settings(r), r.stdout).toEqual(SETTINGS_PASS);
+    expect(r.calls.filter((c) => c === REPO_GET)).toHaveLength(1);
+    expectReadOnly(expect, r.calls);
+    expectBootPass(expect, r);
+  });
+
+  it("organization-owned repo, org secrets readable and none matching -> only the owner line FAILs, fix names README step 1, exit 1", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, repo: { id: 1, name: "fixture", owner: orgOwner, organization: orgOwner } });
+    expect(settings(r), r.stdout).toEqual([OWNER_ORG_FAIL, ...SETTINGS_PASS.slice(1)]);
+    expect(fixOf(r.stdout, OWNER_ORG_FAIL)).toEqual([OWNER_FIX]);
+    expect(r.stdout).not.toContain(OWNER);
+    expect(r.calls.filter((c) => c === REPO_GET)).toHaveLength(1);
+    expectBootFail(expect, r, 1);
+  });
+
+  it("organization-owned repo, org secrets 404 -> owner FAIL and org-secrets FAIL (could not read), still one owner lookup", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, orgSecrets: E404, repo: { id: 1, owner: orgOwner } });
+    expect(settings(r), r.stdout).toEqual([OWNER_ORG_FAIL, ...SETTINGS_PASS.slice(1, -1), `${fail(ORGSEC)} (could not read: HTTP 404)`]);
+    expect(r.calls.filter((c) => c === REPO_GET)).toHaveLength(1);
+    expectBootFail(expect, r, 2);
+  });
+
+  for (const [label, repo] of [
+    ["fork of a personal repo (parent and source owner User)", { id: 1, name: "fixture", owner: orgOwner, fork: true, parent: userRepo, source: userRepo }],
+    ["created from a personal template", { id: 1, name: "fixture", owner: orgOwner, template_repository: userRepo }],
+    ["fork, nested User objects before owner", { id: 1, parent: userRepo, source: userRepo, template_repository: userRepo, owner: orgOwner }],
+  ] as const) {
+    it(`organization-owned ${label} -> the organization FAIL line, never PASS`, async ({ expect }) => {
+      const r = await bootstrap({ ...GOOD, repo });
+      expect(settings(r)[0], r.stdout).toBe(OWNER_ORG_FAIL);
+      expect(r.stdout).not.toContain(OWNER);
+      expect(r.code).toBe(1);
+    });
+  }
+
+  const PERSONAL_NESTED_ORG = { id: 1, owner: userRepo.owner, parent: { owner: orgOwner }, organization: orgOwner };
+  it("personal-account repo whose nested objects name an organization -> PASS (only the top-level owner counts)", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, repo: PERSONAL_NESTED_ORG });
+    expect(settings(r)[0], r.stdout).toBe(OWNER);
+    expect(r.stdout).not.toContain(OWNER_ORG_FAIL);
+  });
+
+  for (const [label, answer, why] of [
+    ["403", E403, "HTTP 403"],
+    ["404", E404, "HTTP 404"],
+    ["500", err("gh: Server Error (HTTP 500)"), "HTTP 500"],
+    ["gh error without an HTTP code", err("gh: connection reset by peer"), "gh api failed"],
+  ] as const) {
+    it(`owner unreadable (${label}) -> FAIL (could not read: ${why}) first in [settings], fix names README step 1, never PASS`, async ({ expect }) => {
+      const r = await bootstrap({ ...GOOD, repo: answer });
+      const line = OWNER_UNREAD(why);
+      expect(settings(r)[0], r.stdout).toBe(line);
+      expect(settings(r).slice(1)).toEqual(SETTINGS_PASS.slice(1));
+      expect(fixOf(r.stdout, line)).toEqual([UNREAD_FIX]);
+      expect(r.stdout).not.toContain(OWNER + "\n");
+      expect(r.stdout).not.toContain(OWNER_ORG_FAIL);
+      expectBootFail(expect, r, 1);
+    });
+  }
+
+  for (const [label, answer] of [
+    ["owner type Bot", { id: 1, owner: { login: "qa-bot", type: "Bot" } }],
+    ["owner type in lower case (user)", { id: 1, owner: { login: "qa-owner", type: "user" } }],
+    ["owner type empty", { id: 1, owner: { login: "qa-owner", type: "" } }],
+    ["owner type a number", { id: 1, owner: { login: "qa-owner", type: 1 } }],
+    ["owner type an array", { id: 1, owner: { login: "qa-owner", type: ["User"] } }],
+    ["no owner", { id: 1, name: "fixture" }],
+    ["owner null", { id: 1, owner: null }],
+    ["owner a string", { id: 1, owner: "User" }],
+    ["no top-level owner, only a nested User", { id: 1, parent: userRepo, source: userRepo, template_repository: userRepo }],
+    ["a JSON array", [{ owner: { type: "User" } }]],
+    ["the JSON string \"User\"", '"User"\n'],
+    ["plain text User", "User\n"],
+    ["not JSON", '{"owner":{"type":"User"}\n'],
+    ["empty answer", ""],
+  ] as const) {
+    it(`owner answer readable but not a User/Organization owner (${label}) -> FAIL (could not read), never PASS`, async ({ expect }) => {
+      const r = await bootstrap({ ...GOOD, repo: answer });
+      expect(settings(r)[0], r.stdout).toMatch(OWNER_UNREAD_RE);
+      expect(fixOf(r.stdout, settings(r)[0])).toEqual([UNREAD_FIX]);
+      expect(r.stdout).not.toContain(OWNER_ORG_FAIL);
+      expect(outLines(r.stdout)).not.toContain(OWNER);
+      expectBootFail(expect, r, 1);
+    });
+  }
+
+  it("--offline -> [settings] is the one SKIP line, no owner line, no gh call (unchanged)", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, repo: { id: 1, owner: orgOwner } }, ["--offline"]);
+    expect(settings(r)).toEqual([SETTINGS_OFFLINE]);
+    expect(r.stdout).not.toContain("merge-gate label approval");
+    expect(r.calls).toEqual([]);
+  });
+
+  it("gh not signed in -> [settings] is the one SKIP line, no owner line, no gh api call (unchanged)", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, authRc: 1, repo: { id: 1, owner: orgOwner } });
+    expect(settings(r)).toEqual(["  SKIP  repository settings (can't read them)"]);
+    expect(r.stdout).not.toContain("merge-gate label approval");
+    expect(r.calls.filter((c) => c.startsWith("api "))).toEqual([]);
+  });
+});

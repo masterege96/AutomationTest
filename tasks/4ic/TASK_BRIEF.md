@@ -176,3 +176,28 @@ specs/4ic/**
   `scripts/template/manifest.txt` (it is a framework test).
 - **Needs the person:** the `framework-change-approved` label on the PR (`gate.yml`, `scripts/**`); AC-E6 / AC-G3 (b)
   as in "Needs the person" above.
+
+### qa-test, 2026-12-04 (tests for the contract above)
+
+- **Added:** `tests/integration/gate-fetch.test.ts` (new; F line in `scripts/template/manifest.txt`): 11 static checks on
+  `gate-run` (AC-E2, E3, E5) and 27 fixture tests. Fixture: `git http-backend` behind a node server on 127.0.0.1, under
+  `/private/` Basic auth `x-access-token:<random>` required, under `/public/` none, holding `refs/pull/1/head`; the
+  fetch and post-fetch run blocks are taken from `gate.yml` and run with `bash --noprofile --norc -eo pipefail`; an
+  isolated global config holds recording credential helpers (generic and server-scoped) that must never run, and a
+  `git` wrapper records every argv. Covered: right token fetches and pins (token not in output, argv, any file under
+  `.git` or HOME, no base64 form; `.git/config` byte-identical); wrong and empty token give the `::error::` fetch line;
+  the public remote takes the same block and never gets an Authorization header (AC-E3); 9 bad `PR` values are refused
+  before any request; HEAD_SHA pin; the post-fetch check passes after the fetch, fails on planted `credential.helper`,
+  `credential.<url>.*`, `http.<url>.extraheader`, `http.extraheader`, mixed-case `extraHeader`, a user/token in the
+  origin URL and an unreadable config, never prints the value, and passes other `http.*` settings.
+- `tests/integration/bootstrap-check.test.ts`: 27 new tests (AC-E7): User PASS (one owner lookup), Organization FAIL
+  with the step 1 fix, org-owned fork/template of a personal repo FAIL, personal repo with nested org objects PASS,
+  unreadable 403/404/500/no code, 14 readable-but-not-User/Organization answers FAIL (could not read), offline and
+  "gh not signed in" unchanged.
+- **Runs (db-lock, one file each):** gate-fetch 38/38, bootstrap-check 187/187.
+- **Negative controls (scratch copy, restored):** 12 mutations of `gate.yml` (token expanded by the outer shell, no
+  `credential.helper=` reset, no `--no-tags`, token in Gate's env, post-check printing entries, unreadable config
+  passing, no PR regex, helper persisted to `.git/config`, a `repository.private` `if:`, URL check off, fetch failure
+  not fatal, helper not URL-scoped) and 4 of `bootstrap-check.sh` (organization PASS, unreadable PASS, nested parent
+  owner read, case-insensitive match): each made at least one new test fail.
+- **Bugs found:** none.
