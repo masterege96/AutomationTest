@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | BACKLOG (brief written 2026-12-04; next: security Design note `specs/4cb/threat-model.md`) |
+| State | BACKLOG (brief written 2026-12-04; threat model written at cda8e94 and folded into this brief at f51ece3; next: security re-reads the brief) |
 | Owner role | devops-cicd (build: `.github/workflows/gate.yml`, `scripts/gate-report.sh`, `scripts/gate-check.sh`, `scripts/bootstrap-check.sh`); qa-test (tests: `tests/integration/**`); security (Design note, gate); orchestrator (bookkeeping in `tasks/**`, live checks) |
 | Branch | `ci/4cb-gate-run-rename` |
 | Worktree | `../wt-4cb-devops-cicd` (build), `../wt-4cb-qa-test` (tests, same branch) |
