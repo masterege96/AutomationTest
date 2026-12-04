@@ -1332,6 +1332,28 @@ Finding 1 was fixed by the orchestrator in a06d650. The contract entry above is 
   the head PASS. Not run: a local `supabase start`/`stop` (no Docker daemon on the agent machine); CI's verify and
   db-check are the first real start on the new ports.
 
+### devops-cicd, 2026-12-04 (slice 4ib-3: template-export's first run; code review round 1, `specs/4ib3/review.md` at 22153c2)
+
+- **Finding 1 (blocker, `db-lock.test.ts` in the template):** the first `template-export` run (PR #40, a0809e6) failed
+  2 of 1442 tests, both pinning the pilot's Playwright env-var check, which the template's `playwright.config.ts`
+  doesn't have. `db-lock.test.ts` now keys on `TEMPLATE_VERSION` (as prod-auth and gate-app do). In the template the
+  fixture repo gets a trivial `tests/e2e/qa-guard.spec.ts`; without the lock Playwright refuses with the lock message
+  and never lists it; with the lock the lock message is absent and `playwright test --list` exits 0 listing
+  `Total: 1 test in 1 file`. Static: the guard comes before `defineConfig(` and before every other `process.env`
+  read (both repos), and the template has no `REQUIRED` block; the pilot keeps its `REQUIRED` order assert. Added to
+  the sub-brief's allowed paths.
+- **Finding 2 (F16 decision file, item 2 out of date):** `tasks/decisions/2026-12-04-4ib2-f16-cli-defaults.md` item 2
+  says `mailer_autoconfirm` cites the docs page without a read date. Since 4ib-3 it cites
+  `supabase.com/docs/guides/auth/passwords` with "(read 2026-12-04)", which AC-F16 accepts, so item 2 no longer
+  applies. Item 1 (the 10 keys at the CLI defaults, "not yet read") is unchanged. The decision file is not edited.
+- **Finding 3:** `template.yml`'s export step starts with `set -o pipefail`.
+- **Finding 4 / security's recommendation:** the template README ("Your copy") says the placeholder sends no
+  Content-Security-Policy and that the project's first threat model must add one.
+- **Verified:** here, through `db-lock.sh run`: `db-lock.test.ts` 65/65, `template-workflow.test.ts` 33/33. In a
+  scratch export of the head, made a repository and bootstrapped as `template.yml` does, with node_modules linked:
+  `db-lock.test.ts` 65/65, then the whole exported `tests/integration/**` as one job through `db-lock.sh run`:
+  10 files, **1442/1442 passed** (real gitleaks 8.30.1 on `PATH`, no local Supabase stack running).
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**

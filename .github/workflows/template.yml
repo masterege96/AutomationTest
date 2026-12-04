@@ -40,6 +40,7 @@ jobs:
 
       - name: Export the PR head (AC-B1 to B7 checks run inside the export)
         run: |
+          set -o pipefail
           node scripts/export-template.mjs HEAD "$RUNNER_TEMP/template"
           node scripts/export-template.mjs HEAD "$RUNNER_TEMP/template-again" | grep '^export: tree '
           diff -r "$RUNNER_TEMP/template" "$RUNNER_TEMP/template-again"

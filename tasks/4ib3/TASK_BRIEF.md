@@ -62,6 +62,7 @@ supabase/config.toml   # local ports below the ephemeral range (CI port clash, o
 tests/integration/csp.test.ts
 tests/integration/security-headers.test.ts
 lib/server/csp.test.ts
+tests/integration/db-lock.test.ts   # template branch for the Playwright guard (code review 4ib-3 finding 1)
 ```
 
 **Out of scope:** 4ic-4ie; AutomationTest's own app, `next.config.ts`, `playwright.config.ts`, `package.json`

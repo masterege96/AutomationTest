@@ -134,6 +134,9 @@ your computer, run only the test files a change touches, one test job at a time,
   repositories. Source: GitHub Docs, "About protected branches" and "Managing environments for deployment"
   (docs.github.com; not re-read for this version, check them before you choose). `bootstrap-check.sh` FAILs when
   protection or environments can't be read, so an unpaid private repo can't pass Phase 0 by accident.
+- **Placeholder app:** `app/page.tsx` is a single static page. It sends the baseline security headers
+  (`next.config.ts`) but **no Content-Security-Policy**: your project's first threat model (security) must design one
+  and add it before the first real page ships.
 - **License:** none is included: all rights reserved by the framework's author. Ask before using it beyond your own
   project.
 - **History:** comments in scripts, workflows and tests cite tasks of the framework's own development (e.g. "task
