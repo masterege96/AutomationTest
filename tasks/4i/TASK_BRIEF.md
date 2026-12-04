@@ -911,7 +911,8 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
     prints the refusal and asks again; Enter takes a shown default (repo from the remote; optional answers skipped).
     Non-interactive: a missing required answer (repo counts as given when the remote yields one) exits 2 with
     `missing: <what>` and the usage text; a refused answer exits 1. A flag or set env var with an empty value is
-    refused as `empty` (exit 1), not treated as missing. Interactive reads stdin one byte at a time with NUL as the
+    refused as `empty` (exit 1), not treated as missing; for the two optional answers (Supabase name and region) an
+    empty value is skipped, as Enter is in interactive mode. Interactive reads stdin one byte at a time with NUL as the
     delimiter, so a NUL byte is seen and refused; at the end of piped input a refused answer exits 1.
   - Prompts start with the line `This script never asks for a key, token, password, connection string, project ref,
     App id or private key. Don't type one.` Prompt texts: `Project name: `, `What it does (2 sentences): `, `GitHub
@@ -921,15 +922,18 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
     to skip): `. Choice answers also take the flag words.
   - Refusals: `refused: <what>: <kind>. Nothing was written.` (the value is never printed). Secret kinds, checked
     first, in order: `a private key`, `a GitHub token`, `a Supabase key or token`, `an API key`, `a JWT`, `a URL with a
-    user name or password`, `a database connection string`, `a Supabase project ref` (20 lowercase letters),
+    user name or password`, `a database connection string`, `a word of 20 lowercase letters, the shape of a Supabase project ref (reword it)` (a word of exactly 20 lowercase
+    letters),
     `a long key-shaped string` (32+ characters from `[A-Za-z0-9+/=_-]`). Then input kinds: `empty`, `a control
-    character (newline, CR, tab, NUL ...)`, `a line or paragraph separator or a bidi control character`, `over 200
+    character (newline, CR, tab, NUL ...)` (C0, DEL and C1 U+0080-U+009F, in any locale), `a line or paragraph separator or a bidi control character`, `over 200
     characters`, `placeholder syntax ({{ or }})`, `not one of the choices`, `not GitHub's owner/name format`, `not
     https://<host>[/<path>] without user name, query or fragment`, `not a region like eu-central-1`, `gives no usable
     slug (must start with a letter)`. `<what>` is the answer's name (`project name`, `description`, `repo`,
     `hosting`, `production URL`, `deploy path`, `Supabase project name`, `Supabase region`).
-  - Remote: `git remote get-url origin`, GitHub https, `ssh://` or `git@github.com:` forms; userinfo is stripped. An
-    http(s) remote with userinfo prints `warning: your git remote URL holds a credential: remove it` (no value).
+  - Remote: `git remote get-url origin`, GitHub https, `ssh://` or `git@github.com:` forms; userinfo is stripped. A
+    remote with userinfo prints `warning: your git remote URL holds a credential: remove it` (no value): any userinfo
+    in an http(s) URL, and in any other form anything but the plain user name `git` (`ssh://git@github.com/...` and
+    `git@github.com:...` don't warn; `ssh://user:pw@...` and `user@github.com:...` do).
   - Slug: the name lowercased, every run of other characters turned into `-`, trimmed of `-`, cut to 40, trailing `-`
     trimmed; it must match `^[a-z][a-z0-9-]{0,38}[a-z0-9]$`.
   - Writes: `PROJECT_CONTEXT.md` (all 23 placeholders, one left-to-right pass; versions read from `.nvmrc`,
@@ -937,9 +941,13 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
     task)`; an unknown `{{...}}` there stops it), and the exact marker `{{PROJECT_SLUG}}` in `package.json`,
     `package-lock.json` (both), `supabase/config.toml` (a file without it stops it; other `{{ }}` there, such as
     `config.toml`'s SMS template, stay). Also deletes `tasks/template/TASK_BRIEF.md` if it exists (Q5). Each target
-    must be a regular file, not a symlink, whose real path is inside the repo; else `refused: <file> is not a regular
-    file inside this repo. Nothing was written.`, exit 1. Temp files `.bootstrap.XXXXXX` next to each target, then
-    renames; any failure removes the temps and exits 1.
+    must be a regular file whose real path is inside the repo, with no symlink in any part of its path; else `refused: <file> is not a regular
+    file inside this repo. Nothing was written.`, exit 1. Temp files `.bootstrap.XXXXXX` next to each target, then a
+    backup link `.bootstrap-orig.<pid>.<n>` of each original, then renames; any failure before or during the renames
+    puts back every file already replaced, removes temps and backups, and exits 1 with `... Nothing was written.`. If
+    putting a file back fails too, the message says `can't replace <file>, and could not put back: <file> (original
+    kept as <backup>). Restore them by hand (git checkout -- <file>).` and the backup stays. The Q5 removal of
+    `tasks/template/TASK_BRIEF.md` uses the same rule as the targets (no symlinked `tasks` or `tasks/template`).
   - `PROJECT_CONTEXT.md` without `{{` (or missing): `bootstrap-new-project: already bootstrapped (PROJECT_CONTEXT.md
     has no placeholder left). Nothing changed.`, exit 1.
   - Success: `wrote: <files>`, then the last two lines `Next: README.md, "Phase 0 checklist" (from step 3: review,
@@ -1131,6 +1139,94 @@ updated in place (`--hash`, exit 3, kinds, globs, `host`, gitleaks config, owner
   names are renamed after their behaviour.
 - **Verified:** `export-template.test.ts` 207/207 through `db-lock.sh run` (real gitleaks 8.30.1 on `PATH`). qa-test
   to review the new tests (the last 7 `describe` blocks).
+
+### qa-test, 2026-12-04 (slice 4ib-2: bootstrap fixture and abuse tests)
+
+- **Changed:** `tests/integration/bootstrap-new-project.test.ts` (new, 427 tests); `scripts/template/manifest.txt` one
+  line `P tests/integration/bootstrap-new-project.test.ts` (the export fails closed on an unlisted file; the test needs
+  `scripts/export-template.mjs`, which is P, and plants secret shapes, so it is never exported; devops-cicd to
+  confirm, protected path); `tasks/4ib2/TASK_BRIEF.md` allowed paths gain the test file.
+- **How the tests work:** `beforeAll` runs `node scripts/export-template.mjs HEAD <tmp>` (real gitleaks when on `PATH`,
+  required when `CI=true`; else a stub that reports no leak, the export's deny list and shape scan still run), makes
+  the tree a git repo with one commit, and each test runs the exported `scripts/bootstrap-new-project.sh` in its own
+  copy (`git status` and a full mode+hash snapshot prove exactly what changed). Clean env, `LC_ALL=C.UTF-8` (some tests
+  `C`), a `PATH` whose first directory holds recording stubs for `gh curl wget npm npx node supabase ssh scp nc docker
+  psql` and a `git` wrapper; fault injection through `mv` / `mktemp` wrappers. Secret shapes are assembled at run time.
+- **Coverage:** AC-C3/C6 every answer by flag, env, `--x=value` and mixed; flag over env for all 8 answers (env holds a
+  secret shape that would exit 1); hosting 1/2/3 + words, deploy path 1/2 + words, URL forms incl. port and
+  `not decided`; optional answers absent / region only; slug rules (case, runs, non-ASCII, 40-cut); run from a
+  subdirectory; exactly the 4 targets change, other `PROJECT_CONTEXT.md` lines unchanged, versions from the tree,
+  JSON parses, `config.toml` equal to source with only the marker replaced and `{{ .Code }}` kept, modes 0644, no
+  `.bootstrap.*` temp left, no `.env*` written; Q5 brief removal. AC-C8 last two lines (and the README heading exists);
+  not printed on refusal. AC-C4 0 stub calls in success, refusal and interactive runs; git only `rev-parse`,
+  `remote get-url origin`, `status`; static: no `eval`, `source`/`.`, `bash -c`, network tool, `.env`, git write verb.
+  AC-C2 25 secret shapes (every listed prefix, xoxa/b/p/r, JWT, user:pass and user-only URL, postgres/postgresql any
+  case, 20-letter ref, 32-run) inside name, description and Supabase name, as an env answer, as repo; verify.sh's basic
+  shapes in full; boundaries (19/21 letters, 31/32 run): kind named, value never in stdout/stderr, nothing changed.
+  AC-C7 66 bad inputs (empty x3, newline, CR, trailing CR, tab, ESC, byte 1, DEL, NEL, U+2028/2029, all 12 bidi, 201
+  characters, marker, other placeholder, lone `{{` / `}}`, no slug, 1-letter name, 13 bad `owner/name`, choices, 10 bad
+  URLs, 4 bad regions) by flag and by env; 200 characters (ASCII and non-ASCII) accepted; empty env / `--name=` refused
+  as empty. Injection: 14 values (`$(..)`, backticks, `${HOME}`, `a/b&c`, backslashes, quotes, sed, JSON, TOML, globs,
+  `%s`, pipes/redirects, Markdown/HTML, emoji) verbatim as description and as name (only the slug reaches JSON/TOML),
+  no file created. Usage exit 2 (each missing answer, no remote, no answers, `--help`, unknown/positional/missing-value
+  flags; unknown flag value not echoed). AC-C5 second run, hand-filled and missing `PROJECT_CONTEXT.md`, interactive.
+  F10 targets: each missing, symlink inside, symlink outside (outside file untouched), dangling, directory, `supabase/`
+  symlinked outside, hard link (outside file untouched), not a git repo; unknown / unclosed placeholder, target
+  without marker, `mktemp` failing on each call: nothing changed. Remote: 4 GitHub forms give the default; 3
+  credential remotes warn without the value (also interactive), value in no output or file; flag wins; non-GitHub
+  remotes give none. Interactive: notice first, the 8 prompts in order, re-ask after refusals (value not echoed),
+  Enter takes the remote default and skips optionals, given answers not re-asked, refused flag answer then asked,
+  NUL, CRLF, bidi/separator refused, end of input exits 1, `--non-interactive` wins, no TTY = stdin unread. AC-F16:
+  template `auth.json` passes `validateAuthFile`, equals the exported file, no URL scheme outside `source` and only
+  `https://supabase.com/docs/` there, targets/units/CLI paths/descriptions/key order/fields equal AutomationTest's,
+  every key in `ALLOWED_KEYS`, every source a dated doc link or a new-project note, no pilot reference.
+- **Verified:** `bash scripts/db-lock.sh run -- npx vitest run tests/integration/bootstrap-new-project.test.ts` at
+  16a972b, with real gitleaks 8.30.1 on `PATH` and once with the stub: 427 tests, **421 passed, 6 failed** (the bugs
+  below; committed failing, script unchanged). `export-template.test.ts` (manifest touched): 207/207. eslint and tsc
+  clean on the file.
+- **Bugs for devops-cicd (owner of `scripts/bootstrap-new-project.sh`):**
+  1. **Q5 removal follows a symlinked directory out of the repo (F10, medium-low).** Test "BUG CANDIDATE (F10):
+     tasks/template symlinked to an outside directory". The removal checks only that `tasks/template/TASK_BRIEF.md`
+     is a regular non-symlink file; when `tasks/template` (or `tasks`) is a symlink to a directory outside the repo,
+     `rm -f` deletes that outside `TASK_BRIEF.md` (exit 0). Fix: apply the target rule (real path inside the repo, no
+     symlinked component, e.g. `[ ! -L tasks ] && [ ! -L tasks/template ]` plus the `pwd -P` check) before removing.
+  2. **Not all-or-nothing when a rename fails (AC-C3, low).** Tests "BUG CANDIDATE: a rename (mv) fails on call 2/3/4".
+     Renames run one by one and `die` only removes temps, so a failure on the 2nd-4th `mv` leaves the earlier targets
+     rewritten (e.g. `PROJECT_CONTEXT.md` filled while `package.json` still holds the marker) and prints "Nothing was
+     written.", which is false. Fix: keep a backup (hard link or copy) of each original and restore the renamed ones
+     on failure, or change the wording and AC. Call 1 and every `mktemp` failure are fine.
+  3. **C1 controls pass in the C/POSIX locale (AC-C7, low).** Tests "BUG CANDIDATE: a C1 control (U+0085 NEL / U+009B
+     CSI) is refused in the C locale too". `[[:cntrl:]]` matches C1 only in a UTF-8 locale; with `LC_ALL=C` the UTF-8
+     bytes `c2 85` / `c2 9b` pass and are written into `PROJECT_CONTEXT.md` (CSI is a terminal escape). Fix: add
+     `$'\xc2'[$'\x80'-$'\x9f']` to the byte-level `case` next to the bidi list. (In UTF-8 locales U+2028/2029 and
+     U+061C are refused as "a control character" rather than the separator kind; the tests accept either.)
+- **Notes (not failed tests):** an empty optional answer by flag/env (`--supabase-name ""`) is skipped, not refused as
+  `empty` (the contract's sentence reads as general; confirm which is meant). An `ssh://user:pw@github.com/...` remote
+  gives the default without the credential warning (contract limits the warning to http(s); AC-C1 says any
+  userinfo). Any 40-character `owner` is refused as "a long key-shaped string" (32-run checked first), not the format
+  kind. A 20-letter lowercase word (e.g. `internationalization`) in a description is refused as a project ref, by
+  design. Interactive mode with a real terminal (`-t 0`) is not exercised (no pty); `--interactive` with piped stdin is.
+- **Left:** the 3 bugs (devops-cicd); then qa-test re-runs this file. Then code-reviewer and security.
+
+### devops-cicd, 2026-12-04 (slice 4ib-2: qa-test's three bugs fixed)
+
+- **Bug 1 (F10, Q5 removal through a symlink):** a new `in_repo` check (every part of the path exists and is not a
+  symlink, a regular file, real path inside the repo) now guards both the four targets and the removal of
+  `tasks/template/TASK_BRIEF.md`. Test added: `tasks` itself symlinked outside.
+- **Bug 2 (rename failure):** before the renames each original gets a backup hard link (a copy if linking fails);
+  when a rename fails, every file already replaced is put back with `ln -f` (not `mv`, so the fault-injected `mv`
+  can't block it, and the original inode and mode return), then temps and backups are removed and "Nothing was
+  written." is true. If a put-back fails, the message says so and names the kept backup.
+- **Bug 3 (C1 in the C locale):** the bytes `c2 80`-`c2 9f` are checked with `LC_ALL=C` and refused as a control
+  character.
+- **Coordinator decisions applied:** empty optional answers are skipped (contract says so); the 20-letter refusal now
+  reads `a word of 20 lowercase letters, the shape of a Supabase project ref (reword it)` (two expected strings in
+  the test file updated); the 40-character owner refusal stays. Remote credential warning: any userinfo in http(s),
+  and anything but the user name `git` in the ssh and scp forms (so `ssh://user:pw@` warns, the usual
+  `git@github.com:` doesn't). 3 credential-remote cases added.
+- **Test names:** the 6 "BUG CANDIDATE" names renamed after their behaviour. qa-test's manifest line
+  `P tests/integration/bootstrap-new-project.test.ts` confirmed.
+- **Verified:** `bootstrap-new-project.test.ts` 431/431 through `db-lock.sh run`.
 
 ## Blocked (fill in only when BLOCKED)
 
