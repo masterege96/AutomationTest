@@ -139,6 +139,7 @@ templates/template-repo/**
 scripts/export-template.mjs
 scripts/prod-auth.mjs
 tests/integration/bootstrap-check.test.ts
+tests/integration/export-template.test.ts
 ```
 
 **Out of scope:** 4ib-3, 4ic-4ie; `rules/**`; the template repo; AutomationTest's own `auth.json` (stays the pilot's).

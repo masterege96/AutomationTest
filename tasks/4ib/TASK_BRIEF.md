@@ -88,6 +88,7 @@ scripts/template/**
 scripts/prod-auth.mjs          # header comments only (AC-A2 leftover)
 tests/integration/bootstrap-check.test.ts   # one line: PILOT_TEXT without a split owner value (the deny list is punctuation-blind)
 templates/template-repo/**
+tests/integration/export-template.test.ts   # qa-test: export fixture and abuse tests (P in the manifest)
 ```
 
 **Out of scope:** 4ib-2/4ib-3 (above), 4ic-4ie; `rules/**` (the person's); the template repo.

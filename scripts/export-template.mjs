@@ -11,20 +11,28 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { isUtf8 } from "node:buffer";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const MANIFEST = "scripts/template/manifest.txt", CHECKS = "scripts/template/checks.txt";
 const GITLEAKS_CFG = "scripts/template/gitleaks.toml", VERSION_FILE = "TEMPLATE_VERSION";
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
-const say = (s) => console.log(`export: ${s}`);
-const usage = (why) => { console.error(`export: ${why}\nusage: node scripts/export-template.mjs <commit> <out-dir>`); process.exit(2); };
+// Every printed line has its control, line-separator and bidi characters escaped (\uXXXX), so a file name can't
+// forge an output line or a terminal escape.
+const esc = (s) => String(s).replace(/[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+  (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const say = (s) => console.log(`export: ${esc(s)}`);
+const usage = (why) => { console.error(`export: ${esc(why)}\nusage: node scripts/export-template.mjs <commit> <out-dir>`); process.exit(2); };
+// Hashed values: one word, host or e-mail, or a run of 2-3 words (e.g. a real name) joined by one space.
+const WORD = /[\p{L}\p{N}]+/gu;
+const hashForm = (v) => (/\s/.test(v.trim()) ? (v.toLowerCase().match(WORD) ?? []).join(" ") : v.trim().toLowerCase());
 
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === "--hash") {
-  const v = readFileSync(0, "utf8").trim().toLowerCase();
+  const v = hashForm(readFileSync(0, "utf8"));
   if (!v) usage("--hash: no value on stdin");
+  if (v.split(" ").length > 3) usage("--hash: at most 3 words (one hash line per name or part)");
   console.log(`hash ${sha256(v)}`);
   process.exit(0);
 }
@@ -98,6 +106,11 @@ for (const path of tree.keys()) {
   if (n > 1) fail(`classified twice: ${path}`);
   else if (n === 0 && !tSources.has(path)) fail(`unlisted: ${path}`);
 }
+// The export's own script, lists and template-only sources never go out as themselves (only P, or T for a
+// templates/template-repo/ source); the manifest alone doesn't decide that.
+const exportOnly = (p) => p === "scripts/export-template.mjs" || p.startsWith("scripts/template/");
+for (const p of [...F, ...G]) if (exportOnly(p) || p.startsWith("templates/template-repo/")) fail(`not exportable: ${p}`);
+for (const t of T) if (exportOnly(t.src)) fail(`not exportable: ${t.src}`);
 
 const outputs = new Map(); // out path -> { mode, oid?, data?, subst? }
 const addOut = (p, v, fromT) => {
@@ -115,6 +128,7 @@ for (const p of paths) if (paths.some((q) => q.startsWith(`${p}/`))) fail(`dupli
 if (problems.length) {
   for (const p of problems) say(`FAIL ${p}`);
   say(`FAIL (${problems.length} problems); nothing written`);
+  if (existsSync(out)) { try { rmdirSync(out); } catch { /* not empty any more: left as found */ } }
   process.exit(1);
 }
 
@@ -175,9 +189,15 @@ for (const f of files) {
   if (checks.deny.some((d) => flat.includes(d))) fail(`deny-list: ${f.path}`);
   if (checks.deny.some((d) => norm(f.path).includes(d))) fail(`deny-list in file name: ${f.path}`);
   if (checks.hash.size) {
-    const low = `${latin}\n${f.path}`.toLowerCase();
-    for (const t of new Set(TOKENS.flatMap((re) => [...low.matchAll(re)].map((m) => m[0]))))
-      if (checks.hash.has(sha256(t))) { fail(`hashed value: ${f.path}`); break; }
+    const raw = `${isUtf8(f.data) ? f.data.toString("utf8") : latin}\n${f.path}`.toLowerCase();
+    const words = raw.match(WORD) ?? [];
+    const cands = new Set(TOKENS.flatMap((re) => [...raw.matchAll(re)].map((m) => m[0])));
+    for (let i = 0; i < words.length; i++) {
+      cands.add(words[i]);
+      if (i + 1 < words.length) cands.add(`${words[i]} ${words[i + 1]}`);
+      if (i + 2 < words.length) cands.add(`${words[i]} ${words[i + 1]} ${words[i + 2]}`);
+    }
+    for (const t of cands) if (checks.hash.has(sha256(t))) { fail(`hashed value: ${f.path}`); break; }
   }
   const text = !f.data.includes(0) && isUtf8(f.data);
   if (!text) { if (!checks.binary.has(`${f.oid} ${f.path}`)) fail(`binary not allowlisted: ${f.path}`); continue; }
