@@ -1,4 +1,4 @@
-Result: FAIL
+Result: PASS
 
 # Security gate: task 4ib, slice 4ib-1 (template export), PR #38
 
@@ -87,3 +87,48 @@ and qa-test (the missing negative controls).
 
 After fixes for findings 1 and 2 (3 and 4 recommended in the same round): re-run security on the new head; the
 re-gate needs the new real-gitleaks negative controls and the `--hash` round-trip tests passing.
+
+## Re-gate at 07d5550
+
+**Result: PASS.** Security re-gated on 2026-12-04 with fresh context, in a separate worktree at `07d5550` (commits after
+the FAIL: `75d341d` review, `bdfd2b3` devops-cicd fixes, `07d5550` qa-test controls). I reviewed the full diff
+`6f2a782..07d5550` of `scripts/export-template.mjs`, `scripts/template/{checks.txt,gitleaks.toml}` and
+`tests/integration/export-template.test.ts`, plus the devops-cicd and qa-test Handoff entries. I re-ran every
+reproduction from round 1 in a scratch clone with real gitleaks 8.30.1. The FAIL verdict and findings above are kept
+as the round-1 record.
+
+| # | Round 1 | Status at 07d5550 | Evidence |
+|---|---------|-------------------|----------|
+| 1 | Medium: gitleaks default global allowlist | **Fixed** | `gitleaks.toml` is upstream v8.30.1 `config/gitleaks.toml`. I downloaded it myself: sha256 `e163e53b...caf`, the same as the header states. The diff against upstream is only the added 9-line header and the deleted 50-line global `[allowlist]`. It has no `[extend]` and keeps the 222 rules and their per-rule allowlists. Repro: fake keys in `package-lock.json`, a text `docs/logo.svg` and `docs/gitleaks.toml` give `FAIL gitleaks: ... github-pat` on all three, exit 1, out dir removed. gitleaks now runs with `--exit-code 99`, so gitleaks' own fatal exit 1 counts as exit 3 (fail closed). The real export at the head still PASSes with the full rules. |
+| 2 | Medium: `--hash` dead hashes | **Fixed** | A single `fold()` (NFKD, case folding, marks dropped, NFC) is used for both the value and the tree. `--hash` keeps a value only if it is wholly an e-mail, a host or a word. Otherwise it hashes the value as 1-3 words. It refuses URLs and paths, broken e-mails and more than 3 words (exit 2, value not echoed). Round trips: hash lines for `Jean-Luc`, `o'neill`, `jane_doe` and `myproj.example.org` are caught when planted as `JEAN-LUC`, `O’Neill` (typographic apostrophe), `jane_doe`, `Jean Luc` and `db.myproj.example.org`. A clean line gives no hit. A URL and `a b c d` are refused. |
+| 3 | Low: crash left an unchecked tree | **Fixed** | The write and checks stages are wrapped in one `try`. The missing-blob commit now gives `FAIL internal error`, exit 1, and the out dir is removed, with no stack trace and no error text. The gitleaks temp dir is removed too. |
+| 4 | Low: shape scan skipped file names | **Fixed** | Shapes also run on every output path, reported as `<path>:0`. Repro: a 20-letter directory name and a `jane@gmail.com.md` file name both FAIL. qa-test covers directory names, a T output path and an allowlisted binary's path. |
+
+**Code-review nits included in `bdfd2b3`, checked for security regressions:**
+- `specs/` and `tasks/` outputs are now refused in any case. This is stricter than before.
+- `api.github.com/repos|users|orgs/<owner>` is now owner-checked. This is stricter than before.
+- A second `version` line now fails the manifest.
+- The P-glob rewrite (`**/` matches zero or more directories) can only widen what P matches. A wider P match ends in "classified twice", which fails closed. The real manifest still classifies every file.
+- No regression found.
+
+**The three gaps qa-test left for security (judged):**
+- **A hashed host as the prefix of a longer host** (`myproj.example.org.evil.com`): not matched. I confirmed this; `myproj-example-org` is not matched either. **Low residual, accepted, non-blocking.**
+  - Exploiting it needs text built on purpose around a value its author can't see. Accidental leaks of a real host appear as the host itself or as a subdomain, and both are caught.
+  - Any Supabase or Vercel host, and any 20-letter ref inside it, is caught by the shape scan whatever the hashes say.
+  - Optional hardening for a later slice: add every contiguous run of 2 or more labels of each host as a candidate.
+- **An e-mail with `+tag`:** **no gap in effect.** Every e-mail outside the placeholder domains already fails the e-mail shape scan (its local part allows `+`), so a tagged personal address can't pass.
+- **Hashed values inside UTF-16 files:** **Low residual, accepted.**
+  - UTF-16 text holds NUL bytes, so it is a binary. A binary exports only if a reviewed `binary <blob id> <path>` line allowlists it, and that list is empty today.
+  - The deny list does catch UTF-16.
+  - Rule for later: whoever adds a `binary` line must check that file's decoded text for owner values, because hashes and shapes don't run on binaries.
+
+**Tests and runs at 07d5550:**
+- `bash scripts/db-lock.sh run -- npx vitest run tests/integration/export-template.test.ts` with real gitleaks 8.30.1 on `PATH`: **227/227 passed**.
+- Export of the head, run twice: PASS both times, 76 files each, tree `3139577d3a7c3bcbc45d9f44459d1cebad03752c` both times, and `diff -r` shows the two trees identical.
+- My earlier greps of the tree (owner values, the person's name and e-mail from commit metadata, session links, refs, hosts) are still clean. The manifest did not change after round 1.
+- `gitleaks git` over `6f2a782..07d5550`: no leaks.
+- No dependency, route, env var or DB change. Baseline rows 1, 2, 4-8 and 10-12 stay N/A.
+
+**Still open, not blocking this slice (see Info above):**
+- F16 (`auth.json`) and the template `next.config.ts` and `playwright.config.ts` must land before any publish (4id).
+- The person adds the `hash` lines to `checks.txt`. With finding 2 fixed, the words of a name and a bare host now work.
