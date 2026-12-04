@@ -89,3 +89,91 @@ No production access, no secret read, no setting changed.
    land before 4id. It is not a security weakening.
 4. **README states a private copy's gate stays red.** It says that until 4ic, a private copy's gate stays red (an
    unauthenticated fetch). This is correct, and it fails closed.
+
+## Re-gate at 230eb5f
+
+**Result: PASS.** Security re-gated on 2026-12-04 with fresh context, in a separate worktree at `230eb5f`.
+
+**Diff reviewed:** `97ae11f..230eb5f`, which holds `a06d650` (orchestrator) and `230eb5f` (devops-cicd). Files:
+- `scripts/bootstrap-new-project.sh`
+- `templates/template-repo/README.md`
+- `tests/integration/bootstrap-new-project.test.ts`
+- `tasks/decisions/2026-12-04-4ib2-f16-cli-defaults.md`
+
+`7615f0c` (`specs/4ib2/review.md`) was read for context only.
+
+### Reading answers at a terminal
+
+When stdin is a terminal, `read_answer` now reads one whole line with `IFS= read -r`. Piped input keeps the
+byte loop, which turns a NUL byte into a refused answer.
+
+- **Refusals still apply.** Each line goes through the same `ask` → `check` → `input_kind` / `secret_kind` path.
+  - A line can't hold a newline.
+  - A NUL can't be typed at a terminal.
+  - Anything typed literally (Ctrl-V ESC, bidi characters, C1 characters) is still refused.
+  - A pasted multi-line block becomes several answers, and each one is checked.
+- **The script never echoes a value.** Refusal lines name only the kind, as before.
+  - Only the terminal's own echo of what the person types shows the input. That was the same with the old byte loop,
+    and the script never asks for a secret.
+- **My own run** in a real pty (util-linux `script`): a GitHub-token-shaped first answer gave
+  `refused: project name: a GitHub token. Nothing was written.` and the prompt came back.
+  - The token appeared only once in the session output: as the terminal's echo of the typed line. It was not in the
+    refusal line, not in any file, and not in `PROJECT_CONTEXT.md`.
+  - The remaining answers completed the bootstrap: exit 0, exactly the 4 targets modified.
+- **Empty answer at a terminal (Ctrl-D or Enter):** the question is asked again, while piped input still exits 1 at
+  its end. Ctrl-C at a prompt quits before anything is written (no trap is set yet).
+
+### Restoring files on a signal
+
+`trap 'die "interrupted"' INT TERM HUP` is set before the first temp file is written.
+
+- **How `die` restores:** `RENAMED` counts the renames.
+  - `RENAMED` is raised before each `mv`. Putting back a target that wasn't replaced yet is harmless: every backup
+    link exists before the first rename.
+  - `die` first ignores further signals, so it can't run twice.
+  - It puts back the first `RENAMED` targets with `ln -f` from their backups, then removes the temps and backups.
+  - If a put-back fails, the backup is kept and its name is printed.
+- **After the last rename:** signals are ignored while the backups are removed, then the default handlers return.
+  - So a signal at any point before the last rename either restores every file or names the kept backups.
+  - A signal after the last rename is ignored and does not change the finished result.
+- **A failed rename** now uses the same `die` path.
+- **Tests:** SIGTERM during each of the 4 renames leaves every file unchanged, with no temp or backup left.
+
+### Other script changes
+
+- **Missing target:** a missing `PROJECT_CONTEXT.md` is now refused as "not a regular file inside this repo"
+  instead of "already bootstrapped".
+- **Q5 removal:** the result is checked, and a failed removal is reported instead of being claimed.
+- **bash version:** the minimum is now 4.3, needed for `local -n`.
+- **Unchanged security rules:** no new command, no network tool, no `eval`/`source`, no `.env*`.
+
+### README changes
+
+- **Step 2:** adds the `gh` CLI, needed for `bootstrap-check`.
+- **Step 6 and "Production auth settings":** how to run `prod-auth.mjs`.
+  - Use PowerShell or cmd, because Git Bash can't hide the input.
+  - The project ref is kept out of files and chats.
+  - A personal access token is made just before the run, pasted only at the hidden prompt (never as an argument, in a
+    file or in a chat), and revoked after every run.
+  - The drift-role password is typed, never saved.
+- **Assessment:** this is safe guidance. No secret value or owner value appears, and the export's deny list, shape
+  scan and gitleaks pass over it (export of `230eb5f`: PASS).
+
+### F16 decision
+
+The person accepted the CLI-default `expected` values (`tasks/decisions/2026-12-04-4ib2-f16-cli-defaults.md`). This
+matches the gate's analysis: a wrong `expected` value makes prod-auth REFUSE, and `target` values and
+`ALLOWED_KEYS` are unchanged. The decision says to revisit before any sale of the template.
+
+### Tests at 230eb5f
+
+`bash scripts/db-lock.sh run -- npx vitest run tests/integration/bootstrap-new-project.test.ts` with real gitleaks
+8.30.1 on `PATH`: **436/436 passed, and the file passed**. This includes the pty test: util-linux `script` is
+installed here, and the test is required in CI.
+
+- **L1 is fixed:** `afterAll` has `TIMEOUT`, and an `afterEach` removes each copy of the tree.
+- `export-template.test.ts` was not re-run: its inputs (export script, manifest, checks, gitleaks config) did not
+  change after `97ae11f`, where it passed 227/227.
+
+**Open items: none.** Info items 2-4 above still stand: the GitHub plan note to confirm before 4id, the 4ib-3 template
+`prod-auth.test.ts` pins, and the private-copy gate until 4ic. Info 1 (no signal trap) is fixed.
