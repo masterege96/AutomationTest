@@ -499,3 +499,69 @@ framework security fix (for example a gate-check bypass) reaches only new custom
 Every applicable row in section 2 has a control, an owner and an abuse test. The brief is safe to build when F1-F16
 and F18 are in the brief (or in the 4ia-4ie sub-briefs that copy its ACs), and D6 is answered before 4id. Security
 re-reads the 4ic diff against section 4 T8 at its gate.
+
+## 10. Brief re-read after the fold-in and the "template repo public" decision (2026-12-04)
+
+Brief re-read: CHANGES NEEDED
+
+Read: `tasks/4i/TASK_BRIEF.md` at `cacd050` (all) and `tasks/decisions/2026-12-04-4i-template-public.md`. F1-F18,
+D1-D6 and R1-R6 are folded in faithfully (checked AC by AC against section 5). What remains comes from the public
+decision and from one live check that can't be done on the person's plan.
+
+### What the public decision changes in this model
+
+- **D1:** moot, as the brief says. **D6:** answered. **F13/AC-G5:** unchanged and now possible without a paid plan.
+- **D4 / forking / read collaborators:** a public repo is always forkable and its PRs, branches and Actions logs are
+  world-readable. Nothing secret is in them (no environment, no secret in the template repo; CI uses only the local
+  stack's fixed demo keys, masked). The provenance data in release PR bodies (source sha, tree id) is public, which is
+  fine (D3 already accepts the sha).
+- **Outsiders can open PRs to the template repo.** `ci.yml` runs on them with a read-only token and no secret (safe).
+  `gate.yml` (`pull_request_target`) would also run on them: `gate-run` is read-only, but `gate-open`/`gate-report`
+  name `environment: merge-gate`, and GitHub auto-creates that environment with all branches allowed (T12). Same for
+  `drift.yml` -> `production` on its nightly run. Not a path to `main` (rulesets + provenance hold), but it leaves
+  unprotected environments in the repo that customers copy from and invites a later "add the secret there" mistake.
+  So disabling `gate` and `drift` in the template repo moves from housekeeping to a step **before** the switch (G2).
+- **New residual R7 (look-alike templates).** Anyone can fork the public template, change it and offer the fork. The
+  gate in a customer's copy protects only changes after the copy. Customers should copy only from the canonical repo;
+  the version file's source sha lets anyone compare against the public AutomationTest. Accepted; README sentence (G4).
+- **Window before the rulesets.** The Claude GitHub App already has access to the still-private, unprotected repo
+  (since 12:11Z). "Agents push nothing until the rulesets exist" is a rule, not a control. Anything pushed in that
+  window (a branch, a tag, a webhook, a deploy key) would become public and could outlive the rulesets. AC-G5 should
+  prove the repo is still empty before the first publish (G3).
+- **The live proof of the private-repo fetch (AC-E6 inside AC-G3) assumes a private throwaway repo with the full
+  gate set up.** The person chose "public" instead of a paid plan, so a private throwaway repo can't have branch
+  protection or environments, so bootstrap-check can't PASS there and the App jobs can't run. The fetch itself needs
+  neither: `gate-run` uses only the job's `GITHUB_TOKEN` and runs in a free private repo. The check must be split (G1).
+- R1-R6 unchanged. R4 now matters more (the account behind a public supply chain); 2FA stays assumed.
+
+### Gaps and the exact wording the brief needs
+
+- **G1 (AC-G3 and AC-E6).** Replace AC-G3 with: "**AC-G3:** (a) Given a **public** throwaway repo made from the
+  template by the person, When the README checklist is followed, Then `bootstrap-check.sh` ends `PASS` and a throwaway
+  PR gets the App `merge-gate` check. (b) Given a **private** throwaway repo made from the template (a free plan is
+  enough), When a PR is opened, Then the `gate-run` job's log shows the PR-head fetch succeeding, contains no token,
+  and shows `gate-check.sh` judging the PR (PASS or FAIL); `gate-open`/`gate-report` and bootstrap-check are not part of
+  (b). Results recorded in `tasks/4id/live-checks.md`." Replace AC-E6's text with: "**AC-E6 (F8; live, AC-G3 (b)):**
+  In a private throwaway repo, a PR's `gate-run` log shows the fetch succeeding and contains no token, and
+  `gate-check.sh` judges the PR." Add residual "**R8:** a private customer copy with a paid plan is never proven end to
+  end by us: the fetch is proven in a private repo (AC-G3 b), the App check in a public one (AC-G3 a)."
+- **G2 ("The person's steps" 1 and Q5).** In step 1, replace "switch the repo to **public** (Q1/D6, decided
+  2026-12-04), then set" with: "first, while it is still private: Actions > disable the `gate` and `drift` workflows;
+  Settings > Actions > General: Workflow permissions 'Read repository contents', 'Allow GitHub Actions to create and
+  approve pull requests' off, fork pull request workflows 'Require approval for all external contributors'; Settings >
+  Environments: none exist (delete any). Then switch the repo to **public** (Q1/D6, decided 2026-12-04), then set".
+  In Q5, replace "Disabling the `gate` and `drift` workflows there is housekeeping, not a control." with: "Disabling
+  the `gate` and `drift` workflows there is done before the repo goes public (it stops outsider PRs and the nightly
+  run from auto-creating unprotected `merge-gate` / `production` environments); it is hygiene, not the control for
+  `main`." In step 2, drop "Disabling the `gate` and `drift` workflows there is housekeeping only (Q5)."
+- **G3 (AC-G5).** Append to AC-G5: "Before the first publish PR, the repo is shown to be as the person left it: public,
+  no branch other than an empty default (or none), no tags, no environments, no Actions secrets or variables, no deploy
+  keys, no webhooks (`gh api` reads of `repos/<template>`, `/branches`, `/tags`, `/environments`, `/actions/secrets`,
+  `/actions/variables`, `/keys`, `/hooks`; the person reads those git-release can't). Anything else found stops 4id and
+  goes to security."
+- **G4 (AC-B8, README).** Append to AC-B8: "and a 'Where to copy from' line: copy only from the canonical template
+  repo; the version file names the source commit, so a copy can be compared with the source (R7)."
+- **G5 (Security rows, residuals).** Append to the residuals bullet: "R7 look-alike forks of the public template; R8
+  private customer copies proven only in parts (AC-G3)." In "Gate integrity", replace "(AC-E1-E4)" with "(AC-E1-E7)".
+- **Note (not security):** the Orchestrator handoff line "ask the person for the Claude GitHub App access to
+  `agent-team-framework` before 4id" is stale (access exists since 12:11Z); product-spec may drop it.
