@@ -120,6 +120,6 @@ your computer, run only the test files a change touches, one test job at a time,
 - **License:** none is included: all rights reserved by the framework's author. Ask before using it beyond your own
   project.
 - **History:** comments in scripts, workflows and tests cite tasks of the framework's own development (e.g. "task
-  4f"); that history isn't included. Where `ORCHESTRATOR.md` mentions a frozen archive `tasks/lessons.md` or
-  `tasks/decisions.md` "if the project has one", a new project has none: lessons go into `tasks/<id>/lessons.md`,
-  decisions into `tasks/decisions/`.
+  4f"); that history isn't included. Where `ORCHESTRATOR.md` mentions the frozen archives
+  `tasks/lessons.md` and `tasks/decisions.md` (archive files, "if the project has one"), a new project has none:
+  lessons go into `tasks/<id>/lessons.md`, decisions into `tasks/decisions/`.

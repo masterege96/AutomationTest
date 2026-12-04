@@ -146,7 +146,7 @@ beforeAll(() => {
 
 afterAll(() => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
-});
+}, TIMEOUT); // the scratch tree holds many exported copies; removing it can take over 10 s on a loaded CI runner
 
 // ---------- helpers ----------
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
