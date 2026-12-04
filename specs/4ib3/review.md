@@ -1,6 +1,49 @@
-Result: CHANGES_REQUESTED
+Result: APPROVE
 
 # Code review: task 4ib3 (slice 4ib-3: template CI job, placeholder app, template configs), PR #40
+
+## Round 2 (head 1f53452; daf172e adds only `specs/4ib3/security-gate.md`)
+
+- Reviewer: code-reviewer, fresh context.
+- Range reviewed: `22153c2..1f53452`, one devops-cicd commit.
+- Changed files: `tests/integration/db-lock.test.ts`, `.github/workflows/template.yml`,
+  `templates/template-repo/README.md`, `tasks/4i/TASK_BRIEF.md` and `tasks/4ib3/TASK_BRIEF.md`. All are in the
+  allowed paths. `db-lock.test.ts` is now listed in the sub-brief.
+
+### What I ran
+
+- **CI on `1f53452`:** `template-export` (job 145409262106), `verify`, `db-check` and `secrets` all succeeded.
+  `merge-gate` fails until this file is committed.
+- **`template-export` log:**
+  - Both exports give the same tree id `a747b809...`, then `export: PASS`.
+  - The skeleton and bootstrap steps pass.
+  - In the exported tree, `verify.sh` ends **`PASS 20/20 (0 skipped)`**. That includes:
+    - `npm run test` (the exported `tests/integration/**`, AC-B9)
+    - `database tests (supabase test db)`
+    - `npm run test:e2e`, `npm run build`, and "client bundle has no server secrets" (AC-B11)
+- **Local test:** `bash scripts/db-lock.sh run -- npx vitest run tests/integration/db-lock.test.ts` gives 65/65 here,
+  on the pilot side.
+
+### Round 1 findings
+
+| # | Status | How |
+|---|--------|-----|
+| 1 (blocker) db-lock.test.ts in the template | fixed | `IN_TEMPLATE` keys on `TEMPLATE_VERSION`, as `prod-auth.test.ts` and `gate-app.test.ts` do. In the template, the fixture adds a trivial `tests/e2e/qa-guard.spec.ts`. Without the lock, Playwright refuses with the lock message and never lists the spec. With the lock, there is no lock message, exit 0, and `Total: 1 test in 1 file`. The static check now holds in both repos: the guard exists, comes before `export default defineConfig(`, and comes before every other `process.env` read. The template must have no `REQUIRED` block, and the pilot keeps its `REQUIRED` order assertion. The pilot's assertions are unchanged, so the template branch adds checks and weakens none. CI proves it: `template-export` is green. |
+| 2 (nit) F16 decision item 2 | fixed | A Handoff note in `tasks/4i/TASK_BRIEF.md` says item 2 no longer applies. The decision file itself is not edited. |
+| 3 (nit) pipefail | fixed | The export step starts with `set -o pipefail`. |
+| 4 (note) no CSP in the template | addressed | The template README ("Your copy", Placeholder app) says it sends no Content-Security-Policy and that the first threat model must add one before the first real page. |
+
+### New findings (round 2)
+
+None.
+
+All ACs are met: B9 and B11 by the green `template-export` run, B10 by the workflow and its mutation tests, and the
+dependency set unchanged. No blocker or should-fix is open.
+
+---
+
+## Round 1 (head 74bc086, commit 22153c2): Result was CHANGES_REQUESTED
+
 
 - Reviewer: code-reviewer, fresh context (ORCHESTRATOR.md 3a). Round 1.
 - Head reviewed: `74bc086` on `feat/4ib3-template-ci`. `a0809e6` (security gate) adds only
@@ -10,7 +53,7 @@ Result: CHANGES_REQUESTED
 - Judged against: `tasks/4ib3/TASK_BRIEF.md` (AC-B9, B10, B11, dependency set), and the devops-cicd 4ib-3 contract,
   the qa-test 4ib-3 entry and the devops-cicd merge/ports entry in `tasks/4i/TASK_BRIEF.md`.
 
-## What I ran
+### What I ran
 
 - **CI on `74bc086`:** `template-export` and `verify` were cancelled (concurrency) by the security push.
 - **CI on `a0809e6`** (same code):
@@ -38,7 +81,7 @@ Result: CHANGES_REQUESTED
     edge inspector stays at 8083, which is below the ephemeral range.
   - The move is complete, and CI's `supabase start` passed on these ports in three jobs.
 
-## AC status
+### AC status
 
 | AC | Status | Evidence |
 |----|--------|----------|
@@ -47,7 +90,7 @@ Result: CHANGES_REQUESTED
 | B11 | blocked by B9 | The build writes a bundle and the bundle scan passes in CI, but `verify.sh` ends `FAIL 1/20` because of B9. |
 | Dependency set | met | `package.json` and the lockfile are unchanged and G. The list and the reason are in the Handoff. |
 
-## Findings
+### Findings
 
 1. **blocker:** the template's `verify.sh` fails because the exported `db-lock.test.ts` still pins the pilot's
    Playwright env-var check (AC-B9, AC-B11).
@@ -96,7 +139,7 @@ Result: CHANGES_REQUESTED
    pilot's is in `proxy.ts`, which is P. `next.config.ts` says the project's first threat model designs the CSP.
    Security's gate decides whether the placeholder needs one. Not a code-review blocker.
 
-## Merge resolutions (from main `f315329` at `9b06a98`)
+### Merge resolutions (from main `f315329` at `9b06a98`)
 
 - **Template `auth.json`:** `git diff origin/main HEAD` on the file shows only this branch's intended edits:
   - doc links without `https://` (prod-auth AC1 forbids URLs in the file)
@@ -108,7 +151,7 @@ Result: CHANGES_REQUESTED
   terminal tests, SIGTERM, `afterEach`) is intact.
 - **The other merged files** come from main unchanged.
 
-## Template-only test branches (still asserting)
+### Template-only test branches (still asserting)
 
 - **`prod-auth.test.ts`:** in the template, AC2 runs `expectTemplateAuth(FILE)` (16 keys, targets, units, CLI paths,
   `TEMPLATE_EXPECTED`, sources, and `checklist` = the README pointer). Only AC6's pilot checklist pins are skipped.
@@ -116,12 +159,12 @@ Result: CHANGES_REQUESTED
   file. qa-test showed that removing `TEMPLATE_VERSION` makes 45 tests fail.
 - **`gate-app.test.ts` TM1:** an exact workflow list on each side.
 
-## Scope
+### Scope
 
 Every changed path is in the brief's allowed paths or under `tasks/**`. This repo's app, `next.config.ts`,
 `playwright.config.ts` and `package.json` are unchanged; the first two become P. No new dependency.
 
-## Next
+### Next
 
 qa-test (with the brief's allowed paths extended) fixes finding 1. Then `template-export` must be green on the new
 head, and security and code-reviewer run again (round 2 of max 2).
