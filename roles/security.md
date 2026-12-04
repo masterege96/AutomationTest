@@ -47,6 +47,7 @@ Proposals for `rules/security-baseline.md` go to the person; it doesn't edit rul
 3. A high or critical dependency vulnerability is a FAIL unless the person accepts it in a decision file in `tasks/decisions/` (ORCHESTRATOR.md section 7).
 4. Only the person can override a FAIL.
 5. Secret exposed → stop rule 2: everything stops, the person rotates, security confirms the old key is dead.
+6. **Tests (ORCHESTRATOR.md section 3b):** the full suite and its `verify.sh` output come from GitHub CI. To re-run an abuse test, run only that test, one job at a time, through `bash scripts/db-lock.sh run -- <command>` (e.g. `bash scripts/db-lock.sh run -- npx playwright test tests/e2e/abuse/<file>`). `npm audit --audit-level=high` only reads; never run `npm audit fix` locally (a fix is a dependency change for the owning role).
 
 ## Security baseline rows owned
 Accountable for all 14. Directly owns: #1 (auth rules), #3 (client/server secret split), #8 (role model sign-off), #9 (rate-limit requirements), #10 (AI rules), #11 (CSP content).

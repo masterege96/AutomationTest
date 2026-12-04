@@ -35,19 +35,26 @@ Every version in `package.json` is exact (`.npmrc` has `save-exact=true` and `en
 | Dev server | `npm run dev` |
 | Typecheck | `npm run typecheck` |
 | Lint | `npm run lint` |
-| Unit/integration tests | `npm test` |
-| End-to-end tests | `npm run test:e2e` (Playwright, Chromium only; builds and starts the app itself; needs the local stack env, see the devops-cicd Handoff in `tasks/3/TASK_BRIEF.md`) |
+| Unit/integration tests (only the files a change touches) | `bash scripts/db-lock.sh run -- npx vitest run <files>` |
+| End-to-end tests (only the files a change touches) | `bash scripts/db-lock.sh run -- npx playwright test <files>` (Playwright, Chromium only; builds and starts the app itself; needs the local stack env, see the devops-cicd Handoff in `tasks/3/TASK_BRIEF.md`) |
 | Build | `npm run build` |
 | Start local DB | `npx supabase start` |
-| Reset local DB from migrations | `npx supabase db reset` |
-| DB tests | `npx supabase test db` |
+| Reset local DB from migrations | `bash scripts/db-lock.sh run -- npx supabase db reset` |
+| DB tests | `bash scripts/db-lock.sh run -- npx supabase test db [<files>]` |
 | Generate DB types | `npx supabase gen types typescript --local > types/database.ts` |
-| SQL lint | `npx supabase db lint` |
+| SQL lint | `bash scripts/db-lock.sh run -- npx supabase db lint` |
 | New migration | `npx supabase migration new <what>` |
-| Done gate | `bash scripts/verify.sh --brief tasks/<id>/TASK_BRIEF.md` |
+| Done gate (GitHub CI only) | `bash scripts/verify.sh --brief tasks/<id>/TASK_BRIEF.md`, run by CI's `verify` job on the draft PR |
 | Phase 0 gate | `bash scripts/bootstrap-check.sh` |
 
 Use `npx supabase` so the pinned CLI from `node_modules` runs, not a global install.
+
+The full suite (`scripts/verify.sh`, `npm test`, `npm run test:e2e` with no files) runs only on GitHub CI
+(`ORCHESTRATOR.md` section 3b; decision `tasks/decisions/2026-11-26-4h-full-suite-on-ci-only.md`). On the PC or the
+agent machine, run only the tests a change touches, one test job at a time, each through
+`bash scripts/db-lock.sh run -- <command>`. Plain `npm test` and `npm run test:e2e` fail outside `db-lock.sh run`
+(guards in `vitest.config.ts` and `playwright.config.ts`). `bash scripts/db-lock.sh status` shows who holds the lock.
+`bash scripts/db-lock.sh restart-stack` restarts the local stack from this worktree. Never run `npm audit fix` locally.
 
 ## Conventions
 

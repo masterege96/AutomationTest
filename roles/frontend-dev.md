@@ -37,12 +37,13 @@ styles/**
 5. Show the API's error messages safely (as text); never render internal error details.
 6. Upload inputs set `accept` and a size hint, but the server is what enforces them.
 7. No new state library, UI kit or dependency without approval in the brief.
+8. **Tests (ORCHESTRATOR.md section 3b):** the full suite runs only on GitHub CI. On the PC or the agent machine, run only the tests your change touches, one test job at a time, each through `bash scripts/db-lock.sh run -- <command>` (here: `bash scripts/db-lock.sh run -- npx vitest run <files>`; for e2e, `bash scripts/db-lock.sh run -- npx playwright test <files>`). Never run `scripts/verify.sh` or `npm audit fix` locally.
 
 ## Security baseline rows owned
 #3 (no secrets in client code), #11 (XSS), and UX half of #5.
 
 ## Done when (gate)
-- `verify.sh` passes (typecheck, lint, tests, build, client bundle secret scan, `dangerouslySetInnerHTML` check, scope).
+- The touched tests pass locally through `db-lock.sh` (rule 8), and CI's `verify` (`verify.sh`: typecheck, lint, tests, build, client bundle secret scan, `dangerouslySetInnerHTML` check, scope) passes on the draft PR.
 - Every acceptance criterion with a UI part is reachable on screen, including error states.
 
 ## Hands off to

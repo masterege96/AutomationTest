@@ -55,7 +55,7 @@ BACKLOG → SPEC_READY → IN_PROGRESS → IN_REVIEW → VERIFYING → DONE
 | `BACKLOG` | Idea or request, not specified | anyone | — |
 | `SPEC_READY` | Brief, schema design and threat model exist | orchestrator | Phase 0 gate green; brief has acceptance criteria; `schema.md` and `threat-model.md` exist if the task touches DB or auth |
 | `IN_PROGRESS` | A builder is working | orchestrator | Builder role assigned; worktree and branch named in the brief |
-| `IN_REVIEW` | Build is finished | the builder | `verify.sh` green on the branch, summary line in the brief's Handoff |
+| `IN_REVIEW` | Build is finished | the builder | The touched tests pass locally (section 3b); GitHub CI (`verify`, `db-check`, `secrets`) green on the branch's draft PR; CI's `verify.sh` summary line in the brief's Handoff |
 | `VERIFYING` | Merged, waiting for production proof | orchestrator | Security gate PASS, review APPROVE, required CI checks green, PR merged |
 | `DONE` | Proven in production | orchestrator only | `post-deploy.md`: migrations in production history, drift check green, feature tested as a real user |
 | `BLOCKED` | Can't continue without something | any role | A `Blocked` entry: what's missing, who must provide it |
@@ -68,11 +68,22 @@ word first, optionally followed by a note, e.g. `VERIFYING (the person: ...)`.
 ## 3a. Merge approval
 
 GitHub's required review count on `main` is **0**. Approval is the required
-**`merge-gate`** check from `.github/workflows/gate.yml`. It runs on
-`pull_request_target`, so the workflow and `scripts/gate-check.sh` come from `main`;
-the PR's commit is only fetched and read with git, never checked out or executed.
-A PR therefore can't edit the gate that judges it (open residual risk: a PR-defined
-job with the same check name, S14, task 4c; see `tasks/lessons.md` L11).
+**`merge-gate`** check. Only the GitHub App's check counts: the App
+`automationtest-merge-gate` (app id 6043332), pinned to `merge-gate` in branch protection
+(task 4ca). `.github/workflows/gate.yml` from `main` posts it. Its job `gate-run` judges
+the PR with `scripts/gate-check.sh` (this job was named `merge-gate` until task 4cb).
+Its jobs `gate-open` and `gate-report` post the result as the App check. A check named
+`merge-gate` from any other source does not count: not a GitHub Actions job (app 15368),
+not a commit status, not another app. gate-check also FAILs a PR whose workflows add a
+job with a reserved name or could use the App's token (rules S14-A and B1-B4 in its
+header; B4 is the App rule).
+
+gate.yml runs on `pull_request_target`, so the workflow and `scripts/gate-check.sh` come
+from `main`; the PR's commit is only fetched and read with git, never checked out or
+executed. A PR therefore can't edit the gate that judges it. The remaining risks are
+listed as R1-R6 in the header of `scripts/gate-check.sh` (details in `specs/4ca/` and
+`specs/4cb/`; history in `tasks/lessons.md` L11 and
+`tasks/4r/lessons.md`).
 It always judges against `main` and fails for any other base. It passes only when, for the task
 named by the branch (`<type>/<id>-<name>`):
 
@@ -103,13 +114,15 @@ named by the branch (`<type>/<id>-<name>`):
   When the label time or the push times can't be read, the gate fails (fail closed).
 
 Branch protection on `main`: PR required, 0 approvals, required checks `verify`,
-`db-check`, `secrets`, `merge-gate`, and **"Do not allow bypassing the above settings"
-on** (admins included).
+`db-check`, `secrets` (source: GitHub Actions, app 15368) and `merge-gate` (source: the
+App, app id 6043332), and **"Do not allow bypassing the above settings" on** (admins
+included).
 
 **A PR with merge conflicts gets no CI run** (`tasks/lessons.md` L19, L16). While a
 PR is `CONFLICTING`, GitHub starts no `pull_request` workflow runs, so `verify`,
 `db-check` and `secrets` don't run and only `merge-gate` (`pull_request_target`)
-does. A label change on such a PR doesn't produce a CI run either. `gh run rerun`
+does (gate.yml, which posts the App's `merge-gate` check). A label change on such a PR
+doesn't produce a CI run either. `gh run rerun`
 re-uses the old run's event payload (the old labels), so it can't pick up a new
 label. To re-evaluate, resolve the conflict by merging `main` into the branch (the
 push starts a fresh run). Merging `main` before running the gates is recommended only
@@ -123,6 +136,35 @@ the other open PRs for conflicts.
 builder's, and never each other's. They read the repo and the brief, not the builder's
 conversation.
 
+## 3b. Running tests: full suite on CI only
+
+The person decided this on 2026-11-26
+(`tasks/decisions/2026-11-26-4h-full-suite-on-ci-only.md`). It applies to every role
+and to the orchestrator.
+
+- The full suite runs only on GitHub CI: `scripts/verify.sh` in the `verify` job, plus
+  `db-check` and `secrets`, on a draft PR. Don't run `scripts/verify.sh` on the PC or
+  the agent machine. "`verify.sh` passes on your branch" (AGENT_RULES 20, the role
+  contracts) means CI's `verify` run on the branch's draft PR.
+- On the PC or the agent machine, run only the tests a change touches. Run one test job
+  at a time, across all worktrees and agents.
+- Run each local test job through the local test lock, `scripts/db-lock.sh`:
+  - Vitest: `bash scripts/db-lock.sh run -- npx vitest run <files>`
+  - Playwright: `bash scripts/db-lock.sh run -- npx playwright test <files>`
+  - DB tests: `bash scripts/db-lock.sh run -- npx supabase test db <files>`
+  - DB reset: `bash scripts/db-lock.sh run -- npx supabase db reset`
+  - Restart the local stack from this worktree: `bash scripts/db-lock.sh restart-stack`
+
+  Plain `npm test`, `npm run test:e2e`, `npx vitest` and `npx playwright test` fail
+  outside `db-lock.sh run` (guards in `vitest.config.ts` and `playwright.config.ts`).
+  `bash scripts/db-lock.sh status` shows who holds the lock. A second job waits up to
+  `DB_LOCK_WAIT_SECONDS` (default 600), then stops with "database busy".
+- Never run `npm audit fix` locally. A dependency change goes through its owner and the
+  brief (AGENT_RULES 8, `roles/README.md`).
+- GitHub's run (`verify`, `db-check`, `secrets`) must pass on the final head before any
+  merge. A PR is ready for the person's label only then, with both gate files
+  committed after the last code change.
+
 ## 4. Bounce-back rules
 
 Send the task back instead of guessing:
@@ -131,7 +173,7 @@ Send the task back instead of guessing:
 |---------|--------------|-------|
 | Brief ambiguous or missing acceptance criteria | product-spec | `BLOCKED` |
 | Builder needs a change outside its allowed paths | owning role (new sub-task) | `BLOCKED` |
-| `verify.sh` fails | the builder whose files fail | `IN_PROGRESS` |
+| `verify.sh` fails (CI's `verify` job) | the builder whose files fail | `IN_PROGRESS` |
 | A test fails | the role that owns the failing code (not qa-test, unless the test is wrong, which qa-test decides) | `IN_PROGRESS` |
 | Security gate FAIL | the owner listed in the failing baseline row | `IN_PROGRESS` |
 | Review: changes requested | the builder | `IN_PROGRESS` |
