@@ -1228,6 +1228,42 @@ updated in place (`--hash`, exit 3, kinds, globs, `host`, gitleaks config, owner
   `P tests/integration/bootstrap-new-project.test.ts` confirmed.
 - **Verified:** `bootstrap-new-project.test.ts` 431/431 through `db-lock.sh run`.
 
+### qa-test, 2026-12-04 (slice 4ib-3: template.yml, placeholder app, template branches)
+
+- **New:** `tests/integration/template-workflow.test.ts` (33 tests; P in the manifest, line added; sub-brief allowed
+  paths gain it). template.yml rules are one function checked on the real file (no problem) and on 21 one-rule
+  mutations (each must be reported): `pull_request` only, workflow `contents: read` and no job permissions, one job
+  `template-export` (no reserved id/name), timeout, no `environment:`, no `secrets.`/token, no artifact or cache action,
+  every action pinned to a 40-hex SHA with a version comment and the same SHA as ci.yml, one checkout of the PR head
+  sha with `persist-credentials: false`, no `${{ }}` in `run:`, no push/`gh`/curl/wget, `rm -rf` and export targets
+  only under `$RUNNER_TEMP`, two exports into two dirs plus `diff -r` of them, every later step in
+  `${{ runner.temp }}/template`, order export -> bootstrap (stdin `/dev/null`) -> verify.sh (`CI=true`), no
+  `continue-on-error`, no step `if:` but `always()` on supabase stop; the job's tasks skeleton list equals the
+  manifest's T outputs under `tasks/`. Template app: `next.config.ts` keeps the pilot's 5 headers with equal values on
+  `/(.*)`, adds none, no pilot settings; `app/layout.tsx`/`app/page.tsx` are the only app T outputs, import only
+  next/react, no supabase, fetch, cookies/headers, env, server actions, fonts, scripts, URLs or forms; the smoke spec
+  checks status, h1 and the 4 headers; `playwright.config.ts` shares the pilot's lock guard byte for byte and, with
+  comments and the REQUIRED block dropped, the same code.
+- **Tightened (devops' test changes):** `gate-app.test.ts` TM1: the workflow list is exact on each side (4 here
+  incl. `template.yml`, 3 in an exported tree), instead of ignoring `template.yml` everywhere. `prod-auth.test.ts`:
+  F16 fails here if the T source is missing (was a silent return); the template branch requires each `not_managed`
+  checklist to be `README: Production auth settings` (AC6's pins are skipped there, so nothing checked it).
+  `bootstrap-new-project.test.ts` (devops' one-line regex): the optional `https://` let any `xsupabase.com/docs/...`
+  pass and still allowed a URL; now the host must start at a boundary and no source may hold `://` or a look-alike
+  `supabase.com` host.
+- **Exported tree (manual, real gitleaks 8.30.1):** export of this commit PASS; in it, `prod-auth.test.ts` 246/246 and
+  `gate-app.test.ts` 281/281. Negative controls there: an `expected` changed -> AC2 fails; a checklist changed to
+  "see the dashboard" -> AC2 fails (passed before this change); `TEMPLATE_VERSION` removed -> 45 fail (the template
+  branch is what makes them pass, they don't skip); an extra workflow -> TM1 fails.
+- **Verified here (db-lock, one at a time):** template-workflow 33/33, gate-app 281/281, prod-auth 246/246,
+  bootstrap-new-project 431/431, export-template 207/207 (manifest changed). eslint clean. No bug in the build.
+- **Notes for security / devops (not failing tests):** (1) the template ships no Content-Security-Policy (the pilot's
+  is in `proxy.ts`, P); baseline row 11 lists a CSP header: security to say whether the placeholder app needs one.
+  (2) template.yml compares the two exports with `diff -r` only (modes and the two printed tree ids aren't compared;
+  AC-B10 doesn't require B7). (3) the export step pipes into `grep` under the default `bash -e` (no pipefail); a
+  failed second export still fails the step (no tree line, then `diff -r`). (4) qa-test's 4ib-1 round-2 commit
+  07d5550 (controls for the round-1 fixes) is on `feat/4ib-template-export` but not merged into this branch yet.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
