@@ -7,8 +7,11 @@
 #   host <name>            a *.supabase.co(m) or *.vercel.app host the shape scan allows (no project's own host)
 #   hash <sha256>          a value that must not be written in this public repo either, as
 #                          `printf '%s' '<value>' | node scripts/export-template.mjs --hash` prints it;
-#                          compared with every word, host name and e-mail address of the tree and every run of
-#                          2-3 words (a value with spaces, e.g. a real name, is hashed as its words joined by one space)
+#                          compared with every word, 2-3 word run, e-mail, host name and parent domain of a host
+#                          in the tree (so a hashed host also catches its subdomains). Both sides are folded the
+#                          same way (case, accents and Unicode forms ignored). One e-mail, host or word is hashed
+#                          whole; anything else as 1-3 words joined by one space (Jean-Luc -> "jean luc"). A URL is
+#                          refused: hash its host name.
 #   binary <blob> <path>   a reviewed non-text file, by its git blob id
 deny masterege96
 deny AutomationTest

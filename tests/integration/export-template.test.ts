@@ -702,7 +702,7 @@ describe("export-template: AC-B1 fail closed on classification (F2)", () => {
   );
 
   it(
-    "CONTRACT: a classification failure with an existing empty out dir removes it (on exit 1 <out-dir> does not exist)",
+    "a classification failure with an existing empty out dir removes it (on exit 1 <out-dir> does not exist)",
     () => {
       const fx = fixture("", "", { "lib/new.ts": "x\n" });
       const out = tempDir("export-empty-");
@@ -1216,7 +1216,7 @@ describe("export-template: AC-B5 (c) hashed deny entries and --hash", () => {
   }, TIMEOUT);
 
   it(
-    "BUG CANDIDATE: a hashed two-word value (a person's real name, as the handoff plans) is found in the tree",
+    "a hashed two-word value (a person's real name, as the handoff plans) is found in the tree",
     () => {
       const hashLine = run(ROOT, ["--hash"], { input: "Jane Doe" }).out;
       expect(hashLine).toBe(`hash ${sha256("jane doe")}\n`);
@@ -1614,4 +1614,164 @@ describe("export-template: the export's own files are never exported (devops-cic
     const r = exportFx(fixture(`${line}\n`));
     expectFail(r, [`not exportable: ${path}`], "classify");
   }, TIMEOUT);
+});
+
+// =====================================================================================================
+// devops-cicd, after the 4ib-1 security gate and code review (round 1).
+describe("export-template: the gitleaks config is the full default rule set, with no global allowlist", () => {
+  it("has no [extend], no top-level [allowlist] or [[allowlists]], and only [[rules]] and [[rules.allowlists]] tables", () => {
+    const tables = REAL_GITLEAKS_CFG.split("\n").filter((l) => /^\s*\[/.test(l)).map((l) => l.trim());
+    expect(tables.filter((t) => t !== "[[rules]]" && t !== "[[rules.allowlists]]")).toEqual([]);
+    expect(REAL_GITLEAKS_CFG).not.toMatch(/^\s*(?:\[extend\]|\[allowlist\]|\[\[allowlists\]\]|useDefault)/m);
+    expect(tables.filter((t) => t === "[[rules]]").length).toBeGreaterThanOrEqual(200);
+    expect(REAL_GITLEAKS_CFG).toContain('id = "aws-access-token"');
+  });
+});
+
+describe("export-template: real gitleaks scans the paths gitleaks' default allowlist skips", () => {
+  const realPath = () => `${dirname(realGitleaks)}${delimiter}${process.env.PATH ?? ""}`;
+  const need = () => {
+    if (!realGitleaks && process.env.CI === "true") throw new Error("gitleaks not on PATH in CI");
+    return Boolean(realGitleaks);
+  };
+  const KEYLINE = `aws_key = "${FAKE_KEY}"\n`;
+
+  it.each([
+    ["package-lock.json (in a license field the lockfile check accepts)", "package-lock.json", "",
+      LOCK({ "node_modules/kp": { version: "1.0.0", resolved: "https://registry.npmjs.org/kp/-/kp-1.0.0.tgz", integrity: "sha512-AAAA", license: `aws_key ${FAKE_KEY}` } })],
+    ["a text .svg", "img/logo.svg", "F img/logo.svg\n", `<svg xmlns="http://www.w3.org/2000/svg"><!-- ${KEYLINE} --></svg>\n`],
+    ["a file named gitleaks.toml", "docs/gitleaks.toml", "F docs/gitleaks.toml\n", KEYLINE],
+    ["vendor/", "vendor/github.com/acme/kp/kp.go", "F vendor/github.com/acme/kp/kp.go\n", `package kp\n// ${KEYLINE}`],
+    ["node_modules/", "node_modules/kp/index.js", "F node_modules/kp/index.js\n", `// ${KEYLINE}`],
+  ])("a fake key in %s fails (exit 1)", (_n, path, manifestLine, data) => {
+    if (!need()) return;
+    const r = exportFx(fixture(manifestLine, "", { [path]: data }), "HEAD", { path: realPath() });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(new RegExp(`export: FAIL gitleaks: ${path.replace(/[.]/g, "\\.")}:\\d+ aws-access-token`));
+    expectNoLeak(r, [FAKE_KEY]);
+    expect(existsSync(r.outDir)).toBe(false);
+  }, TIMEOUT);
+
+  it(
+    "a gitleaks fatal error (a broken config in the commit) exits 3, not 1, and removes the out dir",
+    () => {
+      if (!need()) return;
+      const fx = fixture();
+      fx.commit({ "scripts/template/gitleaks.toml": "[[[ not a config\n" });
+      const r = exportFx(fx, "HEAD", { path: realPath() });
+      expect(r.code, r.out).toBe(3);
+      expect(r.out).toContain("export: FAIL gitleaks: failed to run");
+      expect(existsSync(r.outDir)).toBe(false);
+    },
+    TIMEOUT,
+  );
+});
+
+describe("export-template: --hash forms and round trips", () => {
+  const roundTrip = (value: string, text: string) => {
+    const hashLine = run(ROOT, ["--hash"], { input: value }).out; // the line the person adds to checks.txt
+    expect(hashLine).toMatch(/^hash [0-9a-f]{64}\n$/);
+    return exportFx(fixture("F docs/h.md\n", hashLine, { "docs/h.md": text }));
+  };
+
+  it.each([
+    ["a hyphenated name", "Jean-Luc", "jean luc", "by Jean-Luc today\n"],
+    ["a name without spaces", "Jane-Doe", "jane doe", "by Jane-Doe today\n"],
+    ["a three-word name", "Jean-Luc Picard", "jean luc picard", "by jean luc PICARD\n"],
+    ["a dotted capital I", "İlker", "ilker", "by ilker today\n"],
+    ["a lower-case value against a dotted capital I", "ilker", "ilker", "by İLKER today\n"],
+    ["an NFD value", "José", "jose", "by José today\n"],
+    ["an NFC value against NFD text", "José", "jose", "by José today\n"],
+    ["a sharp s (full case folding)", "Straße", "strasse", "at STRASSE 1\n"],
+    ["a host, found as a subdomain", "myproj.example.org", "myproj.example.org", "url https://db.myproj.example.org/x\n"],
+    ["an e-mail", "Jane.Doe@Example.COM", "jane.doe@example.com", "mail JANE.DOE@example.com\n"],
+  ])("%s: --hash hashes the folded form and the planted value fails", (_n, value, form, text) => {
+    expect(run(ROOT, ["--hash"], { input: value }).out).toBe(`hash ${sha256(form)}\n`);
+    const r = roundTrip(value, text);
+    expectFailOnly(r, ["hashed value: docs/h.md"], "checks");
+    expectNoLeak(r, [form]);
+  }, TIMEOUT);
+
+  it.each([
+    ["a sibling host", "myproj.example.org", "url https://notmyproj.example.org/\n"],
+    ["the parent domain only", "myproj.example.org", "url https://example.org/\n"],
+    ["one word of a hashed name", "Jean-Luc Picard", "by Picard\n"],
+  ])("no hit for %s", (_n, value, text) => {
+    expectPass(roundTrip(value, text));
+  }, TIMEOUT);
+
+  it.each([
+    ["a URL", "https://myproj.example.org/x", "hash its host name"],
+    ["a path", "docs/secret", "hash its host name"],
+    ["more than 3 words", "Jean Luc Picard Smith", "at most 3 words"],
+    ["a broken e-mail", "jane@doe", "hash the whole address"],
+    ["only punctuation", "--- ...", "no letters or digits"],
+  ])("--hash refuses %s with exit 2 and a hint, printing no hash line", (_n, value, hint) => {
+    const r = run(ROOT, ["--hash"], { input: value });
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain(hint);
+    expect(r.out).not.toMatch(/^hash [0-9a-f]{64}$/m);
+  }, TIMEOUT);
+});
+
+describe("export-template: an unexpected error removes the out dir", () => {
+  it(
+    "a missing blob in the commit: exit 1, one 'internal error' line, no stack trace, out dir removed",
+    () => {
+      const fx = fixture("F docs/gone.md\n", "", {}, [{ segs: ["docs", "gone.md"], mode: "100644", oid: `${"0".repeat(39)}1` }]);
+      const r = exportFx(fx);
+      expectFailOnly(r, ["internal error"], "checks");
+      expect(r.out).not.toMatch(/\n\s+at |Error:|node:/);
+    },
+    TIMEOUT,
+  );
+});
+
+describe("export-template: shapes in file names", () => {
+  it.each([
+    ["ref", `docs/${REF}.md`],
+    ["supabase host", "docs/abcd1234.supabase.co.md"],
+    ["vercel host", "docs/my-app.vercel.app.md"],
+    ["e-mail", `docs/${GMAIL}.md`],
+    ["github owner", "docs/github.com/someowner/x.md"],
+    ["session link", "docs/claude.ai/code/session_x.md"],
+  ])("a %s in a file name fails as <path>:0", (kind, path) => {
+    const r = exportFx(fixture(`F ${path}\n`, "", { [path]: "clean\n" }));
+    expectFailOnly(r, [`shape ${kind}: ${path}:0`], "checks");
+  }, TIMEOUT);
+});
+
+describe("export-template: code review round 1 nits", () => {
+  it.each([["Specs/x.md"], ["TASKS/x.md"], ["specs/x.md"]])("%s is not an allowed output in any case", (path) => {
+    expectFail(exportFx(fixture(`F ${path}\n`, "", { [path]: "x\n" })), [`output not allowed: ${path}`], "classify");
+  }, TIMEOUT);
+
+  it(
+    "the github owner on an api.github.com/repos/ URL is the real owner",
+    () => {
+      const fx = fixture("F docs/api.md\n", "", { "docs/api.md": "ok\ncurl https://api.github.com/repos/someowner/repo\n" });
+      expectFailOnly(exportFx(fx), ["shape github owner: docs/api.md:2"], "checks");
+      expectPass(exportFx(fixture("F docs/api.md\n", "", { "docs/api.md": "curl https://api.github.com/repos/vitejs/vite\n" })));
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a second valid version line fails with its line number",
+    () => {
+      expectFailOnly(exportFx(fixture("version 1.2.4\n")), [`manifest line ${EXTRA}: version`], "classify");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a P glob a/**/b matches a/b and a/x/y/b, but not a/xb",
+    () => {
+      const fx = fixture("P docs/**/keep.md\n", "", { "docs/keep.md": "x\n", "docs/x/y/keep.md": "x\n" });
+      expectPass(exportFx(fx));
+      const fx2 = fixture("P docs/**/keep.md\n", "", { "docs/xkeep.md": "x\n" });
+      expectFailOnly(exportFx(fx2), ["unlisted: docs/xkeep.md"], "classify");
+    },
+    TIMEOUT,
+  );
 });
