@@ -301,7 +301,7 @@ const SECRETS: [string, string, string][] = [
   ["URL with user only", "ftp://" + "bob" + "@example.com", "a URL with a user name or password"],
   ["postgres://", "postgres" + "://db.example.com/x", "a database connection string"],
   ["postgresql://", "Postgresql" + "://db.example.com/x", "a database connection string"],
-  ["project ref", "qwertyuiop" + "asdfghjklz", "a Supabase project ref"],
+  ["project ref", "qwertyuiop" + "asdfghjklz", "a word of 20 lowercase letters, the shape of a Supabase project ref (reword it)"],
   ["32-char run", "Ab0+/=_-".repeat(4), "a long key-shaped string"],
 ];
 
@@ -775,7 +775,7 @@ describe("AC-C7: bad input refused as in AC-C2 (value never echoed, nothing writ
     expectUnchanged(d);
   });
   it.each([["U+0085 NEL", "A\u0085B"], ["U+009B CSI", "A\u009B31mB"]])(
-    "BUG CANDIDATE: a C1 control (%s) is refused in the C locale too",
+    "a C1 control (%s) is refused in the C locale too",
     (_l, v) => {
       const d = work();
       const r = run(d, [...NI, ...flags({ ...GOOD, name: v })], { lcAll: "C" });
@@ -1063,7 +1063,7 @@ describe("AC-C3 (F10): unsafe targets stop the script, nothing written anywhere"
     expect(readFileSync(ext, "utf8")).toBe(read(tpl, "package.json"));
     expect(JSON.parse(read(d, "package.json")).name).toBe("my-shop");
   });
-  it("BUG CANDIDATE (F10): tasks/template symlinked to an outside directory: the outside TASK_BRIEF.md is not deleted", () => {
+  it("F10: tasks/template symlinked to an outside directory: the outside TASK_BRIEF.md is not deleted", () => {
     const d = work();
     const o = outside();
     writeFileSync(join(o, "TASK_BRIEF.md"), "someone else's brief\n");
@@ -1071,6 +1071,16 @@ describe("AC-C3 (F10): unsafe targets stop the script, nothing written anywhere"
     run(d, [...NI, ...flags(GOOD)]);
     expect(existsSync(join(o, "TASK_BRIEF.md"))).toBe(true);
     expect(readFileSync(join(o, "TASK_BRIEF.md"), "utf8")).toBe("someone else's brief\n");
+  });
+  it("F10: tasks symlinked to an outside directory: the outside template/TASK_BRIEF.md is not deleted", () => {
+    const d = work();
+    const o = outside();
+    mkdirSync(join(o, "template"));
+    writeFileSync(join(o, "template", "TASK_BRIEF.md"), "someone else's brief\n");
+    rmSync(join(d, "tasks"), { recursive: true, force: true });
+    symlinkSync(o, join(d, "tasks"));
+    run(d, [...NI, ...flags(GOOD)]);
+    expect(readFileSync(join(o, "template", "TASK_BRIEF.md"), "utf8")).toBe("someone else's brief\n");
   });
   it("tasks/template/TASK_BRIEF.md as a symlink to an outside file is not followed", () => {
     const d = work();
@@ -1101,7 +1111,7 @@ describe("AC-C3: all-or-nothing writes", () => {
     expect(r.out).toMatch(/Nothing was written\.$/m);
     expectUnchanged(d);
   });
-  it.each([1, 2, 3, 4])("BUG CANDIDATE: a rename (mv) fails on call %i -> every file unchanged, no temp left", (k) => {
+  it.each([1, 2, 3, 4])("a rename (mv) fails on call %i -> every file unchanged, no temp left", (k) => {
     const d = work();
     const r = run(d, [...NI, ...flags(GOOD)], { env: { FAIL_MV_ON: String(k) } });
     expect(r.status).toBe(1);
@@ -1166,6 +1176,9 @@ describe("AC-C1: the origin remote gives the repo default; userinfo never printe
     ["user:token", "https://" + "alice:" + "gh" + "p_" + "REMOTECRED123" + "@github.com/acme/cred.git"],
     ["token only", "https://" + "gh" + "o_" + "REMOTECRED456" + "@github.com/acme/cred.git"],
     ["http", "http://" + "x-access-token:" + "SECRETVAL789" + "@github.com/acme/cred"],
+    ["ssh user:password", "ssh://" + "alice:" + "SSHPASSVAL321" + "@github.com/acme/cred.git"],
+    ["ssh user other than git", "ssh://" + "SSHUSERVAL654" + "@github.com/acme/cred.git"],
+    ["scp form, user other than git", "SCPUSERVAL987" + "@github.com:acme/cred.git"],
   ])("remote with a credential (%s): warning without the value; repo default stripped", (_l, url) => {
     const d = work();
     git(d, "remote", "add", "origin", url);
@@ -1254,7 +1267,7 @@ describe("AC-C1 / AC-C2: interactive mode", () => {
     expect(r.out).toContain("refused: repo: not GitHub's owner/name format. Nothing was written.");
     expect(r.out).toContain("refused: hosting: not one of the choices. Nothing was written.");
     expect(r.out).toContain("refused: deploy path: not one of the choices. Nothing was written.");
-    expect(r.out).toContain("refused: Supabase project name: a Supabase project ref. Nothing was written.");
+    expect(r.out).toContain("refused: Supabase project name: a word of 20 lowercase letters, the shape of a Supabase project ref (reword it). Nothing was written.");
     expect(r.all).not.toContain(bad);
     expect(r.all).not.toContain("qwertyuiop" + "asdfghjklz");
     expect(r.out.split("Project name: ").length - 1).toBe(2);
