@@ -184,3 +184,84 @@ None blocking.
    green run (Q10). Until then a red run doesn't block merging, but security and code review read CI.
 4. **Comparison of the two exports:** the job compares them with `diff -r` only, not modes or tree ids (qa-test note
    2). AC-B10 doesn't require B7, and `export-template.test.ts` covers B7.
+
+## Re-gate at 1f53452
+
+**Result: PASS.** Security re-gated on 2026-12-04 with fresh context, in a separate worktree at `1f53452`.
+
+**Diff reviewed:** `22153c2..1f53452` (commit `1f53452`). Files:
+- `.github/workflows/template.yml`
+- `templates/template-repo/README.md`
+- `tests/integration/db-lock.test.ts`
+- the Handoff and sub-brief lines
+
+### `template.yml`
+
+- **Change:** the export step now starts with `set -o pipefail`. A failed second export now fails the step at its
+  pipe instead of only at the `diff -r`.
+- **This is stricter, and nothing else changed:** trigger, permissions, checkout, pinning and paths are unchanged.
+- **Test:** `template-workflow.test.ts` passed 33/33.
+
+### README
+
+- **Change:** "Your copy" now says the placeholder sends the baseline headers but **no Content-Security-Policy**, and
+  that the project's first threat model must design one and add it before the first real page ships.
+- **Assessment:** this is the recommendation of round 1. The export's deny list, shape scan and gitleaks pass over
+  it.
+
+### `db-lock.test.ts`: template branch for the Playwright guard
+
+**Why it changed:** the template's `playwright.config.ts` has the same lock guard as the pilot's but no env-var
+check. The two tests that used the pilot's env-var message as the "past the guard" marker therefore failed in the
+first `template-export` run.
+
+**What the template branch does** (taken when `TEMPLATE_VERSION` exists):
+- The fixture repo gets a trivial spec. Being past the guard now means `playwright test --list` exits 0 and lists
+  `Total: 1 test in 1 file`.
+- **Without the lock** the assertions are unchanged: lock message present, past-the-guard marker absent, non-zero
+  exit.
+- **Static check:** the guard must come before `defineConfig(` and before every other `process.env` read. This is
+  new and applies in both repos, so it is stricter than before. The pilot keeps its `REQUIRED` order assert.
+
+**Assessment:** nothing about the guard is relaxed, and the new static check adds coverage.
+
+**Negative control (my own run in the exported tree):** I commented out the guard line
+(`if (!localTestLockHeld()) throw ...`) in the template's `playwright.config.ts`. `db-lock.test.ts` then failed
+AC22/AC23, AC32, AC34 and AC40. A template without the guard can't pass.
+
+### Tests (each run alone through `bash scripts/db-lock.sh run -- npx vitest run <file>`)
+
+| File | Where | Passed |
+|------|-------|--------|
+| `db-lock.test.ts` | here | 65/65 |
+| `db-lock.test.ts` | an export of `1f53452` made a git repo | 65/65 |
+| `template-workflow.test.ts` | here | 33/33 |
+
+Export of `1f53452` with real gitleaks 8.30.1: PASS, tree `a747b809c055b383bac894350b4ad4131012eca3`.
+
+### `template-export` on 1f53452 (GitHub Actions, check run 145409262106): **success**
+
+- **Export:** both exports print tree `a747b809c055b383bac894350b4ad4131012eca3`, the same as my local export, and
+  `diff -r` found the two trees identical.
+- **verify.sh** in the template on `chore/tmplchk-verify`: **PASS 20/20, 0 skipped.** This includes:
+  - gitleaks
+  - RLS (static check, and all migrations applied to an empty database)
+  - `supabase test db`
+  - `npm run test` (framework tests, AC-B9)
+  - `npm run test:e2e` (the placeholder smoke test with its header checks)
+  - `npm run build`
+  - "client bundle has no server secrets" (row 3, AC-B11)
+
+### Other checks on `1f53452` at the time of writing
+
+| Check | State |
+|-------|-------|
+| `secrets` | success |
+| `db-check` | success |
+| `verify` | still running |
+| `merge-gate` | failure |
+
+The `merge-gate` failure is expected: it waits for this gate file and the review file after the last code change,
+and for the person's `framework-change-approved` label (`.github/` and `templates/` are protected paths).
+
+**Open items: none.** Info items 2-4 above still stand.
