@@ -997,6 +997,19 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
     The template `auth.json` sources hold no `https://` (AC1 forbids URLs in the file) and its `not_managed` entries
     keep a `checklist` key ("README: Production auth settings").
   - `gate-app.test.ts` TM1: the workflow list ignores `template.yml` (pilot-only); every file's job names still checked.
+- **Built (4ib-3):** `.github/workflows/template.yml`; T sources `templates/template-repo/{app/layout.tsx,
+  app/page.tsx,next.config.ts,playwright.config.ts,tests/e2e/home-spec.ts}`; manifest (this repo's
+  `next.config.ts`, `playwright.config.ts` and `template.yml` are P); template `auth.json` sources without
+  `https://` and with a generic `checklist`; `prod-auth.test.ts` and `gate-app.test.ts` as in the contract. This
+  branch carries 4ib-1 (with qa-test's fixes, 15f4a77) and 4ib-2 by merge commits (no force-push).
+- **Verified locally:** export of the head PASS (real gitleaks 8.30.1). In the exported tree after the bootstrap
+  (`git status` = the 4 targets): `tsc --noEmit` 0, `eslint` 0, `next build` (Node 24.11.0) writes `.next/static`
+  (9 files) for `/` and `/_not-found`. Tests through `db-lock.sh run`, one at a time: `prod-auth.test.ts` here
+  246/246 and in the exported tree 246/246 (before the last source edit: 242/246, the four fixed since: AC1 URL,
+  AC2 source, AC39/AC40 hash), `gate-app.test.ts` 281/281 here and in the exported tree. Not run locally: `home.spec.ts` (no Chromium on the agent
+  machine; the Playwright download is blocked), the job itself and `verify.sh` (CI only, ORCHESTRATOR 3b).
+- **Needs the person:** the new workflow is under `.github/` (protected: label). After its first green run, adding
+  `template-export` to `main`'s required checks is the person's setting (Q10).
 
 ### qa-test, 2026-12-04 (slice 4ib-1: export fixture and abuse tests)
 
