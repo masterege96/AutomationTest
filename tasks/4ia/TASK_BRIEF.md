@@ -73,6 +73,7 @@ scripts/verify.sh
 scripts/prod-auth.mjs      # one --help line (AC-A2); orchestrator: confirm or move to 4ib
 .github/pull_request_template.md
 tests/integration/**
+specs/4i/threat-model.md   # 4i design note (security), carried from the 4i docs commits this slice builds on; unchanged here
 ```
 
 **Out of scope:** everything of 4ib-4ie (export, bootstrap-new-project.sh, README, gate.yml private fetch, publish,
