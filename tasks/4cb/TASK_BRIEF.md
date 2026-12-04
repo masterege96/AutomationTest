@@ -51,19 +51,25 @@ The 4ca Definitions apply unchanged (App, environment, App check, Actions check,
   `^([1-9][0-9]{0,19})\.([1-9][0-9]{0,8})\.pending$` (run id, attempt). Any other key ending in `.pending` (attempt `0`,
   a leading zero, too many digits) is **malformed** (`another App check can't be ordered`), and no lookup is made for it.
 - **Sibling** (threat model F1): for a pending candidate `<run_id>.<attempt>.pending`, an App check in the **same
-  listing** of the Head with `app.id == GATE_APP_ID`, name `merge-gate`, `status` `completed` and `external_id` exactly
+  listing** of the Head with `app.id == GATE_APP_ID`, name `merge-gate`, `head_sha` equal to the Head, `status`
+  `completed` and `external_id` exactly
   `<run_id>.<attempt>.<YYYY-MM-DDTHH:MM:SSZ>` (same run id, same attempt, a valid time key): the reported verdict of
-  that run attempt. A check of another attempt, another App, not `completed` or with a malformed time is not a sibling.
+  that run attempt. A check of another attempt, another App, not `completed` or with a malformed time (a time part
+  that doesn't match `gate-report.sh`'s `TIME_RE`) is not a sibling. A shape-valid time is compared as a string, as in
+  4ca.
 - **Finished run** (security-gate.md section 8, condition 2, tightened by threat model F1/F2): for a pending candidate
   `<run_id>.<attempt>.pending`, **both** hold:
   1. the same listing of the Head shows a Sibling for it (this applies to a superseded attempt too); and
   2. the run `<run_id>` looked up in this repository with `GET repos/<repo>/actions/runs/<run_id>` answers with `.id`
      equal to the requested run id, workflow `path` exactly `.github/workflows/gate.yml`, `event` exactly
-     `pull_request_target`, `status` in GitHub's documented set, `run_attempt` matching `^[1-9][0-9]{0,8}$`, and either
-     `status == completed`, or `run_attempt` greater than `<attempt>` (base-10 compare on validated values only).
+     `pull_request_target`, `status` one of `requested`, `queued`, `in_progress`, `waiting`, `pending`, `completed`
+     (any other value, including an empty or `null` one, is not finished), `run_attempt` matching
+     `^[1-9][0-9]{0,8}$`, and `run_attempt` >= `<attempt>` in every case (a lower `run_attempt` is not finished), and
+     either `status == completed`, or `run_attempt` greater than `<attempt>` (base-10 compare on validated values
+     only).
   Anything else (no Sibling, lookup error of any kind, 404, 403, empty output, a missing, `null` or malformed field, a
   wrong field count, a tab or newline inside a field, another `.id`, path or event, `status` not `completed` with
-  `run_attempt <= <attempt>`, no lookup made because of AC13's limits) is **not** finished: the check is treated as
+  `run_attempt <= <attempt>`, a `run_attempt` lower than `<attempt>`, no lookup made because of AC13's limits) is **not** finished: the check is treated as
   `pending`, as today.
 - **Ignored check:** a pending candidate of a finished run. The report skips it in the order decision and never
   changes it (no PATCH of any kind). Its Sibling is **not** skipped: it is ordered by the normal 4ca rules (a newer or
@@ -135,7 +141,11 @@ recorded in `tasks/4cb/live-checks.md`.
   AC9 runs for every verdict: on a non-success verdict a listing error is only a `::warning::` (the own check is still
   completed with its verdict); on a success verdict it stays the 4ca failure `could not list the head's App checks`
   (fail closed). A leftover PATCH error prints a `::warning::` and changes nothing else. Never `success` (threat model
-  F4).
+  F4). The Head's listing keeps its URL (`check_name=merge-gate&filter=all&per_page=100`) and `--paginate`; its `--jq`
+  becomes `.check_runs[] | [(.id|tostring), ((.app.id // "")|tostring), (.name // ""), (.head_sha // ""),
+  (.status // ""), (.external_id // "")] | @tsv`. A non-empty line without exactly 6 fields counts as malformed (on a
+  success verdict `another App check can't be ordered`; never a Sibling, never a leftover). devops-cicd's contract for
+  qa-test names this format (threat model G1).
 - [ ] **AC10 (pending check of a finished run ignored, causes (b) and (c)):** Given a pending candidate
   `<run_id>.<attempt>.pending` (Definitions, strict regex), Then the report looks the run up as in "Finished run" and
   treats it as an Ignored check only when every condition holds, its Sibling included; then it doesn't count as
@@ -160,24 +170,28 @@ recorded in `tasks/4cb/live-checks.md`.
     run `completed` but no same-prefix time-keyed check on the Head (cause (a)); superseded attempt (`in_progress`,
     `run_attempt` 2, key attempt 1) without a `<id>.1.<time>` Sibling; a check `<id>.2.<time>` for a `<id>.1.pending`
     (wrong attempt); a matching key but another `app.id` (wrong App); a matching key but `status` not `completed`; a
-    matching key with a malformed time. Given a Sibling whose time is newer than or equal to this run's read time, Then
+    matching key with a time part that doesn't match `gate-report.sh`'s `TIME_RE` (fixture: `<id>.1.2026-12-03T19:29Z`).
+    Given a Sibling whose time is newer than or equal to this run's read time, Then
     `superseded by a newer run` (the Sibling is ordered normally).
   - [ ] **AC11b (strict key and answer validation):** keys `0.1.pending`, `01.1.pending`, a 21-digit run id,
     `5.0.pending`, `5.01.pending`, `5.1234567890.pending` → `another App check can't be ordered`, no lookup made. The
     lookup's `--jq` outputs `[(.id|tostring), .path, .event, .status, (.run_attempt|tostring)] | @tsv`; each of these →
     `another run is still open`, exit 0: answer `.id` different from the requested run id; `path` or `event` `null`;
     `status` `waiting`; `run_attempt` `0`, `010` or 10 digits with `status` not `completed`; a wrong field count; a tab
-    or newline inside a field; empty output. Attempts are compared base-10 (`10#`) on validated values only; the run id
+    or newline inside a field; empty output; `status` `foo` with `run_attempt` 2 for a key of attempt 1 (Sibling
+    present; G2); `status` `completed`, `run_attempt` 1 for a key of attempt 2 (Sibling `<id>.2.<time>` present; G4).
+    Attempts are compared base-10 (`10#`) on validated values only; the run id
     is used only as a URL path segment, never in arithmetic.
   - [ ] **AC11c (several candidates):** two ignorable checks of different runs, both with Siblings and finished →
     `success`; one finished and one not → `another run is still open`.
 - [ ] **AC12 (ignored checks are never written):** Given any fixture of AC10/AC11, Then the stub records no PATCH,
   POST or other non-GET call on any check id other than this run's own check(s) (AC9). No path in `gate-report.sh`
-  sets a check other than the run's own to `success` (code-reviewer reads every PATCH). Static test (threat model F5):
-  `gate-report.sh` contains exactly two `--method PATCH` call sites (own check, AC9 leftover) and exactly one
-  `--method POST` (own check creation, unchanged); it calls `actions/runs` only with `--method GET` and no other
-  `actions/` endpoint; the words `rerun`, `cancel`, `approve`, `pending_deployments` and `dispatches` don't appear in
-  it.
+  sets a check other than the run's own to `success` (code-reviewer reads every PATCH). Static test (threat model F5, scope
+  per G3), over the non-comment lines of `gate-report.sh` with backslash continuations joined: exactly two `gh api`
+  calls with `--method PATCH` (own check, AC9 leftover) and exactly one with `--method POST` (own check creation,
+  unchanged); every `gh api` call whose path contains `actions/` is `--method GET` on
+  `repos/$REPO/actions/runs/<validated id>`; no `gh api` call's path contains `rerun`, `cancel`, `approve`,
+  `pending_deployments` or `dispatches`; every `gh api` call has an explicit `--method`.
 - [ ] **AC13 (token and scope for the lookup):** Given the new `gate.yml`, Then only the `gate-report` job gets
   `actions: read` (its `permissions:` = `contents: read`, `actions: read`, nothing else); `gate-run` and `gate-open`
   get no `actions` scope; the workflow-level permissions are unchanged (AC2). The runs lookup uses only the report
@@ -194,7 +208,7 @@ recorded in `tasks/4cb/live-checks.md`.
     and the script doesn't exit 1 for that reason.
   - [ ] **AC13b (limits):** lookups happen only when the verdict is `success` (on a `failure` verdict the workflow token
     is never used); at most one lookup per run id; at most 10 distinct run ids per report (more candidates: the rest
-    stay `pending` → `another run is still open`); no `--paginate`, no retries.
+    stay `pending` → `another run is still open`); no `--paginate` and no retries on the runs lookup (the Head's listing keeps `--paginate`, G5).
   - [ ] **AC13c (nothing raw logged):** neither token is printed, written to a file or put in a URL; a lookup is logged
     only as validated run id, attempt and a fixed word (`finished` / `not finished: <fixed reason>`), never the raw
     `path`, body or `gh`'s stderr re-echoed with `::` prefixes (fixture: the log contains neither fake token value nor
@@ -456,6 +470,14 @@ fix yet), the cure is an empty commit (no re-label needed).
   qa-test names `RUNS_READ_TOKEN` and the lookup `--jq` of AC11b.
 - **Next role must know:** an other-run `pending` check is ignored only with a completed same-run, same-attempt
   Sibling on the Head **and** a finished lookup; cause (a) stays `another run is still open`.
+
+### product-spec, 2026-12-04 (security re-read G1-G6 folded in)
+
+- **Changed:** `tasks/4cb/TASK_BRIEF.md`, wording from `specs/4cb/threat-model.md` section 10: G1 (Sibling `head_sha`;
+  AC9 listing `--jq` with 6 fields, other counts malformed), G2 (six allowed `status` values; AC11b `foo` fixture), G3
+  (AC12 static test over non-comment `gh api` calls), G4 (`run_attempt` >= key attempt; AC11b fixture), G5 (AC13b
+  `--paginate` only on the runs lookup), G6 (Sibling and AC11a malformed time via `TIME_RE`). AC numbering unchanged.
+- **Next role must know:** security re-checks only these lines; the build waits for `Brief re-read: OK`.
 
 ## Blocked (fill in only when BLOCKED)
 
