@@ -6,7 +6,8 @@
 # Usage:
 #   scripts/bootstrap-check.sh            # full check (needs `gh` signed in: branch protection, production
 #                                         # Environment and repo secret names, the merge-gate App pin and
-#                                         # environment (task 4ca), all read-only GET requests)
+#                                         # environment (task 4ca), the rest of the customer's Phase 0 settings
+#                                         # (task 4ia AC-A8), all read-only GET requests)
 #   scripts/bootstrap-check.sh --offline  # skips the GitHub API checks (reported as SKIP, never PASS)
 #
 # Exit codes: 0 = all checks pass (accepted risks included, see S19 below), 1 = at least one check failed.
@@ -41,6 +42,9 @@ s19_risk_open() {
 }
 risk() { echo "  RISK  $1 (ACCEPTED RISK until step 4 ends, see $S19_DECISION)"; [ -n "${2:-}" ] && echo "        fix: $2"; RISK=$((RISK+1)); }
 s19_bad() { if [ "$S19_RISK_OPEN" = 1 ]; then risk "$@"; else bad "$@"; fi; }
+
+# Fix lines name the step of the Phase 0 checklist in the README (task 4ia AC-A3, AC-A8).
+step() { echo "README, Phase 0 checklist step $1"; }
 
 # gh_get <path> [extra gh args]: sets GH_BODY (whitespace removed); on failure sets GH_CODE
 # (HTTP code from gh's stderr, or empty) and returns 1. Runs in this shell (no subshell).
@@ -187,13 +191,15 @@ fi
 # ---------- merge-gate GitHub App (task 4ca) ----------
 # The required check merge-gate must be pinned to the person's GitHub App (not 15368 = GitHub Actions,
 # not null / -1 = any source), and the App's environment merge-gate must deploy only from main.
-# Read-only GET requests. Unreadable answers SKIP (the [github] branch-protection line above already
-# FAILs when gh is missing or not signed in); a readable wrong answer FAILs. Only the App id is printed.
+# Read-only GET requests. A readable wrong answer FAILs. Since task 4ia (AC-A8 (d)) an unreadable answer FAILs
+# too (before, it SKIPped and the run could still PASS); gh missing or not signed in still SKIPs here, because
+# the [github] branch-protection line above already FAILs. Only the App id is printed.
 echo "[merge-gate]"
 MG_NAME="required check merge-gate comes from a GitHub App"
-MG_FIX="Settings > Branches > main > Require status checks: merge-gate, source the App automationtest-merge-gate by name, never 'Any source' (After-merge step P5 in tasks/4ca/TASK_BRIEF.md)"
+MG_FIX="Settings > Branches > main > Require status checks: merge-gate, source your merge-gate App by name, never 'Any source' ($(step 7))"
 MGE_NAME="GitHub Environment merge-gate exists, deploys only from main"
-MGE_FIX="Settings > Environments > merge-gate > Deployment branches: 'Selected branches and tags', one rule: main"
+MGE_FIX="Settings > Environments > merge-gate > Deployment branches: 'Selected branches and tags', one rule: main ($(step 5))"
+MGV_FIX="Settings > Environments > merge-gate > Environment variables: GATE_APP_ID = your merge-gate App's id ($(step 5))"
 if [ "$OFFLINE" = 1 ]; then
   skip "required check merge-gate source (offline mode)"
   skip "GitHub Environment merge-gate (offline mode)"
@@ -211,7 +217,7 @@ else
       bad "$MG_NAME" "$MG_FIX (now: any source)"
     elif [ "$MG_APP" = 15368 ]; then
       # Task 4cb AC6: no workflow job posts a merge-gate check any more (the judge job is gate-run).
-      bad "$MG_NAME" "$MG_FIX (now: GitHub Actions, app id 15368). Since task 4cb no workflow job posts a merge-gate check, so with this source no PR can merge (step P5 of tasks/4ca/TASK_BRIEF.md)"
+      bad "$MG_NAME" "$MG_FIX (now: GitHub Actions, app id 15368). No workflow job posts a merge-gate check, so with this source no PR can merge"
     elif gh_get "repos/{owner}/{repo}/environments/merge-gate/variables/GATE_APP_ID"; then
       MG_VAR=$(printf '%s' "$GH_BODY" | grep -oE '"value":"[^"]*"' | head -1 | sed -E 's/^"value":"(.*)"$/\1/')
       if [ "$MG_VAR" = "$MG_APP" ]; then
@@ -221,13 +227,15 @@ else
       else
         bad "$MG_NAME" "$MG_FIX (now: pinned app id $MG_APP, but GATE_APP_ID is not a number)"
       fi
+    elif [ "$GH_CODE" = 404 ]; then
+      bad "$MG_NAME (app id $MG_APP) (GATE_APP_ID missing)" "$MGV_FIX"
     else
-      ok "$MG_NAME (app id $MG_APP) (App id not compared)"
+      bad "$MG_NAME (app id $MG_APP) (GATE_APP_ID $(unreadable))" "$MGV_FIX"
     fi
   elif [ "$GH_CODE" = 404 ]; then
     bad "$MG_NAME" "$MG_FIX (now: no required status checks on main)"
   else
-    skip "required check merge-gate source (can't read branch protection)"
+    bad "$MG_NAME $(unreadable)" "$MG_FIX"
   fi
   if gh_get "repos/{owner}/{repo}/environments/merge-gate"; then
     env_policy merge-gate
@@ -235,14 +243,86 @@ else
       main) ok "$MGE_NAME" ;;
       all) bad "$MGE_NAME" "$MGE_FIX (now: all branches)" ;;
       protected) bad "$MGE_NAME" "$MGE_FIX (now: protected branches)" ;;
-      unreadable) skip "GitHub Environment merge-gate deployment branches $(unreadable)" ;;
+      unreadable) bad "$MGE_NAME (deployment branches $(unreadable))" "$MGE_FIX" ;;
       other) bad "$MGE_NAME" "$MGE_FIX" ;;
       *) bad "$MGE_NAME" "$MGE_FIX (now: ${ENV_POLICY#rules:} rule(s), not exactly the branch main)" ;;
     esac
   elif [ "$GH_CODE" = 404 ]; then
-    bad "$MGE_NAME" "Settings > Environments > New environment merge-gate (step P3 in tasks/4ca/TASK_BRIEF.md); $MGE_FIX (now: missing)"
+    bad "$MGE_NAME" "Settings > Environments > New environment merge-gate; $MGE_FIX (now: missing)"
   else
-    skip "GitHub Environment merge-gate $(unreadable)"
+    bad "$MGE_NAME $(unreadable)" "$MGE_FIX"
+  fi
+  rm -f "$GH_ERR" "$GH_OUT"
+fi
+
+# ---------- the rest of a new owner's Phase 0 settings (task 4ia AC-A8) ----------
+# Read-only GET requests; secret listings return names only, never values. Any unreadable answer FAILs.
+# (a) branch protection on main: admins included, no force pushes, no deletion, verify/db-check/secrets
+#     required from GitHub Actions (app id 15368); (b) Actions: default workflow token read-only, Actions can't
+#     approve pull requests; (c) no repository or organization secret named GATE_APP_* or SUPABASE_* outside the
+#     environments (repository-level SUPABASE_* is the S19 line in [github], with its accepted-risk handling).
+echo "[settings]"
+BYPASS_NAME="main: admins can't bypass the protection"
+FORCE_NAME="main: force pushes and deletion blocked"
+CHECKS_NAME="main requires verify, db-check, secrets from GitHub Actions"
+WFTOK_NAME="Actions: default workflow token is read-only"
+WFAPP_NAME="Actions can't approve pull requests"
+GATESEC_NAME="no repository-level GATE_APP_* secrets"
+ORGSEC_NAME="no organization secrets named GATE_APP_* or SUPABASE_*"
+WF_FIX="Settings > Actions > General > Workflow permissions: 'Read repository contents', 'Allow GitHub Actions to create and approve pull requests' off ($(step 7))"
+if [ "$OFFLINE" = 1 ]; then
+  skip "repository settings (offline mode: CI must run the full check)"
+elif ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
+  skip "repository settings (can't read them)"
+else
+  GH_ERR=$(mktemp "${TMPDIR:-/tmp}/bootstrap-gh.XXXXXX"); GH_OUT=$(mktemp "${TMPDIR:-/tmp}/bootstrap-gh.XXXXXX")
+  # (a) the protection JSON, whitespace removed; nested objects are flat, so one regex per setting.
+  if gh_get "repos/{owner}/{repo}/branches/main/protection"; then
+    P="$GH_BODY"
+    echo "$P" | grep -qE '"enforce_admins":\{[^{}]*"enabled":true' && ok "$BYPASS_NAME" \
+      || bad "$BYPASS_NAME" "Settings > Branches > main: 'Do not allow bypassing the above settings' on ($(step 7))"
+    FP=""; echo "$P" | grep -qE '"allow_force_pushes":\{[^{}]*"enabled":false' || FP="force pushes"
+    DL=""; echo "$P" | grep -qE '"allow_deletions":\{[^{}]*"enabled":false' || DL="deletion"
+    if [ -z "$FP$DL" ]; then ok "$FORCE_NAME"
+    else bad "$FORCE_NAME (now allowed: $FP${FP:+${DL:+, }}$DL)" "Settings > Branches > main: 'Allow force pushes' and 'Allow deletions' off ($(step 7))"; fi
+    MISSING=""
+    for c in verify db-check secrets; do
+      echo "$P" | grep -qE "\{\"context\":\"$c\",\"app_id\":15368\}|\{\"app_id\":15368,\"context\":\"$c\"\}" || MISSING="$MISSING${MISSING:+, }$c"
+    done
+    if [ -z "$MISSING" ]; then ok "$CHECKS_NAME"
+    else bad "$CHECKS_NAME (missing or another source: $MISSING)" "Settings > Branches > main > Require status checks: verify, db-check, secrets, source GitHub Actions ($(step 7))"; fi
+  else
+    for n in "$BYPASS_NAME" "$FORCE_NAME" "$CHECKS_NAME"; do bad "$n $(unreadable)" "Settings > Branches: protect main ($(step 7))"; done
+  fi
+  # (b)
+  if gh_get "repos/{owner}/{repo}/actions/permissions/workflow"; then
+    echo "$GH_BODY" | grep -q '"default_workflow_permissions":"read"' && ok "$WFTOK_NAME" || bad "$WFTOK_NAME" "$WF_FIX"
+    echo "$GH_BODY" | grep -q '"can_approve_pull_request_reviews":false' && ok "$WFAPP_NAME" || bad "$WFAPP_NAME" "$WF_FIX"
+  else
+    bad "$WFTOK_NAME $(unreadable)" "$WF_FIX"
+    bad "$WFAPP_NAME $(unreadable)" "$WF_FIX"
+  fi
+  # (c) names only; a name is printed, never a value.
+  names_like() { printf '%s' "$GH_BODY" | grep -oE "\"name\":\"($1)[^\"]*\"" | sed -E 's/^"name":"(.*)"$/\1/' | sort -u | paste -sd, - | sed 's/,/, /g'; }
+  SEC_MOVE_FIX="store it only as an Environment secret (merge-gate or production) and delete the repository or organization secret ($(step 5))"
+  if gh_get "repos/{owner}/{repo}/actions/secrets?per_page=100" --paginate; then
+    FOUND=$(names_like 'GATE_APP_')
+    if [ -z "$FOUND" ]; then ok "$GATESEC_NAME"; else bad "$GATESEC_NAME (found: $FOUND)" "$SEC_MOVE_FIX"; fi
+  else
+    bad "$GATESEC_NAME $(unreadable)" "gh needs read access to the repository's Actions secrets (names only)"
+  fi
+  if gh_get "repos/{owner}/{repo}/actions/organization-secrets?per_page=100" --paginate; then
+    FOUND=$(names_like 'GATE_APP_|SUPABASE_')
+    if [ -z "$FOUND" ]; then ok "$ORGSEC_NAME"; else bad "$ORGSEC_NAME (found: $FOUND)" "$SEC_MOVE_FIX"; fi
+  else
+    # 404 on a personal-account repository: there are no organization secrets. Anything else can't be read.
+    ORG_CODE="$GH_CODE"
+    if [ "$ORG_CODE" = 404 ] && gh_get "repos/{owner}/{repo}" && printf '%s' "$GH_BODY" | grep -qE '"owner":\{[^{}]*"type":"User"'; then
+      ok "$ORGSEC_NAME (personal account: none)"
+    else
+      GH_CODE="$ORG_CODE"
+      bad "$ORGSEC_NAME $(unreadable)" "gh needs read access to the organization secrets shared with this repository (names only)"
+    fi
   fi
   rm -f "$GH_ERR" "$GH_OUT"
 fi
