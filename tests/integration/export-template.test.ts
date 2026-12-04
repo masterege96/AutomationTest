@@ -1775,3 +1775,91 @@ describe("export-template: code review round 1 nits", () => {
     TIMEOUT,
   );
 });
+
+// =====================================================================================================
+// qa-test review of the round-1 fixes: controls that fail if a fix is reverted (or the fold is weakened).
+describe("export-template: qa-test controls for the round-1 fixes", () => {
+  const roundTrip = (value: string, path: string, text: Content) => {
+    const hashLine = run(ROOT, ["--hash"], { input: value }).out;
+    expect(hashLine).toMatch(/^hash [0-9a-f]{64}\n$/);
+    return exportFx(fixture(`F ${path}\n`, hashLine, { [path]: text }));
+  };
+
+  it.each([
+    ["a mixed-case e-mail against other mixed case", "Jane.DOE@Corp-Secret.IO", "docs/h.md", "mail jANE.doe@CORP-SECRET.io\n"],
+    ["an e-mail with an accent planted in NFD", "José.Doe@corp.io", "docs/h.md", "mail JOSÉ.DOE@corp.io\n"],
+    ["an accented two-word name planted in NFD", "Zoë Ångström", "docs/h.md", "by Zoë Ångström\n"],
+    ["an accented name in NFD in a file name", "José", "docs/José-notes.md", "clean\n"],
+    ["fullwidth text (NFKD, not only NFD)", "Jane", "docs/h.md", "by Ｊａｎｅ today\n"],
+    ["a hashed host as the domain of an e-mail", "corp-secret.io", "docs/h.md", "mail ops@corp-secret.io\n"],
+    ["a hashed host as a deep subdomain with a port", "myproj.example.org", "docs/h.md", "db.eu.MYPROJ.example.org:5432\n"],
+    ["a hashed host in a directory name", "myproj.example.org", "docs/db.myproj.example.org/x.md", "clean\n"],
+  ])("hashed: %s fails without printing the value", (_n, value, path, text) => {
+    const r = roundTrip(value, path, text);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(`export: FAIL hashed value: `);
+    expect(existsSync(r.outDir)).toBe(false);
+    if (path === "docs/h.md") expectNoLeak(r, [value.toLowerCase(), "corp-secret", "myproj"]);
+  }, TIMEOUT);
+
+  it.each([
+    ["a host ending in the same letters", "myproj.example.org", "url https://xmyproj.example.org/\n"],
+    ["a host with a hyphenated prefix label", "myproj.example.org", "url https://db-myproj.example.org/\n"],
+    ["another TLD", "myproj.example.org", "url https://myproj.example.net/\n"],
+    ["a different accented name", "José", "by Josef\n"],
+  ])("hashed: no hit for %s", (_n, value, text) => {
+    expectPass(roundTrip(value, "docs/h.md", text));
+  }, TIMEOUT);
+
+  it.each([
+    ["ref", `${REF}/notes.md`],
+    ["ref", `docs/${REF}/deep/notes.md`],
+    ["supabase host", "cfg/abcd1234.supabase.co/x.md"],
+    ["vercel host", "deploy/my-app.vercel.app/x.md"],
+    ["e-mail", `people/${GMAIL}/x.md`],
+  ])("a %s in a directory name fails as <path>:0", (kind, path) => {
+    const r = exportFx(fixture(`F ${path}\n`, "", { [path]: "clean\n" }));
+    expectFailOnly(r, [`shape ${kind}: ${path}:0`], "checks");
+  }, TIMEOUT);
+
+  it(
+    "a shape in a T output path and in an allowlisted binary's path fails too",
+    () => {
+      const r = exportFx(fixture(`T templates/PROJECT_CONTEXT.md docs/${REF}.md\n`));
+      expectFailOnly(r, [`shape ref: docs/${REF}.md:0`], "checks");
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]);
+      const path = `img/${REF}.png`;
+      const fx = new Fx();
+      const oid = fx.blob(png);
+      fx.commit({ ...baseFiles(`F ${path}\n`, `binary ${oid} ${path}\n`), [path]: png });
+      expectFailOnly(exportFx(fx), [`shape ref: ${path}:0`], "checks");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "gitleaks' own fatal exit 1 (no leaks) is exit 3, not a leak, and removes the out dir",
+    () => {
+      const fx = fixture();
+      fx.checkout();
+      // stub: exit 1 regardless of findings, as gitleaks does on a fatal error
+      const bin = tempDir("export-gl1-");
+      writeFileSync(join(bin, "gitleaks"), `#!${NODE}\nprocess.exit(1);\n`);
+      chmodSync(join(bin, "gitleaks"), 0o755);
+      const out = tempDir("export-empty-");
+      const r = exportFx(fx, "HEAD", { out, path: `${bin}${delimiter}${process.env.PATH ?? ""}` });
+      expectFailOnly(r, ["gitleaks: failed to run (exit 1)"], "checks", 3);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a leak is still exit 1 when gitleaks reports it with the export's --exit-code",
+    () => {
+      const r = exportFx(fixture("F docs/creds.md\n", "", { "docs/creds.md": `k\naws_key = "${FAKE_KEY}"\n` }));
+      expect(r.log?.argv).toContain("--exit-code");
+      expectFailOnly(r, ["gitleaks: docs/creds.md:2 aws-access-token"], "checks", 1);
+    },
+    TIMEOUT,
+  );
+});
