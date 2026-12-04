@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | VERIFYING (PR #21, `34fcc34`; live AC29-AC31 not recorded in this brief) |
+| State | DONE (PR #21, 34fcc34; live AC29-AC31 in live-checks.md) |
 | Owner role | devops-cicd (build: `scripts/gate-check.sh`, `.github/workflows/gate.yml`), qa-test (tests: `tests/integration/**`) |
 | Branch | `ci/4c-gate-spoofing-stopgap` |
 | Worktree | `../wt-4c-devops-cicd` |
@@ -572,3 +572,7 @@ unlabel in the same second → empty; owner label after an earlier unlabel → t
   - F1, static: the events read is a GET; it selects `labeled`/`unlabeled` and prints `.actor.type` and `.actor.login`; `OWNER` comes from `github.repository_owner`. All 4 `gh api` calls are explicit GETs.
   - F1, offline: 11 runs of gate.yml's label-time awk filter (taken from the file itself). Owner User gives the time. Bot, bot with the owner's login, non-owner, unlabel later, unlabel in the same second, relabel by a bot after an unlabel, a malformed line, and no events all give none. Owner relabel after an unlabel gives the later time.
 - Ran only `npx vitest run tests/integration/gate-spoof.test.ts`: **194 passed** (20m21s). No script bugs found.
+
+### orchestrator, 2026-12-03 (closed by 4ca AC25)
+- The live checks AC29-AC31 ran on throwaway PR #22 on 2026-11-27 and all passed; the record is `tasks/4c/live-checks.md`. AC30 noted that both `merge-gate` checks came from app 15368 (GitHub Actions), which is the gap task 4ca closes with the person's own GitHub App.
+- State set to DONE (Q7 default).

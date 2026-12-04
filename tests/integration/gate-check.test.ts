@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { APP_JOBS, commands, isTokenStep, JUDGE_JOB, jobsOf, type Step, stepsOf, stripComment, TOKEN_ACTION, PINNED_ACTION_COMMIT } from "./gate-yml";
 
 const ROOT = process.cwd();
 const SCRIPT = join(ROOT, "scripts", "gate-check.sh").split("\\").join("/");
@@ -791,40 +792,13 @@ describe("gate-check.sh F1 regression: label vs. the last push that changed the 
 
 const GATE_YML = readFileSync(join(ROOT, ".github", "workflows", "gate.yml"), "utf8").replace(/\r\n/g, "\n");
 const YML_LINES = GATE_YML.split("\n");
-const stripComment = (l: string) => l.replace(/(^|\s)#.*$/, "");
-
-interface Step {
-  name: string;
-  text: string;
-}
-// Steps of the single job: each starts with "      - " under "steps:".
-function steps(): Step[] {
-  const start = YML_LINES.findIndex((l) => /^\s+steps:\s*$/.test(l));
-  const out: Step[] = [];
-  let cur: string[] | null = null;
-  for (const l of YML_LINES.slice(start + 1)) {
-    if (/^ {6}- /.test(l)) {
-      if (cur) out.push(toStep(cur));
-      cur = [l];
-    } else if (cur) cur.push(l);
-  }
-  if (cur) out.push(toStep(cur));
-  return out;
-}
-function toStep(lines: string[]): Step {
-  const text = lines.join("\n");
-  const m = text.match(/name:\s*(.+)/);
-  return { name: m ? m[1].trim() : "", text };
-}
-// Shell commands of the file with backslash continuations joined, comments dropped.
-function commands(text: string): string[] {
-  return text
-    .split("\n")
-    .map(stripComment)
-    .join("\n")
-    .replace(/\\\n\s*/g, " ")
-    .split("\n");
-}
+// Task 4ca: gate.yml has three jobs (gate-run = the judge since task 4cb, gate-open, gate-report; reader in ./gate-yml). The 4b step
+// checks below read the judge job, whose steps and pass/fail are unchanged. Where a 4b test scanned the whole file,
+// the whole-file rule stays, with only the App jobs' token-step inputs allowed (AC4); the App jobs themselves are
+// checked in gate-app.test.ts (AC3, AC4).
+const JOBS = jobsOf(GATE_YML);
+const steps = (job: string = JUDGE_JOB): Step[] => stepsOf(JOBS[job] ?? []);
+const allSteps = (): [string, Step][] => Object.keys(JOBS).flatMap((j) => steps(j).map((s) => [j, s] as [string, Step]));
 
 describe("gate.yml static checks (task 4b AC23, AC24)", () => {
   const all = steps();
@@ -838,15 +812,28 @@ describe("gate.yml static checks (task 4b AC23, AC24)", () => {
     expect(GATE_YML).not.toMatch(/^\s+(pull_request|push|workflow_run|workflow_dispatch):/m);
   });
 
+  // Task 4ca updated this test: the only "write" left in the file is the token action's input
+  // `permission-checks: write` (the App token's scope, not a GITHUB_TOKEN permission), once in the token step of each
+  // App job (AC4). A job may also set `permissions: {}` (no scope at all).
   it("AC23: every permissions entry is read or none; no write anywhere", () => {
     const code = YML_LINES.map(stripComment);
-    expect(code.join("\n")).not.toMatch(/write-all|read-all|:\s*write\b/);
+    const writes = code.filter((l) => /write-all|read-all|:\s*write\b/.test(l));
+    expect(writes).toEqual(APP_JOBS.map(() => "          permission-checks: write"));
+    for (const j of APP_JOBS) {
+      const tok = steps(j).filter(isTokenStep);
+      expect(tok, `token step of ${j}`).toHaveLength(1);
+      expect(tok[0].text.split("\n").map(stripComment).filter((l) => /:\s*write\b/.test(l))).toEqual(["          permission-checks: write"]);
+    }
+    expect((JOBS[JUDGE_JOB] ?? []).map(stripComment).join("\n")).not.toMatch(/write/);
     let found = 0;
     code.forEach((l, i) => {
       const m = l.match(/^(\s*)permissions:\s*(\S.*)?$/);
       if (!m) return;
       found++;
-      expect(m[2], "permissions must be a map of scopes, not a shorthand").toBeUndefined();
+      if (m[2] !== undefined) {
+        expect(m[2].trim(), "permissions must be a map of scopes or {}, not a shorthand").toBe("{}");
+        return;
+      }
       const indent = m[1].length;
       for (const next of code.slice(i + 1)) {
         if (next.trim() === "") continue;
@@ -859,14 +846,26 @@ describe("gate.yml static checks (task 4b AC23, AC24)", () => {
     expect(code.join("\n")).toMatch(/^\s+contents:\s*read$/m);
   });
 
+  // Task 4ca updated this test (AC4): the judge job still uses only actions/checkout; the file allows exactly one more
+  // action, the App token action pinned to PINNED_ACTION_COMMIT, and only in the two App jobs (once each). Every checkout in the
+  // file has persist-credentials: false and no ref.
   it("AC23: only actions/checkout, pinned to a 40-hex SHA, checks out the base (no ref, persist-credentials false)", () => {
-    const uses = YML_LINES.map(stripComment).filter((l) => /^\s*-?\s*uses:/.test(l));
+    const usesOf = (lines: string[]) => lines.map(stripComment).filter((l) => /^\s*-?\s*uses:/.test(l));
+    const actionOf = (u: string) => u.replace(/.*uses:\s*/, "").split("@")[0];
+    const uses = usesOf(YML_LINES);
     expect(uses.length).toBeGreaterThan(0);
     for (const u of uses) expect(u.trim()).toMatch(/^(- )?uses:\s*[\w.-]+\/[\w.-]+@[0-9a-f]{40}\s*$/);
-    const actions = new Set(uses.map((u) => u.replace(/.*uses:\s*/, "").split("@")[0]));
-    expect([...actions]).toEqual(["actions/checkout"]);
+    expect([...new Set(usesOf(JOBS[JUDGE_JOB] ?? []).map(actionOf))]).toEqual(["actions/checkout"]);
+    expect([...new Set(uses.map(actionOf))].sort()).toEqual(["actions/checkout", TOKEN_ACTION]);
+    for (const [j, lines] of Object.entries(JOBS)) {
+      const tok = usesOf(lines).filter((u) => actionOf(u) === TOKEN_ACTION);
+      expect(tok.length, `token action in job ${j}`).toBe((APP_JOBS as readonly string[]).includes(j) ? 1 : 0);
+      for (const u of tok) expect(u.trim()).toBe(`uses: ${TOKEN_ACTION}@${PINNED_ACTION_COMMIT}`);
+    }
     expect(GATE_YML).not.toMatch(/^\s+ref:/m);
-    expect(GATE_YML).toMatch(/^\s+persist-credentials:\s*false\s*$/m);
+    const checkouts = Object.keys(JOBS).flatMap((j) => steps(j)).filter((st) => /uses:\s*actions\/checkout@/.test(st.text));
+    expect(checkouts.length).toBeGreaterThan(0);
+    for (const c of checkouts) expect(c.text).toMatch(/^\s+persist-credentials:\s*false\s*$/m);
     expect(GATE_YML).not.toMatch(/persist-credentials:\s*true/);
   });
 
@@ -875,26 +874,41 @@ describe("gate.yml static checks (task 4b AC23, AC24)", () => {
     const iFetch = all.findIndex((s) => /git fetch[^\n]*refs\/pull\/[^\n]*\/head:refs\/pr\/head/.test(s.text));
     expect(iCheckout).toBeGreaterThanOrEqual(0);
     expect(iFetch).toBeGreaterThan(iCheckout);
-    for (const s of all) {
+    // Task 4ca: every job's steps (the App jobs included), not only the judge's.
+    for (const [j, s] of allSteps()) {
       for (const c of commands(s.text)) {
-        expect(c, `step '${s.name}'`).not.toMatch(/\bgit\s+(checkout|switch|worktree|reset|restore|read-tree|merge|pull|stash|archive)\b/);
+        expect(c, `job ${j} step '${s.name}'`).not.toMatch(/\bgit\s+(checkout|switch|worktree|reset|restore|read-tree|merge|pull|stash|archive)\b/);
       }
     }
     expect(all.filter((s) => /uses:/.test(s.text))).toHaveLength(1);
   });
 
+  // Task 4ca updated this test: every job is checked; the judge runs only the base checkout's gate-check.sh, gate-report
+  // only the base checkout's gate-report.sh, gate-open no script.
   it("AC23: no step runs PR content (no bash/sh/node/npm/npx/source on refs/pr/head, no package managers)", () => {
-    for (const s of all) {
+    const allowed: Record<string, string[]> = {
+      [JUDGE_JOB]: ["bash scripts/gate-check.sh"],
+      "gate-open": [],
+      "gate-report": ["bash scripts/gate-report.sh"],
+    };
+    expect(Object.keys(JOBS).sort()).toEqual(Object.keys(allowed).sort());
+    const seen: Record<string, string[]> = {};
+    for (const [j, s] of allSteps()) {
       for (const c of commands(s.text)) {
         if (c.includes("refs/pr/head")) {
           expect(c, `step '${s.name}'`).not.toMatch(/\b(bash|sh|node|npm|npx|source|eval|python3?)\b|\|\s*\.|git\s+show/);
         }
-        expect(c, `step '${s.name}'`).not.toMatch(/\b(npm|npx|node|yarn|pnpm)\b/);
-        // Any script run with bash is the base checkout's gate-check.sh.
+        expect(c, `job ${j} step '${s.name}'`).not.toMatch(/\b(npm|npx|node|yarn|pnpm)\b/);
         const runs = c.match(/\bbash\s+(\S+)/g) ?? [];
-        for (const r of runs) expect(r).toBe("bash scripts/gate-check.sh");
+        for (const r of runs) {
+          expect(allowed[j], `job ${j} runs ${r}`).toContain(r);
+          (seen[j] ??= []).push(r);
+        }
       }
     }
+    expect(seen[JUDGE_JOB]).toEqual(["bash scripts/gate-check.sh"]);
+    expect(seen["gate-report"]).toEqual(["bash scripts/gate-report.sh"]);
+    expect(seen["gate-open"]).toBeUndefined();
   });
 
   it("AC23: 'Only PRs into main' step and the head-SHA pin step stay", () => {
@@ -913,13 +927,24 @@ describe("gate.yml static checks (task 4b AC23, AC24)", () => {
     expect(gate?.text).toMatch(/--base origin\/main --head "\$HEAD_SHA" --branch "\$BRANCH"/);
   });
 
+  // Task 4ca updated this test: the only stored secret in the file is the App key, as the token step's private-key
+  // input in the two App jobs (AC3); the judge job has none.
   it("AC24: GH_TOKEN: github.token only in the read step; no stored secret; the Gate step gets no token", () => {
-    expect(GATE_YML).not.toMatch(/secrets\./);
+    const secretLines = YML_LINES.map(stripComment).filter((l) => /secrets\./.test(l));
+    expect(secretLines).toEqual(APP_JOBS.map(() => "          private-key: ${{ secrets.GATE_APP_PRIVATE_KEY }}"));
+    for (const j of APP_JOBS) {
+      expect(steps(j).filter((st) => /secrets\./.test(st.text)).every(isTokenStep), `job ${j}`).toBe(true);
+    }
+    expect((JOBS[JUDGE_JOB] ?? []).join("\n")).not.toMatch(/secrets\./);
     expect(GATE_YML).not.toMatch(/GITHUB_TOKEN/);
     const withToken = all.filter((s) => /github\.token/.test(s.text));
     expect(withToken.map((s) => s.name)).toEqual(["Read label time and push times (GitHub API, read only)"]);
     expect(withToken[0].text).toMatch(/^\s+GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}\s*$/m);
-    expect((GATE_YML.match(/github\.token/g) ?? []).length).toBe(1);
+    // Task 4cb AC13a: the only other use is the report step's RUNS_READ_TOKEN (the runs lookup), never GH_TOKEN there.
+    expect((GATE_YML.match(/github\.token/g) ?? []).length).toBe(2);
+    const reportUses = steps("gate-report").filter((s) => /github\.token/.test(s.text));
+    expect(reportUses.map((s) => s.name)).toEqual(["Report the verdict on the App check"]);
+    expect(reportUses[0].text.split("\n").filter((l) => /github\.token/.test(l)).map((l) => l.trim())).toEqual(["RUNS_READ_TOKEN: ${{ github.token }}"]);
     const gate = all.find((s) => /scripts\/gate-check\.sh/.test(s.text));
     expect(commands(gate?.text ?? "").join(" ")).not.toMatch(/GH_TOKEN|token/i);
     expect(all.indexOf(withToken[0])).toBeLessThan(all.indexOf(gate as Step));
@@ -970,5 +995,15 @@ describe("gate.yml static checks (task 4b AC23, AC24)", () => {
     expect(GATE_YML).not.toMatch(/continue-on-error/);
     // The Gate step is the job's last step, so its exit code is the check result.
     expect(all[all.length - 1]).toBe(gate);
+    // Task 4ca: Gate captures gate-check's exit code to write the job outputs, then exits with it. rc starts at 0, is
+    // set only by gate-check's failure, and the step's last command is exit "$rc".
+    const cmds = commands(gate?.text ?? "").map((c) => c.trim()).filter((c) => c !== "");
+    expect(cmds[cmds.indexOf("run: |") + 1]).toBe("rc=0");
+    expect(cmds.filter((c) => /\brc=/.test(c))).toEqual([
+      "rc=0",
+      expect.stringMatching(/ bash scripts\/gate-check\.sh --base origin\/main .* > "\$RUNNER_TEMP\/gate-output" 2>&1 \|\| rc=\$\?$/),
+    ]);
+    expect(cmds[cmds.length - 1]).toBe('exit "$rc"');
+    expect(cmds.filter((c) => /\bexit\b/.test(c))).toEqual(['exit "$rc"']);
   });
 });

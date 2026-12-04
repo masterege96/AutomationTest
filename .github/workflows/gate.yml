@@ -2,6 +2,16 @@
 # can't edit the gate that judges it. The PR's commit is fetched and READ with
 # git only: never checked out, installed or executed. Don't add steps that run
 # PR code here (that would hand PR code the base repo's token).
+#
+# Task 4ca: three jobs. gate-run (the judge; job id renamed in task 4cb) runs gate-check.sh
+# with no secret. gate-open and gate-report hold a GitHub App token (environment merge-gate, main
+# only) and post the App check named merge-gate on the PR head with the judge's verdict. They never
+# check out, fetch or run the PR, and no ${{ }} appears in their run: blocks (values arrive through
+# env:). A missing or broken App setup makes them red, never the judge.
+# Task 4cb: branch protection requires merge-gate from the App only (4ca step P5), so no workflow job
+# posts a check named merge-gate any more; the judge's own Actions check is gate-run, which is not an
+# approval and nothing may read it as one. Re-pinning merge-gate to GitHub Actions now locks main
+# (step P6b of tasks/4cb/TASK_BRIEF.md).
 name: gate
 on:
   pull_request_target:
@@ -16,9 +26,15 @@ concurrency:
   group: merge-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
-  merge-gate:
+  gate-run:
     runs-on: ubuntu-24.04 # pinned runner image, like ci.yml (no "latest")
     timeout-minutes: 5
+    # Task 4ca: data for gate-report. read_time and result_attempt are written by main's code; the
+    # gate-check output (it contains PR file names) travels base64-encoded, never as raw lines.
+    outputs:
+      read_time: ${{ steps.read.outputs.read_time }}
+      result_attempt: ${{ steps.gate.outputs.result_attempt }}
+      gate_output_b64: ${{ steps.gate.outputs.gate_output_b64 }}
     steps:
       - name: Only PRs into main can pass
         env:
@@ -49,6 +65,7 @@ jobs:
       # from the event payload (a re-run re-uses it). Either read failing fails the job here (Q4), so
       # Gate never runs on it. (Step name kept from 4b.)
       - name: Read label time and push times (GitHub API, read only)
+        id: read
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -59,17 +76,32 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           : > "$RUNNER_TEMP/label-time"; : > "$RUNNER_TEMP/pushes"; : > "$RUNNER_TEMP/labels"; : > "$RUNNER_TEMP/base"
+          # The PR's base branch as it is now (a retarget changes it; the payload of an old run doesn't).
+          # Task 4ca: this is the step's first API call; --include adds the response headers, and its
+          # Date header (GitHub server time, never the runner clock) is the read time of this run.
+          if ! base=$(gh api --method GET --include "repos/$REPO/pulls/$PR" --jq '.base.ref') || [ -z "$base" ]; then
+            echo "::error::could not read the PR's current base branch (GitHub API); the gate fails closed, re-run the job"; exit 1
+          fi
+          # Task 4cb (review nit 6): awk reads all of its input (no early quit, so no SIGPIPE under the
+          # default shell's pipefail, whatever the size of the headers), and every failure of the
+          # parsing below ends in the ::error:: line, never in a silent exit.
+          if ! date_hdr=$(printf '%s\n' "$base" | tr -d '\r' | awk 'h == 0 && /^$/ { h = 1 } h == 0 && d == "" && tolower($0) ~ /^date:/ { sub(/^[^:]*: */, ""); d = $0 } END { print d }') ||
+             ! base=$(printf '%s\n' "$base" | tr -d '\r' | awk 'h == 1 && $0 != "" { print } h == 0 && /^$/ { h = 1 }'); then
+            date_hdr=""; base=""
+          fi
+          read_time=""
+          if [ -n "$date_hdr" ]; then read_time=$(date -u -d "$date_hdr" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || read_time=""; fi
+          if [ -z "$base" ] || ! [[ "$read_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+            echo "::error::could not read the PR's current base branch or GitHub's server time (GitHub API); the gate fails closed, re-run the job"; exit 1
+          fi
+          printf '%s\n' "$base" > "$RUNNER_TEMP/base"
+          echo "read_time=$read_time" >> "$GITHUB_OUTPUT"
           # The PR's labels as they are now, all pages.
           if ! labels=$(gh api --method GET --paginate "repos/$REPO/issues/$PR/labels?per_page=100" --jq '.[].name'); then
             echo "::error::could not read the PR's current labels (GitHub API); the gate fails closed, re-run the job"; exit 1
           fi
           printf '%s\n' "$labels" | sed '/^$/d' > "$RUNNER_TEMP/labels"
-          # The PR's base branch as it is now (a retarget changes it; the payload of an old run doesn't).
-          if ! base=$(gh api --method GET "repos/$REPO/pulls/$PR" --jq '.base.ref') || [ -z "$base" ]; then
-            echo "::error::could not read the PR's current base branch (GitHub API); the gate fails closed, re-run the job"; exit 1
-          fi
-          printf '%s\n' "$base" > "$RUNNER_TEMP/base"
-          echo "current base: $base; current labels: $(wc -l < "$RUNNER_TEMP/labels")"
+          echo "read time: $read_time; current base: $base; current labels: $(wc -l < "$RUNNER_TEMP/labels")"
           # Label time (issue events of the PR, server created_at): the most recent 'labeled' event for
           # the label whose actor is the repository owner AND of type User (task 4c, security F1: a PR
           # workflow's token labels as a Bot), and only if no 'unlabeled' event (any actor) is at the same
@@ -104,14 +136,126 @@ jobs:
           fi
           echo "label time: $(cat "$RUNNER_TEMP/label-time")"; echo "pushes recorded: $(wc -l < "$RUNNER_TEMP/pushes")"
       - name: Gate
+        id: gate
         env:
           BRANCH: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         # Always judged against main, never against the PR's (changeable) base branch.
         # The token is not passed to this step. "Label on now" comes from the labels read above.
         run: |
+          rc=0
           labels="$(cat "$RUNNER_TEMP/labels")"
           approved=0; printf '%s\n' "$labels" | grep -qxF framework-change-approved && approved=1
           FRAMEWORK_CHANGE_APPROVED="$approved" PR_CURRENT_LABELS="$labels" PR_CURRENT_BASE="$(cat "$RUNNER_TEMP/base")" \
           FRAMEWORK_LABEL_TIME="$(cat "$RUNNER_TEMP/label-time")" PR_HEAD_PUSHES="$(cat "$RUNNER_TEMP/pushes")" \
-            bash scripts/gate-check.sh --base origin/main --head "$HEAD_SHA" --branch "$BRANCH"
+            bash scripts/gate-check.sh --base origin/main --head "$HEAD_SHA" --branch "$BRANCH" > "$RUNNER_TEMP/gate-output" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/gate-output"
+          # Task 4ca: the output for gate-report, base64 in one line (a file name can't add output keys).
+          # Over 64 KiB (env values are capped at 128 KiB): its head, a marker and its tail, last line intact.
+          out="$RUNNER_TEMP/gate-output"
+          if [ "$(wc -c < "$out")" -gt 65536 ]; then
+            { head -c 32768 "$out"; printf '\n(cut in the judge job)\n'; tail -c 16384 "$out"; } > "$RUNNER_TEMP/gate-output-short"
+            out="$RUNNER_TEMP/gate-output-short"
+          fi
+          echo "gate_output_b64=$(base64 -w0 < "$out")" >> "$GITHUB_OUTPUT"
+          echo "result_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+  # Task 4ca: opens the App check (in_progress) on the PR head at once (no needs), so a newer event
+  # replaces an older verdict with a pending one quickly. Holds the App token; runs nothing from the PR.
+  gate-open:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: merge-gate
+    permissions: {}
+    outputs:
+      check_id: ${{ steps.open.outputs.check_id }}
+    steps:
+      - name: App id is set
+        env:
+          GATE_APP_ID: ${{ vars.GATE_APP_ID }}
+        run: |
+          if ! [[ "$GATE_APP_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::could not get a GitHub App token for merge-gate (GATE_APP_ID is missing or not a number in the merge-gate environment, step P3)"; exit 1
+          fi
+      - name: App token (checks write, this repository only)
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.GATE_APP_ID }}
+          private-key: ${{ secrets.GATE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-checks: write
+      - name: Token error
+        if: failure() && steps.token.outcome == 'failure'
+        run: |
+          echo "::error::could not get a GitHub App token for merge-gate (GATE_APP_PRIVATE_KEY is missing or not a valid private key, or the App is not installed on this repository: the token step's error names which)"; exit 1
+      - name: Open the App check on the PR head
+        id: open
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::PR head is not a 40-hex commit id"; exit 1; fi
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if ! id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" -f name=merge-gate -f head_sha="$HEAD_SHA" \
+                -f status=in_progress -f external_id="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT.pending" -f details_url="$run_url" \
+                -f 'output[title]=gate running' -f "output[summary]=Run: $run_url" --jq '.id') || ! [[ "$id" =~ ^[0-9]+$ ]]; then
+            echo "::error::could not create the merge-gate App check on $HEAD_SHA"; exit 1
+          fi
+          echo "check_id=$id" >> "$GITHUB_OUTPUT"
+          echo "opened App check $id on $HEAD_SHA (in_progress)"
+
+  # Task 4ca: completes the App check with the judge's verdict (scripts/gate-report.sh from main).
+  # Runs whatever happened to the other two jobs; never posts success without the judge's PASS of
+  # the same run attempt.
+  # Task 4cb: actions: read is only for the report's runs lookup (GET repos/<repo>/actions/runs/<id>,
+  # whether another gate run whose App check is still pending has finished). The workflow token
+  # reaches the script as RUNS_READ_TOKEN, a name gh never reads by itself; check runs use the App
+  # token only.
+  gate-report:
+    needs: [gate-open, gate-run]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: merge-gate
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, base branch (main), not the PR
+        with:
+          persist-credentials: false
+      - name: App id is set
+        env:
+          GATE_APP_ID: ${{ vars.GATE_APP_ID }}
+        run: |
+          if ! [[ "$GATE_APP_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::could not get a GitHub App token for merge-gate (GATE_APP_ID is missing or not a number in the merge-gate environment, step P3)"; exit 1
+          fi
+      - name: App token (checks write, this repository only)
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.GATE_APP_ID }}
+          private-key: ${{ secrets.GATE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-checks: write
+      - name: Token error
+        if: failure() && steps.token.outcome == 'failure'
+        run: |
+          echo "::error::could not get a GitHub App token for merge-gate (GATE_APP_PRIVATE_KEY is missing or not a valid private key, or the App is not installed on this repository: the token step's error names which)"; exit 1
+      - name: Report the verdict on the App check
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GATE_APP_ID: ${{ vars.GATE_APP_ID }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          OPEN_CHECK_ID: ${{ needs.gate-open.outputs.check_id }}
+          JUDGE_RESULT: ${{ needs.gate-run.result }}
+          JUDGE_ATTEMPT: ${{ needs.gate-run.outputs.result_attempt }}
+          JUDGE_READ_TIME: ${{ needs.gate-run.outputs.read_time }}
+          JUDGE_OUTPUT_B64: ${{ needs.gate-run.outputs.gate_output_b64 }}
+          RUNS_READ_TOKEN: ${{ github.token }}
+        run: bash scripts/gate-report.sh

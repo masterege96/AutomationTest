@@ -1119,6 +1119,12 @@ interface GhScenario {
   env?: GhAnswer;
   policies?: GhAnswer;
   secrets?: GhAnswer;
+  /** Task 4ca: GET .../branches/main/protection/required_status_checks (the merge-gate pin). */
+  checks?: GhAnswer;
+  /** Task 4ca: GET .../environments/merge-gate, its deployment-branch-policies, its variable GATE_APP_ID. */
+  mgEnv?: GhAnswer;
+  mgPolicies?: GhAnswer;
+  mgVar?: GhAnswer;
   pretty?: boolean;
 }
 const err = (msg: string) => ({ err: msg });
@@ -1132,11 +1138,30 @@ const secretsPage = (...names: string[]) => ({
   total_count: names.length,
   secrets: names.map((name) => ({ name, created_at: "2026-11-25T00:00:00Z", updated_at: "2026-11-25T00:00:00Z" })),
 });
+// Task 4ca: the merge-gate App pin and environment as they are after the person's steps P3 and P5 (App id 123456).
+const APP_ID = 123456;
+const requiredChecks = (mergeGateAppId: number | null | undefined) => ({
+  url: "x",
+  strict: true,
+  contexts: ["verify", "db-check", "secrets", "merge-gate"],
+  checks: [
+    { context: "verify", app_id: 15368 },
+    { context: "db-check", app_id: 15368 },
+    { context: "secrets", app_id: 15368 },
+    mergeGateAppId === undefined ? { context: "merge-gate" } : { context: "merge-gate", app_id: mergeGateAppId },
+  ],
+});
+const MG_ENV = { id: 2, name: "merge-gate", protection_rules: [], deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } };
+const mgVar = (value: string) => ({ name: "GATE_APP_ID", value, created_at: "2026-12-03T00:00:00Z", updated_at: "2026-12-03T00:00:00Z" });
 const GOOD: GhScenario = {
   protection: PROTECTION,
   env: ENV_CUSTOM,
   policies: policies({ name: "main", type: "branch" }),
   secrets: secretsPage("OTHER_TOKEN"),
+  checks: requiredChecks(APP_ID),
+  mgEnv: MG_ENV,
+  mgPolicies: policies({ name: "main", type: "branch" }),
+  mgVar: mgVar(String(APP_ID)),
 };
 
 function bootstrapRepo(extra: Record<string, string> = {}): string {
@@ -1191,7 +1216,7 @@ function pathWithoutGh(): string {
     .join(delimiter);
 }
 
-async function bootstrap(sc: GhScenario | "no-gh", args: string[] = [], files: Record<string, string> = {}) {
+async function bootstrap(sc: GhScenario | "no-gh", args: string[] = [], files: Record<string, string> = {}, script = BOOTSTRAP) {
   const repo = bootstrapRepo(files);
   const tmp = tempDir("qa4d-tmp-");
   const stub = join(tempDir("qa4d-gh-"), "bin");
@@ -1209,6 +1234,11 @@ async function bootstrap(sc: GhScenario | "no-gh", args: string[] = [], files: R
         'if [ "$1" = auth ]; then exit "$(cat "$D/auth.rc" 2>/dev/null || echo 0)"; fi',
         '[ "$1" = api ] || { echo "gh stub: unexpected call" >&2; exit 98; }',
         'case "$*" in',
+        // Task 4ca paths first: the merge-gate environment's paths also contain deployment-branch-policies.
+        "  *environments/merge-gate/deployment-branch-policies*) k=mgPolicies ;;",
+        "  *environments/merge-gate/variables/GATE_APP_ID*) k=mgVar ;;",
+        "  *environments/merge-gate*) k=mgEnv ;;",
+        "  *branches/main/protection/required_status_checks*) k=checks ;;",
         "  *deployment-branch-policies*) k=policies ;;",
         "  *environments/production*) k=env ;;",
         "  *actions/secrets*) k=secrets ;;",
@@ -1222,7 +1252,7 @@ async function bootstrap(sc: GhScenario | "no-gh", args: string[] = [], files: R
       ].join("\n"),
     );
     if (sc.authRc !== undefined) writeFileSync(join(stub, "auth.rc"), String(sc.authRc));
-    for (const k of ["protection", "env", "policies", "secrets"] as const) {
+    for (const k of ["protection", "env", "policies", "secrets", "checks", "mgEnv", "mgPolicies", "mgVar"] as const) {
       const a = sc[k];
       if (a === undefined) continue;
       if (typeof a === "object" && a !== null && "err" in a) writeFileSync(join(stub, `${k}.err`), (a as { err: string }).err + "\n");
@@ -1230,7 +1260,7 @@ async function bootstrap(sc: GhScenario | "no-gh", args: string[] = [], files: R
     }
     path = stub + delimiter + (process.env[PATH_KEY] ?? "");
   }
-  const r = await runBash(BOOTSTRAP, args, repo, cleanEnv(tmp, path));
+  const r = await runBash(script, args, repo, cleanEnv(tmp, path));
   const calls = join(stub, "calls.log");
   return { ...r, repo, calls: existsSync(calls) ? readFileSync(calls, "utf8").split(/\r?\n/).filter(Boolean) : [] };
 }
@@ -1244,6 +1274,13 @@ const SEC_FAIL = "  FAIL  no repository-level SUPABASE_* secrets";
 const BP_GH_FAIL = "  FAIL  branch protection on main (gh CLI missing or not signed in, so it can't be verified)";
 const S19_GH_FAIL =
   "  FAIL  production environment and repo secrets (gh CLI missing or not signed in, so they can't be verified)";
+// Task 4ca (AC18/AC19): the [merge-gate] section.
+const MG_PASS = "  PASS  required check merge-gate comes from a GitHub App";
+const MG_FAIL = "  FAIL  required check merge-gate comes from a GitHub App";
+const MG_SKIP = "  SKIP  required check merge-gate source (can't read branch protection)";
+const MGE_PASS = "  PASS  GitHub Environment merge-gate exists, deploys only from main";
+const MGE_FAIL = "  FAIL  GitHub Environment merge-gate exists, deploys only from main";
+const MG_OFFLINE = ["  SKIP  required check merge-gate source (offline mode)", "  SKIP  GitHub Environment merge-gate (offline mode)"];
 const fixOf = (s: string, line: string) => detailOf(s, line).filter((l) => l.startsWith("fix: "));
 const BOOT_FAIL_RE = /^bootstrap-check: FAIL (\d+) of \d+ checks failed \(\d+ skipped\)\. Phase 0 is not complete: /;
 function expectBootFail(expect: Expect, r: Run, failCount: number) {
@@ -1303,7 +1340,8 @@ describe.concurrent("bootstrap-check S19 (AC25-AC31)", { timeout: TEST_TIMEOUT }
     expect(outLines(r.stdout)).toContain(POL_FAIL);
     expect(fixOf(r.stdout, POL_FAIL).length).toBe(1);
     expect(outLines(r.stdout)).toContain(SEC_PASS);
-    expect(r.calls.some((c) => c.includes("deployment-branch-policies"))).toBe(false);
+    // Task 4ca: the merge-gate environment's own policy listing is not production's (it has its own section).
+    expect(r.calls.some((c) => c.includes("environments/production/deployment-branch-policies"))).toBe(false);
     expectBootFail(expect, r, 2);
   });
 
@@ -1346,7 +1384,9 @@ describe.concurrent("bootstrap-check S19 (AC25-AC31)", { timeout: TEST_TIMEOUT }
     ]);
     expect(r.calls).toEqual([]);
     expect(r.code, r.stdout).toBe(0);
-    expect(summary(r.stdout)).toMatch(/^bootstrap-check: PASS (\d+)\/\1 \(2 skipped\)$/);
+    // Task 4ca: --offline also SKIPs the two [merge-gate] lines (AC18/AC19), so 2 + 2 skipped.
+    expect(section(r.stdout, "merge-gate")).toEqual(MG_OFFLINE);
+    expect(summary(r.stdout)).toMatch(/^bootstrap-check: PASS (\d+)\/\1 \(4 skipped\)$/);
   });
 
   it("AC30: gh not on PATH -> FAIL after the branch-protection FAIL, exit 1", async ({ expect }) => {
@@ -1692,8 +1732,274 @@ describe.concurrent("bootstrap-check S19 accepted risk (AC35-AC37)", { timeout: 
     ]);
     expect(r.calls).toEqual([]);
     expect(noRiskText(r.stdout)).toBe(true);
-    expect(summary(r.stdout)).toMatch(/^bootstrap-check: PASS (\d+)\/\1 \(2 skipped\)$/);
+    expect(section(r.stdout, "merge-gate")).toEqual(MG_OFFLINE); // task 4ca: 2 more SKIP lines
+    expect(summary(r.stdout)).toMatch(/^bootstrap-check: PASS (\d+)\/\1 \(4 skipped\)$/);
   });
+});
+
+// =====================================================================================================
+// D1. bootstrap-check [merge-gate]: the merge-gate App pin and environment (task 4ca AC18-AC20)
+// =====================================================================================================
+// Stub answers: GOOD pins merge-gate to App id 123456, GATE_APP_ID is "123456", the environment merge-gate deploys
+// only from the branch main. Each case changes one answer. The base of task 4ca (main at 491996d) is read from git
+// for the "existing lines unchanged" check (CI checks out the full history).
+const BASE_4CA = "491996d";
+const P5_FIX_RE = /^fix: Settings > Branches > main > .*After-merge step P5/;
+const MGE_FIX = "Settings > Environments > merge-gate > Deployment branches: 'Selected branches and tags', one rule: main";
+const E403 = err("gh: Resource not accessible by integration (HTTP 403)");
+const E404 = err("gh: Not Found (HTTP 404)");
+/** The [merge-gate] section's result lines (PASS/FAIL/SKIP), without fix lines. */
+const mgSection = (r: Run) => section(r.stdout, "merge-gate").filter((l) => RESULT_RE.test(l));
+function expectBootPass(expect: Expect, r: Run) {
+  expect(r.code, r.stdout).toBe(0);
+  expect(countOf(r.stdout, "FAIL"), r.stdout).toBe(0);
+  expect(summary(r.stdout)).toMatch(/^bootstrap-check: PASS (\d+)\/\1 \(\d+ skipped\)$/);
+}
+/** Every gh call of the merge-gate section is a read-only GET of one of the four documented paths. */
+function expectMgCalls(expect: Expect, calls: string[]) {
+  const mg = calls.filter((c) => /required_status_checks|environments\/merge-gate/.test(c));
+  for (const c of mg) {
+    expect(c).toMatch(
+      /^api --method GET repos\/\{owner\}\/\{repo\}\/(branches\/main\/protection\/required_status_checks|environments\/merge-gate|environments\/merge-gate\/deployment-branch-policies\?per_page=100|environments\/merge-gate\/variables\/GATE_APP_ID)$/,
+    );
+  }
+  expectReadOnly(expect, calls);
+}
+
+describe.concurrent("bootstrap-check [merge-gate] App pin and environment (task 4ca AC18-AC20)", { timeout: TEST_TIMEOUT }, () => {
+  it("AC18/AC19: pinned to the App (123456), GATE_APP_ID equal, environment main only -> two PASS lines, exit 0", async ({ expect }) => {
+    const r = await bootstrap(GOOD);
+    expect(mgSection(r)).toEqual([`${MG_PASS} (app id ${APP_ID})`, MGE_PASS]);
+    expectBootPass(expect, r);
+    expect(r.calls).toContain("api --method GET repos/{owner}/{repo}/branches/main/protection/required_status_checks");
+    expect(r.calls).toContain("api --method GET repos/{owner}/{repo}/environments/merge-gate/variables/GATE_APP_ID");
+    expect(r.calls).toContain("api --method GET repos/{owner}/{repo}/environments/merge-gate");
+    expect(r.calls).toContain("api --method GET repos/{owner}/{repo}/environments/merge-gate/deployment-branch-policies?per_page=100");
+    expectMgCalls(expect, r.calls);
+    // The section comes right after [github]; every other section keeps its place.
+    const heads = outLines(r.stdout).filter((l) => /^\[.*\]$/.test(l));
+    expect(heads[heads.indexOf("[github]") + 1]).toBe("[merge-gate]");
+  });
+
+  const PIN_FAILS: [string, GhScenario, string][] = [
+    ["pinned to 15368 (GitHub Actions)", { ...GOOD, checks: requiredChecks(15368) }, "GitHub Actions, app id 15368"],
+    ["app_id null (any source)", { ...GOOD, checks: requiredChecks(null) }, "any source"],
+    ["app_id -1 (any source)", { ...GOOD, checks: requiredChecks(-1) }, "any source"],
+    ["no app_id key", { ...GOOD, checks: requiredChecks(undefined) }, "any source"],
+    [
+      "no merge-gate entry",
+      { ...GOOD, checks: { strict: true, contexts: ["verify"], checks: [{ context: "verify", app_id: 15368 }] } },
+      "merge-gate is not a required check",
+    ],
+    ["GATE_APP_ID differs (654321)", { ...GOOD, mgVar: mgVar("654321") }, "pinned app id 123456, but GATE_APP_ID is 654321"],
+    ["required_status_checks 404 (none on main)", { ...GOOD, checks: E404 }, "no required status checks on main"],
+  ];
+  for (const [label, sc, now] of PIN_FAILS) {
+    it(`AC18/AC20: ${label} -> FAIL with the P5 fix line, exit 1`, async ({ expect }) => {
+      const r = await bootstrap(sc);
+      expect(mgSection(r), r.stdout).toContain(MG_FAIL);
+      expect(r.stdout).not.toContain(MG_PASS);
+      const fix = fixOf(r.stdout, MG_FAIL);
+      expect(fix).toHaveLength(1);
+      expect(fix[0]).toMatch(P5_FIX_RE);
+      expect(fix[0]).toContain(`(now: ${now})`);
+      expect(mgSection(r)).toContain(MGE_PASS);
+      expectBootFail(expect, r, 1);
+      expectMgCalls(expect, r.calls);
+    });
+  }
+
+  for (const [label, v] of [["403", E403], ["404", E404]] as const) {
+    it(`AC18/AC20: GATE_APP_ID not readable (${label}) -> PASS line ending (App id not compared), exit 0`, async ({ expect }) => {
+      const r = await bootstrap({ ...GOOD, mgVar: v });
+      expect(mgSection(r)).toEqual([`${MG_PASS} (app id ${APP_ID}) (App id not compared)`, MGE_PASS]);
+      expectBootPass(expect, r);
+    });
+  }
+
+  it("AC19: a GATE_APP_ID value that is not a number is never printed -> FAIL, exit 1", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, mgVar: mgVar("zz-not-an-id-zz") });
+    expect(mgSection(r)).toContain(MG_FAIL);
+    expect(r.stdout + r.stderr).not.toContain("zz-not-an-id-zz");
+    expectBootFail(expect, r, 1);
+  });
+
+  it("AC18/AC20: 403 on branch protection -> SKIP line AND the existing [github] branch-protection FAIL, exit 1", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, protection: E403, checks: E403 });
+    expect(mgSection(r)).toEqual([MG_SKIP, MGE_PASS]);
+    expect(section(r.stdout, "github")).toContain("  FAIL  branch protection on main");
+    expectBootFail(expect, r, 1);
+  });
+
+  it("AC18/AC20: gh missing -> SKIP lines AND the existing [github] FAIL lines, exit 1", async ({ expect }) => {
+    const r = await bootstrap("no-gh");
+    expect(mgSection(r)).toEqual([MG_SKIP, "  SKIP  GitHub Environment merge-gate (can't read environments)"]);
+    expect(section(r.stdout, "github").filter((l) => RESULT_RE.test(l))).toEqual([BP_GH_FAIL, S19_GH_FAIL]);
+    expectBootFail(expect, r, 2);
+  });
+
+  it("AC18/AC20: gh not signed in -> same SKIP lines, no gh api call, exit 1", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, authRc: 1 });
+    expect(mgSection(r)).toEqual([MG_SKIP, "  SKIP  GitHub Environment merge-gate (can't read environments)"]);
+    expect(r.calls.every((c) => c === "auth status")).toBe(true);
+    expectBootFail(expect, r, 2);
+  });
+
+  it("AC18/AC19: --offline -> two SKIP lines, no gh call", async ({ expect }) => {
+    const r = await bootstrap(GOOD, ["--offline"]);
+    expect(mgSection(r)).toEqual(MG_OFFLINE);
+    expect(r.calls).toEqual([]);
+    expectBootPass(expect, r);
+  });
+
+  const ENV_FAILS: [string, GhScenario, string | null][] = [
+    ["environment missing (404)", { ...GOOD, mgEnv: E404 }, "(now: missing)"],
+    ["all branches (deployment_branch_policy null)", { ...GOOD, mgEnv: { ...MG_ENV, deployment_branch_policy: null } }, "(now: all branches)"],
+    ["all branches (no deployment_branch_policy key)", { ...GOOD, mgEnv: { id: 2, name: "merge-gate" } }, "(now: all branches)"],
+    [
+      "protected branches",
+      { ...GOOD, mgEnv: { ...MG_ENV, deployment_branch_policy: { protected_branches: true, custom_branch_policies: false } } },
+      "(now: protected branches)",
+    ],
+    [
+      "neither protected nor custom",
+      { ...GOOD, mgEnv: { ...MG_ENV, deployment_branch_policy: { protected_branches: false, custom_branch_policies: false } } },
+      null,
+    ],
+    ["two rules (main and release)", { ...GOOD, mgPolicies: policies({ name: "main", type: "branch" }, { name: "release", type: "branch" }) }, "(now: 2 rule(s)"],
+    ["one rule *", { ...GOOD, mgPolicies: policies({ name: "*", type: "branch" }) }, "(now: 1 rule(s)"],
+    ["one tag rule main", { ...GOOD, mgPolicies: policies({ name: "main", type: "tag" }) }, "(now: 1 rule(s)"],
+    ["no rules", { ...GOOD, mgPolicies: policies() }, "(now: 0 rule(s)"],
+  ];
+  for (const [label, sc, now] of ENV_FAILS) {
+    it(`AC19/AC20: environment ${label} -> FAIL with the deployment-branches fix, exit 1`, async ({ expect }) => {
+      const r = await bootstrap(sc);
+      expect(mgSection(r), r.stdout).toEqual([`${MG_PASS} (app id ${APP_ID})`, MGE_FAIL]);
+      const fix = fixOf(r.stdout, MGE_FAIL);
+      expect(fix).toHaveLength(1);
+      expect(fix[0]).toContain(MGE_FIX);
+      if (now) expect(fix[0]).toContain(now);
+      expectBootFail(expect, r, 1);
+      expectMgCalls(expect, r.calls);
+    });
+  }
+
+  it("AC19/AC20: environment not readable (403) -> SKIP, never PASS, exit 0", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, mgEnv: E403 });
+    expect(mgSection(r)).toEqual([`${MG_PASS} (app id ${APP_ID})`, "  SKIP  GitHub Environment merge-gate (could not read: HTTP 403)"]);
+    expectBootPass(expect, r);
+  });
+
+  it("AC19: deployment-branch-policies not readable (403) -> SKIP, never PASS", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, mgPolicies: E403 });
+    expect(mgSection(r)).toEqual([
+      `${MG_PASS} (app id ${APP_ID})`,
+      "  SKIP  GitHub Environment merge-gate deployment branches (could not read: HTTP 403)",
+    ]);
+    expectBootPass(expect, r);
+  });
+
+  // AC19: "Existing bootstrap lines and their order don't change": the script at the task's base, run with the same
+  // stub, prints exactly the new script's output without the [merge-gate] section (the summary counts differ).
+  const SAME_SCENARIOS: [string, GhScenario | "no-gh", string[], Record<string, string>][] = [
+    ["GOOD", GOOD, [], {}],
+    ["--offline", GOOD, ["--offline"], {}],
+    ["gh missing", "no-gh", [], {}],
+    ["production 404", { ...GOOD, env: E404 }, [], {}],
+    ["S19 accepted risk (decision open)", FINDINGS, [], DEC_FILE],
+    ["merge-gate all FAIL", { ...GOOD, checks: requiredChecks(15368), mgEnv: E404 }, [], {}],
+  ];
+  for (const [label, sc, args, files] of SAME_SCENARIOS) {
+    it(`AC19: existing lines and order unchanged against the base script (${label})`, async ({ expect }) => {
+      const show = spawnSync("git", ["show", `${BASE_4CA}:scripts/bootstrap-check.sh`], { cwd: ROOT, encoding: "utf8" });
+      expect(show.status, `git show ${BASE_4CA}:scripts/bootstrap-check.sh (needs the full history): ${show.stderr}`).toBe(0);
+      const old = join(tempDir("qa4ca-base-"), "bootstrap-check.sh");
+      writeFileSync(old, show.stdout);
+      const [a, b] = await Promise.all([bootstrap(sc, args, files), bootstrap(sc, args, files, posix(old))]);
+      const strip = (out: string) => {
+        const ls = outLines(out);
+        const i = ls.indexOf("[merge-gate]");
+        let j = i + 1;
+        while (i >= 0 && j < ls.length && !/^\[.*\]$/.test(ls[j]) && ls[j] !== "") j++;
+        const kept = i >= 0 ? [...ls.slice(0, i), ...ls.slice(j)] : ls;
+        return kept.filter((l) => !l.startsWith("bootstrap-check: "));
+      };
+      expect(outLines(a.stdout)).toContain("[merge-gate]");
+      expect(strip(a.stdout)).toEqual(strip(b.stdout));
+    });
+  }
+});
+
+// =====================================================================================================
+// D2. bootstrap-check after the judge job's rename (task 4cb AC6)
+// =====================================================================================================
+// Brief: tasks/4cb/TASK_BRIEF.md AC6. The task's base is main at 2ba244c (4ca merged), read from git (CI checks out
+// the full history). The only change allowed: the fix line under the "pinned to GitHub Actions (15368)" FAIL gains
+// the 4cb sentence. Every other line, its order and the exit code are byte-identical to the base script's.
+const BASE_4CB = "2ba244c";
+const AC6_TEXT = "Since task 4cb no workflow job posts a merge-gate check, so with this source no PR can merge (step P5 of tasks/4ca/TASK_BRIEF.md)";
+let base4cbScript: string | undefined;
+function base4cb(): string {
+  if (!base4cbScript) {
+    const show = spawnSync("git", ["show", `${BASE_4CB}:scripts/bootstrap-check.sh`], { cwd: ROOT, encoding: "utf8" });
+    if (show.status !== 0) throw new Error(`git show ${BASE_4CB}:scripts/bootstrap-check.sh (needs the full history): ${show.stderr}`);
+    base4cbScript = join(tempDir("qa4cb-base-"), "bootstrap-check.sh");
+    writeFileSync(base4cbScript, show.stdout);
+  }
+  return posix(base4cbScript);
+}
+
+describe.concurrent("bootstrap-check [merge-gate] after the rename (task 4cb AC6)", { timeout: TEST_TIMEOUT }, () => {
+  it("AC6: required check merge-gate from app_id 15368 -> the existing FAIL line; its fix line also says no workflow job posts merge-gate since 4cb (P5)", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, checks: requiredChecks(15368) });
+    expect(mgSection(r), r.stdout).toEqual([MG_FAIL, MGE_PASS]);
+    const fix = fixOf(r.stdout, MG_FAIL);
+    expect(fix).toHaveLength(1);
+    expect(fix[0]).toMatch(P5_FIX_RE);
+    expect(fix[0]).toContain("(now: GitHub Actions, app id 15368)");
+    expect(fix[0].toLowerCase()).toContain(AC6_TEXT.toLowerCase());
+    expectBootFail(expect, r, 1);
+    expectMgCalls(expect, r.calls);
+  });
+
+  it("AC6: the 4cb sentence is only on the 15368 fix line (any source, no entry, other app id: fix lines as at 2ba244c)", async ({ expect }) => {
+    for (const sc of [{ ...GOOD, checks: requiredChecks(null) }, { ...GOOD, mgVar: mgVar("654321") }]) {
+      const [a, b] = await Promise.all([bootstrap(sc), bootstrap(sc, [], {}, base4cb())]);
+      expect(fixOf(a.stdout, MG_FAIL)).toEqual(fixOf(b.stdout, MG_FAIL));
+      expect(a.stdout).not.toContain("Since task 4cb");
+    }
+  });
+
+  // The 6 scenarios of 4ca AC20 (the "existing lines unchanged" set), now against the 4cb base: the whole output,
+  // [merge-gate] section and summary included, and the exit code.
+  const SCENARIOS_4CB: [string, GhScenario | "no-gh", string[], Record<string, string>, boolean][] = [
+    ["GOOD", GOOD, [], {}, false],
+    ["--offline", GOOD, ["--offline"], {}, false],
+    ["gh missing", "no-gh", [], {}, false],
+    ["production 404", { ...GOOD, env: E404 }, [], {}, false],
+    ["S19 accepted risk (decision open)", FINDINGS, [], DEC_FILE, false],
+    ["merge-gate all FAIL (15368 pin, environment 404)", { ...GOOD, checks: requiredChecks(15368), mgEnv: E404 }, [], {}, true],
+  ];
+  for (const [label, sc, args, files, pinned15368] of SCENARIOS_4CB) {
+    it(`AC6: every line, its order and the exit code byte-identical to ${BASE_4CB} (${label})`, async ({ expect }) => {
+      const [a, b] = await Promise.all([bootstrap(sc, args, files), bootstrap(sc, args, files, base4cb())]);
+      expect(a.code, a.stdout).toBe(b.code);
+      const oldLines = outLines(b.stdout);
+      const newLines = outLines(a.stdout);
+      expect(newLines.length, a.stdout).toBe(oldLines.length);
+      // The fix line right under the 15368 FAIL line is the only one allowed to differ.
+      const failAt = oldLines.indexOf(MG_FAIL);
+      const fixAt = pinned15368 ? oldLines.findIndex((l, k) => k > failAt && l.trimStart().startsWith("fix: ")) : -1;
+      if (pinned15368) {
+        expect(failAt).toBeGreaterThan(0);
+        expect(newLines[failAt]).toBe(MG_FAIL);
+        expect(newLines[fixAt]).not.toBe(oldLines[fixAt]);
+        expect(newLines[fixAt].startsWith(oldLines[fixAt].replace(/\s+$/, ""))).toBe(true);
+        expect(newLines[fixAt]).toContain(AC6_TEXT);
+      }
+      for (let k = 0; k < oldLines.length; k++) if (k !== fixAt) expect(newLines[k], `line ${k + 1}`).toBe(oldLines[k]);
+    });
+  }
 });
 
 // =====================================================================================================

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | DONE (PR #30, 491996d) |
 | Owner role | devops-cicd (build: `scripts/db-lock.sh`, `scripts/verify.sh`, `vitest.config.ts`); qa-test (tests: `tests/integration/**`, the guard in `playwright.config.ts`) |
 | Branch | `feat/4g-local-db-lock` |
 | Worktree | `../wt-4g-devops-cicd` (build), `../wt-4g-qa-test` (tests, same branch) |
