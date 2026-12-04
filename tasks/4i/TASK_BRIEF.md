@@ -957,6 +957,23 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   known residual; shape scan and hashes are the other controls); not tested as passing or failing.
 - **Left:** the 3 bugs (devops-cicd); then qa-test re-runs this file. Then code-reviewer and security.
 
+### devops-cicd, 2026-12-04 (slice 4ib-1: qa-test's three bugs fixed)
+
+- **Bug 1 (out dir):** a classification failure now removes an existing empty `<out-dir>` too (summary line
+  unchanged: `...; nothing written`); exit 1 and 3 never leave it.
+- **Bug 2 (hashed values with spaces):** the tree is also compared as every run of 2-3 consecutive words (words are
+  Unicode letter/digit runs, joined by one space), so a real name matches across a space, hyphen or line break.
+  `--hash` lowercases and, for a value with whitespace, joins its words with one space (`Jane  Doe` -> `jane doe`);
+  more than 3 words is usage (exit 2). `checks.txt`'s header says so.
+- **Bug 3 (forged lines):** every printed line (stdout and the usage text) has control, C1, line/paragraph separator
+  and bidi characters escaped as `\uXXXX`; a path is otherwise printed as is.
+- **New refusal (contract kind `not exportable: <path>`):** an F or G line naming `scripts/export-template.mjs`,
+  `scripts/template/**` or `templates/template-repo/**`, or a T line whose source is the export script or under
+  `scripts/template/`, fails the classification stage. 5 cases added at the end of `export-template.test.ts`.
+- **qa-test's manifest line** `P tests/integration/export-template.test.ts`: confirmed (the file plants deny values;
+  never exported).
+- **Verified:** `export-template.test.ts` 169/169 through `db-lock.sh run` (real gitleaks 8.30.1 on `PATH`).
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**

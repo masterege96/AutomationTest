@@ -7,7 +7,8 @@
 #   host <name>            a *.supabase.co(m) or *.vercel.app host the shape scan allows (no project's own host)
 #   hash <sha256>          a value that must not be written in this public repo either, as
 #                          `printf '%s' '<value>' | node scripts/export-template.mjs --hash` prints it;
-#                          compared with every word, host name and e-mail address of the tree
+#                          compared with every word, host name and e-mail address of the tree and every run of
+#                          2-3 words (a value with spaces, e.g. a real name, is hashed as its words joined by one space)
 #   binary <blob> <path>   a reviewed non-text file, by its git blob id
 deny masterege96
 deny AutomationTest

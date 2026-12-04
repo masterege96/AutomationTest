@@ -1601,3 +1601,17 @@ describe("export-template: the real tree (AC-B2, B3, B4, B6, B7)", () => {
     );
   });
 });
+
+// =====================================================================================================
+describe("export-template: the export's own files are never exported (devops-cicd, after qa-test's 4ib-1 note)", () => {
+  it.each([
+    ["F scripts/export-template.mjs", "scripts/export-template.mjs"],
+    ["G scripts/export-template.mjs\nS scripts/export-template.mjs 1 stand-in => x", "scripts/export-template.mjs"],
+    ["F scripts/template/gitleaks.toml", "scripts/template/gitleaks.toml"],
+    ["T scripts/template/checks.txt docs/checks.txt", "scripts/template/checks.txt"],
+    ["F templates/template-repo/tasks/README.md", "templates/template-repo/tasks/README.md"],
+  ])("%j is refused by the script itself, not only by the manifest's P lines", (line, path) => {
+    const r = exportFx(fixture(`${line}\n`));
+    expectFail(r, [`not exportable: ${path}`], "classify");
+  }, TIMEOUT);
+});
