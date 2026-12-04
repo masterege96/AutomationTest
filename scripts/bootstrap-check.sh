@@ -316,11 +316,13 @@ else
     FOUND=$(names_like 'GATE_APP_|SUPABASE_')
     if [ -z "$FOUND" ]; then ok "$ORGSEC_NAME"; else bad "$ORGSEC_NAME (found: $FOUND)" "$SEC_MOVE_FIX"; fi
   else
-    # 404 on a personal-account repository: there are no organization secrets. Anything else can't be read.
+    # 404 or 422 ("Validation Failed": what GitHub answers for a repository owned by a user account, seen on the
+    # pilot's PC) on a personal-account repository: there are no organization secrets. Any other code, or a 404/422
+    # whose repository owner is not a User, can't be read (FAIL).
     # Only the repository's own top-level owner.type counts (never a parent, source or template_repository owner):
     # the answer is parsed as JSON by node; no node, bad JSON or any other value is "can't read" (fail closed).
     ORG_CODE="$GH_CODE"; OWNER_TYPE=""
-    if [ "$ORG_CODE" = 404 ] && gh_get "repos/{owner}/{repo}"; then
+    if { [ "$ORG_CODE" = 404 ] || [ "$ORG_CODE" = 422 ]; } && gh_get "repos/{owner}/{repo}"; then
       OWNER_TYPE=$(node -e 'let s="";process.stdin.on("data",(d)=>{s+=d;}).on("end",()=>{try{const j=JSON.parse(s);const t=j!==null&&typeof j==="object"&&!Array.isArray(j)&&j.owner!==null&&typeof j.owner==="object"?j.owner.type:"";process.stdout.write(typeof t==="string"?t:"");}catch(e){}});' <"$GH_OUT" 2>/dev/null)
     fi
     if [ "$OWNER_TYPE" = User ]; then

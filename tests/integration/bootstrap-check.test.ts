@@ -741,7 +741,25 @@ describe.concurrent("bootstrap-check [settings] and new-owner fix lines (task 4i
     expectBootPass(expect, r);
   });
 
+  // GitHub answers the organization-secrets listing of a user-owned repository with 422 "Validation Failed" (the
+  // person's full-mode run on the pilot, 2026-12-04): treated like 404, still only when the repo's own owner is a User.
+  it("AC-A8 (c): organization-secrets 422 on a personal-account repo -> PASS (personal account: none)", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, orgSecrets: err("gh: Validation Failed (HTTP 422)") });
+    expect(settings(r)).toContain(`${ORGSEC} (personal account: none)`);
+    expect(r.calls).toContain("api --method GET repos/{owner}/{repo}");
+    expectBootPass(expect, r);
+  });
+
+  const E422 = err("gh: Validation Failed (HTTP 422)");
   const UNREADABLE: [string, GhScenario, string[]][] = [
+    ["organization-secrets 422, owner an organization", { ...GOOD, orgSecrets: E422, repo: { id: 1, owner: { login: "qa-org", type: "Organization" } } }, [`${fail(ORGSEC)} (could not read: HTTP 422)`]],
+    ["organization-secrets 422, repository unreadable", { ...GOOD, orgSecrets: E422, repo: E403 }, [`${fail(ORGSEC)} (could not read: HTTP 422)`]],
+    [
+      "organization-secrets 422, organization-owned fork of a personal repo",
+      { ...GOOD, orgSecrets: E422, repo: { id: 1, owner: { login: "qa-org", type: "Organization" }, parent: { owner: { login: "qa-person", type: "User" } } } },
+      [`${fail(ORGSEC)} (could not read: HTTP 422)`],
+    ],
+    ["organization-secrets 500", { ...GOOD, orgSecrets: err("gh: Server Error (HTTP 500)") }, [`${fail(ORGSEC)} (could not read: HTTP 500)`]],
     ["organization-secrets 404, owner an organization", { ...GOOD, orgSecrets: E404, repo: { id: 1, owner: { login: "qa-org", type: "Organization" } } }, [`${fail(ORGSEC)} (could not read: HTTP 404)`]],
     ["organization-secrets 404, repository unreadable", { ...GOOD, orgSecrets: E404, repo: E403 }, [`${fail(ORGSEC)} (could not read: HTTP 404)`]],
     ["organization-secrets 403", { ...GOOD, orgSecrets: E403 }, [`${fail(ORGSEC)} (could not read: HTTP 403)`]],
