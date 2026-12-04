@@ -11,8 +11,8 @@ type HeaderRule = { source: string; headers: { key: string; value: string }[] };
 
 const NEXT_CONFIG_MODULE = "../../next.config";
 
-// Local API URL from supabase/config.toml ([api] port 55421). A test value, not a secret.
-const LOCAL_API = "http://127.0.0.1:55421";
+// Local API URL from supabase/config.toml ([api] port 25421). A test value, not a secret.
+const LOCAL_API = "http://127.0.0.1:25421";
 
 // Exact values from specs/2b/threat-model.md A2 (unchanged by specs/3/threat-model.md 6.1). Copy changes from there only.
 const FIVE_HEADERS: Record<string, string> = {

@@ -1311,6 +1311,27 @@ Finding 1 was fixed by the orchestrator in a06d650. The contract entry above is 
   brief; the export has no T line for it today); bash gate 4.3; each test's copy is removed after the test.
 - **Verified:** `bootstrap-new-project.test.ts` 436/436 through `db-lock.sh run`; export of the head PASS.
 
+### devops-cicd, 2026-12-04 (slice 4ib-3: main merged after PR #39; local Supabase ports moved)
+
+- **Merged main** (f315329, PR #39) into `feat/4ib3-template-ci` with a merge commit: `specs/4ib2/*` from main; the
+  manifest, the template `auth.json` (doc links without `https://`, `checklist` keys, `mailer_autoconfirm` citing the
+  docs page) and `bootstrap-new-project.test.ts` keep this branch's lines; Handoff entries kept once each;
+  `tasks/4ib2/TASK_BRIEF.md` State DONE (PR #39, f315329).
+- **CI port clash:** `supabase start` failed twice in CI (verify and db-check) with "failed to bind host port for
+  0.0.0.0:55424 ... address already in use" (inbucket). The local ports 55420-55429 sit inside Linux's ephemeral
+  range (32768-60999, `net.ipv4.ip_local_port_range`), which the runner hands out to outgoing connections, so any
+  of them can be taken at random. Moved to **25420-25429** (same last digit per service: API 25421, DB 25422, Studio
+  25423, inbucket 25424, analytics 25427, pooler 25429, shadow 25420), below the range. 54420-54429 (the suggested
+  example) is inside the range too, so it was not used. Changed: `supabase/config.toml` (ports plus a comment saying
+  why), `tests/integration/csp.test.ts`, `tests/integration/security-headers.test.ts`, `lib/server/csp.test.ts`; the
+  template gets the new `config.toml` through its G line. Nothing else pins them (`git grep 5542` outside `specs/`
+  and `tasks/` history: none; `.env.example` holds names only; `PROJECT_CONTEXT.md`, `playwright.config.ts`,
+  `db-lock.sh` and the workflows read no fixed Supabase port). Sub-brief allowed paths gain those 4 files.
+- **Verified** through `db-lock.sh run`, one file at a time: csp 17/17, security-headers 17/17, `lib/server/csp`
+  16/16, auth-config 21/21, export-template 227/227, prod-auth 246/246, bootstrap-new-project 436/436; export of
+  the head PASS. Not run: a local `supabase start`/`stop` (no Docker daemon on the agent machine); CI's verify and
+  db-check are the first real start on the new ports.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
