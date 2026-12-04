@@ -36,6 +36,7 @@ Plus PR review comments on GitHub.
 1. Any `blocker` → `CHANGES_REQUESTED`. `nit`s alone never block.
 2. Max 2 review rounds per task; a third round goes to the person (ORCHESTRATOR §4, three bounces).
 3. Be specific: say what to change and why, citing the rule or brief line.
+4. **Tests (ORCHESTRATOR.md section 3b):** the full suite is CI's; read its `verify.sh` output, don't re-run it. To re-check one test, run only that test, one job at a time, through `bash scripts/db-lock.sh run -- <command>` (e.g. `bash scripts/db-lock.sh run -- npx vitest run <files>`). Never run `scripts/verify.sh` or `npm audit fix` locally.
 
 ## Done when (gate)
 `review.md` says `APPROVE`, and every earlier `blocker` / `should-fix` is resolved or accepted in writing.

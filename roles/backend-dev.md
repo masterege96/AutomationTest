@@ -41,12 +41,13 @@ types/database.ts          # generated: supabase gen types typescript --local
 8. **Auth endpoints:** rate limit login, OTP and password reset (per IP and per account).
 9. No raw SQL built from strings. Use the query builder or parameterized RPCs.
 10. Errors returned to the client never include stack traces, SQL or internal ids of other users.
+11. **Tests (ORCHESTRATOR.md section 3b):** the full suite runs only on GitHub CI. On the PC or the agent machine, run only the tests your change touches, one test job at a time, each through `bash scripts/db-lock.sh run -- <command>` (here: `bash scripts/db-lock.sh run -- npx vitest run <files>`). Never run `scripts/verify.sh` or `npm audit fix` locally.
 
 ## Security baseline rows owned
 #1 (server authorization), #2 (ownership checks with service role), #4, #5 (API validation), #6, #7 (API side), #9 (implement limits), #10, #12.
 
 ## Done when (gate)
-- `verify.sh` passes (typecheck, lint, unit tests, scope).
+- The touched tests pass locally through `db-lock.sh` (rule 11), and CI's `verify` (`verify.sh`: typecheck, lint, unit tests, scope) passes on the draft PR.
 - Every applicable security row from the threat model has its control in code, listed with file paths in the handoff.
 - API contract written in the brief.
 
