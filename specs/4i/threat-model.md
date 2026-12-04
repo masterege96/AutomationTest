@@ -565,3 +565,16 @@ decision and from one live check that can't be done on the person's plan.
   private customer copies proven only in parts (AC-G3)." In "Gate integrity", replace "(AC-E1-E4)" with "(AC-E1-E7)".
 - **Note (not security):** the Orchestrator handoff line "ask the person for the Claude GitHub App access to
   `agent-team-framework` before 4id" is stale (access exists since 12:11Z); product-spec may drop it.
+
+## 11. Re-check of G1-G5 in the brief (2026-12-04, brief at `550419f`)
+
+Brief re-read: OK
+
+Checked only the lines changed for G1-G5 (`git diff 5edab92 550419f -- tasks/4i/TASK_BRIEF.md`) against section 10:
+G1 (AC-G3 split into public (a) and private (b), AC-E6 points to (b), R8), G2 (the person's step 1 settings before the
+switch to public, Q5 wording, step 2 sentence dropped), G3 (AC-G5 empty-repo check), G4 (AC-B8 "Where to copy from",
+R7), G5 (residuals R7, R8; "AC-E1-E7") all match the required wording. No further brief change needed.
+
+Note (not a gap): the "fork pull request workflows: Require approval for all external contributors" option may only
+appear once the repo is public. If it isn't shown while private, the person sets it right after the switch, before
+setting the rulesets; nothing is pushed in between, so the order is still safe.
