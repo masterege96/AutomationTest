@@ -427,7 +427,11 @@ function expectTemplateAuth(a: { managed: Entry[]; not_managed: Record<string, J
     expect(String(e.source), key).toMatch(/supabase\.com\/docs\/|Supabase CLI 3\.2\.0|new project, read \d{4}-\d{2}-\d{2}/);
     expect(String(e.source), key).not.toMatch(/\brun \d|checklist item/);
   }
-  for (const nm of a.not_managed) expect(String(nm.checklist ?? ""), String(nm.name)).not.toMatch(/item \d|\bR\d\b|task \d/);
+  for (const nm of a.not_managed) {
+    expect(String(nm.checklist ?? ""), String(nm.name)).not.toMatch(/item \d|\bR\d\b|task \d/);
+    // qa-test 4ib-3: AC6's checklist pins are skipped in the template, so each entry must point at the README instead.
+    expect(String(nm.checklist ?? ""), String(nm.name)).toBe("README: Production auth settings");
+  }
 }
 
 function git(args: string[]): { code: number | null; stdout: string } {
@@ -491,7 +495,9 @@ describe("A. the values file (AC1-AC6)", () => {
 
   it("F16 (task 4i): the template's auth.json source has a new project's defaults and this repo's targets", () => {
     const src = join(ROOT, "templates", "template-repo", "supabase", "production", "auth.json");
-    if (IN_TEMPLATE || !fs.existsSync(src)) return;
+    // In the template the T source is not shipped (AC2 checks the exported file there instead); here it must exist.
+    if (IN_TEMPLATE) return;
+    expect(fs.existsSync(src), src).toBe(true);
     const tpl = JSON.parse(realRead(src)) as typeof FILE;
     expect(P.validateAuthFile(realRead(src)).error).toBeUndefined();
     expect(tpl.cli_version).toBe(FILE.cli_version);

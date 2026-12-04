@@ -57,6 +57,7 @@ tests/integration/gate-app.test.ts
 tests/integration/bootstrap-check.test.ts
 tests/integration/export-template.test.ts
 tests/integration/bootstrap-new-project.test.ts
+tests/integration/template-workflow.test.ts   # qa-test: template.yml and placeholder app checks (P in the manifest)
 ```
 
 **Out of scope:** 4ic-4ie; AutomationTest's own app, `next.config.ts`, `playwright.config.ts`, `package.json`

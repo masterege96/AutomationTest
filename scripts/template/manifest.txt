@@ -114,6 +114,7 @@ P tests/integration/security-headers.test.ts
 P tests/integration/pilot-history-*.test.ts
 P tests/integration/export-template.test.ts
 P tests/integration/bootstrap-new-project.test.ts
+P tests/integration/template-workflow.test.ts
 P supabase/migrations/20261125165117_create_todos.sql
 P supabase/tests/03_todos_test.sql
 P supabase/production/auth.json
