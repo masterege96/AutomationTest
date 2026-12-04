@@ -1,0 +1,32 @@
+# Leak checks of the template export (scripts/export-template.mjs; task 4i, AC-B5; threat model F3, F4).
+# Read from the exported commit. Never exported. Every line here is a reviewed decision.
+#   deny <value>           owner value: matched case-insensitively with every character but a-z0-9 removed,
+#                          over the contents of every file (binaries included) and every file path
+#   word <token>           a 20-lowercase-letter token the shape scan allows (it is not a project ref)
+#   owner <name>           a github.com/<owner> the shape scan allows
+#   host <name>            a *.supabase.co(m) or *.vercel.app host the shape scan allows (no project's own host)
+#   hash <sha256>          a value that must not be written in this public repo either, as
+#                          `printf '%s' '<value>' | node scripts/export-template.mjs --hash` prints it;
+#                          compared with every word, 2-3 word run, e-mail, host name and parent domain of a host
+#                          in the tree (so a hashed host also catches its subdomains). Both sides are folded the
+#                          same way (case, accents and Unicode forms ignored). One e-mail, host or word is hashed
+#                          whole; anything else as 1-3 words joined by one space (Jean-Luc -> "jean luc"). A URL is
+#                          refused: hash its host name.
+#   binary <blob> <path>   a reviewed non-text file, by its git blob id
+deny masterege96
+deny AutomationTest
+deny AutomationTests
+deny automation-test
+deny automationtest-merge-gate
+deny 6043332
+
+word finalizationregistry
+owner chalk
+owner gitleaks
+owner owner
+owner privatenumber
+owner sponsors
+owner vitejs
+host api.supabase.com
+host aws-0-eu-west-1.pooler.supabase.com
+host aws-1-eu-west-1.pooler.supabase.com

@@ -1,0 +1,113 @@
+# Classification of every tracked file for the template export (scripts/export-template.mjs; task 4i, AC-B1 to B4).
+# Read from the exported commit. Never exported. A new tracked file must be listed here in the PR that adds it.
+#   F <path>                       exported byte-identical (F, G, P: the rest of the line is the path)
+#   G <path> + S <path> <n> <from> => <to>   exported with literal replacements (<from> exactly <n> times)
+#   T <source> <output>            template-only file, or a second output of a source
+#   P <glob>                       pilot, never exported (* within a path segment, ** across segments)
+version 0.1.0
+
+F .env.example
+F .gitattributes
+F .github/pull_request_template.md
+F .github/workflows/ci.yml
+F .github/workflows/drift.yml
+F .github/workflows/gate.yml
+F .gitignore
+F .npmrc
+F .nvmrc
+F AGENTS.md
+F ORCHESTRATOR.md
+F eslint.config.mjs
+F tsconfig.json
+F vitest.config.ts
+# until 4ib-3 (template versions with the placeholder page of Q4)
+F next.config.ts
+F playwright.config.ts
+F roles/README.md
+F roles/backend-dev.md
+F roles/code-reviewer.md
+F roles/db-architect.md
+F roles/db-builder.md
+F roles/devops-cicd.md
+F roles/frontend-dev.md
+F roles/git-release.md
+F roles/product-spec.md
+F roles/qa-test.md
+F roles/security.md
+F rules/AGENT_RULES.md
+F rules/database-and-deploy.md
+F rules/security-baseline.md
+F scripts/board.sh
+F scripts/bootstrap-check.sh
+F scripts/ci/drift-judge.sh
+F scripts/ci/drift-url-check.sh
+F scripts/ci/install-gitleaks.sh
+F scripts/db-lock.sh
+F scripts/gate-check.sh
+F scripts/gate-report.sh
+F scripts/lessons.sh
+F scripts/prod-auth.mjs
+F scripts/verify.sh
+F supabase/.gitignore
+F supabase/migrations/20261125104017_init.sql
+F supabase/migrations/20261125135502_default_privileges_baseline.sql
+F supabase/migrations/20261125150215_function_privileges.sql
+F supabase/production/drift-role.sql
+# until 4ib-2 (F16: a template auth.json with a new project's documented defaults)
+F supabase/production/auth.json
+F supabase/templates/confirmation.html
+F supabase/templates/magic_link.html
+F supabase/tests/00_bootstrap_test.sql
+F supabase/tests/01_default_privileges_test.sql
+F supabase/tests/02_function_privileges_test.sql
+F templates/PROJECT_CONTEXT.md
+F templates/TASK_BRIEF.md
+F tests/integration/auth-config.test.ts
+F tests/integration/bootstrap-check.test.ts
+F tests/integration/bootstrap-fixture.ts
+F tests/integration/db-lock.test.ts
+F tests/integration/drift-workflow.test.ts
+F tests/integration/gate-app.test.ts
+F tests/integration/gate-check.test.ts
+F tests/integration/gate-spoof-fixture.ts
+F tests/integration/gate-spoof.test.ts
+F tests/integration/gate-yml.ts
+F tests/integration/prod-auth.test.ts
+F tests/integration/task-scripts.test.ts
+F tests/integration/verify-fixes.test.ts
+
+# The bootstrap (scripts/bootstrap-new-project.sh) fills {{PROJECT_SLUG}}.
+G package.json
+S package.json 1 "name": "automation-test", => "name": "{{PROJECT_SLUG}}",
+G package-lock.json
+S package-lock.json 2 "name": "automation-test", => "name": "{{PROJECT_SLUG}}",
+G supabase/config.toml
+S supabase/config.toml 1 project_id = "AutomationTest" => project_id = "{{PROJECT_SLUG}}"
+
+T templates/PROJECT_CONTEXT.md PROJECT_CONTEXT.md
+T templates/template-repo/CHANGELOG.md CHANGELOG.md
+T templates/template-repo/tasks/README.md tasks/README.md
+T templates/template-repo/tasks/decisions/README.md tasks/decisions/README.md
+T templates/template-repo/tasks/incidents/README.md tasks/incidents/README.md
+
+P tasks/**
+P specs/**
+P app/**
+P components/**
+P lib/**
+P public/**
+P tests/e2e/**
+P types/database.ts
+P proxy.ts
+P PROJECT_CONTEXT.md
+P CHANGELOG.md
+P tests/integration/app-code-static.test.ts
+P tests/integration/cookie-options.test.ts
+P tests/integration/csp.test.ts
+P tests/integration/security-headers.test.ts
+P tests/integration/pilot-history-*.test.ts
+P tests/integration/export-template.test.ts
+P supabase/migrations/20261125165117_create_todos.sql
+P supabase/tests/03_todos_test.sql
+P scripts/export-template.mjs
+P scripts/template/**
