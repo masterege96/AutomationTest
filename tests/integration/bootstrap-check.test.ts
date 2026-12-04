@@ -23,6 +23,7 @@ import {
   E404,
   ENV_CUSTOM,
   ENV_FAIL,
+  type Expect,
   ENV_PASS,
   err,
   expectBootFail,
@@ -792,6 +793,239 @@ describe.concurrent("bootstrap-check [settings] and new-owner fix lines (task 4i
       expect(fix[0]).toContain("README, Phase 0 checklist step");
       expect(r.stdout).not.toMatch(PILOT_TEXT);
       expect(r.stdout).not.toMatch(/Since task/);
+    });
+  }
+});
+
+// =====================================================================================================
+// qa-test (task 4ia): more AC-A8 FAIL cases and threat-model rows T12-T14 (specs/4i/threat-model.md section 8, F11)
+// =====================================================================================================
+// Each case changes one stub answer from GOOD (the README's settings). Fail closed: a missing key or an unreadable
+// answer is never a PASS; look-alike names and values are never a FAIL or printed.
+const FIX_STEP_RE = /^fix: .*\(README, Phase 0 checklist step \d+\)/;
+/** Every FAIL line in `lines` has exactly one fix line, and it names a README Phase 0 checklist step. */
+function expectFixesNameStep(expect: Expect, out: string, lines: string[]) {
+  for (const l of lines) {
+    const fix = fixOf(out, l);
+    expect(fix, `${l}\n${out}`).toHaveLength(1);
+    expect(fix[0], l).toMatch(FIX_STEP_RE);
+  }
+}
+
+describe.concurrent("bootstrap-check [settings]: qa-test additions (task 4ia AC-A8, F11, T12-T14)", { timeout: TEST_TIMEOUT }, () => {
+  // ---------- (a) branch protection ----------
+  for (const [label, v, code] of [
+    ["403", E403, "HTTP 403"],
+    ["404 (main not protected)", E404, "HTTP 404"],
+    ["error without an HTTP code", err("error connecting to api.github.com"), null],
+  ] as const) {
+    it(`AC-A8 (a): branch protection ${label} -> the three main lines FAIL (could not read), never PASS, exit 1`, async ({ expect }) => {
+      const r = await bootstrap({ ...GOOD, protection: v });
+      const why = code ? `(could not read: ${code})` : "(could not read: gh api failed)";
+      const lines = [BYPASS, FORCE, CHECKS3].map((p) => `${fail(p)} ${why}`);
+      expect(settings(r), r.stdout).toEqual([...lines, WFTOK, WFAPP, GATESEC, ORGSEC]);
+      expectFixesNameStep(expect, r.stdout, lines);
+      expect(section(r.stdout, "github")).toContain("  FAIL  branch protection on main");
+      expectBootFail(expect, r, 4);
+      expectReadOnly(expect, r.calls);
+    });
+  }
+
+  it("AC-A8 (a): enforce_admins off while another protection object is enabled -> still FAIL (no match across objects)", async ({ expect }) => {
+    const r = await bootstrap({
+      ...GOOD,
+      protection: protection({
+        required_signatures: { url: "x", enabled: true },
+        enforce_admins: { url: "x", enabled: false },
+        required_linear_history: { enabled: true },
+      }),
+    });
+    expect(settings(r), r.stdout).toEqual([fail(BYPASS), FORCE, CHECKS3, WFTOK, WFAPP, GATESEC, ORGSEC]);
+    expectBootFail(expect, r, 1);
+  });
+
+  for (const [label, over, why] of [
+    ["allow_force_pushes key missing", { allow_force_pushes: undefined }, "force pushes"],
+    ["allow_deletions key missing", { allow_deletions: undefined }, "deletion"],
+    ["both keys missing", { allow_force_pushes: undefined, allow_deletions: undefined }, "force pushes, deletion"],
+  ] as const) {
+    it(`AC-A8 (a): ${label} -> FAIL (now allowed: ${why}), fail closed`, async ({ expect }) => {
+      const r = await bootstrap({ ...GOOD, protection: protection(over) });
+      const line = `${fail(FORCE)} (now allowed: ${why})`;
+      expect(settings(r), r.stdout).toContain(line);
+      expectFixesNameStep(expect, r.stdout, [line]);
+      expectBootFail(expect, r, 1);
+    });
+  }
+
+  const CHECK_CASES: [string, Record<string, unknown>, string][] = [
+    [
+      "every check from another source (null, -1, another App)",
+      checksOf({ context: "verify", app_id: 999 }, { context: "db-check", app_id: -1 }, { context: "secrets" }),
+      "verify, db-check, secrets",
+    ],
+    [
+      "app id 153680 and 1536 (look-alikes of 15368)",
+      checksOf({ context: "verify", app_id: 153680 }, { context: "db-check", app_id: 1536 }, { context: "secrets", app_id: 15368 }),
+      "verify, db-check",
+    ],
+    [
+      "look-alike contexts verify-extra, xdb-check, secrets2 from GitHub Actions",
+      checksOf({ context: "verify-extra", app_id: 15368 }, { context: "xdb-check", app_id: 15368 }, { context: "secrets2", app_id: 15368 }),
+      "verify, db-check, secrets",
+    ],
+    [
+      "only the legacy contexts list, no checks array",
+      { ...PROTECTION, required_status_checks: { strict: true, contexts: ["verify", "db-check", "secrets"] } },
+      "verify, db-check, secrets",
+    ],
+    ["no required_status_checks at all", { ...PROTECTION, required_status_checks: undefined }, "verify, db-check, secrets"],
+  ];
+  for (const [label, prot, missing] of CHECK_CASES) {
+    it(`AC-A8 (a): ${label} -> FAIL (missing or another source: ${missing})`, async ({ expect }) => {
+      const r = await bootstrap({ ...GOOD, protection: prot });
+      const line = `${fail(CHECKS3)} (missing or another source: ${missing})`;
+      expect(settings(r), r.stdout).toContain(line);
+      expectFixesNameStep(expect, r.stdout, [line]);
+      expect(r.code).toBe(1);
+    });
+  }
+
+  it("AC-A8 (a): checks with app_id before context (key order) and extra required checks -> PASS", async ({ expect }) => {
+    const prot = {
+      ...PROTECTION,
+      required_status_checks: {
+        strict: true,
+        contexts: ["lint", "verify", "db-check", "secrets"],
+        checks: [{ app_id: 15368, context: "secrets" }, { context: "lint", app_id: 42 }, { app_id: 15368, context: "verify" }, { context: "db-check", app_id: 15368 }],
+      },
+    };
+    const r = await bootstrap({ ...GOOD, protection: prot, pretty: true });
+    expect(settings(r), r.stdout).toEqual(SETTINGS_PASS);
+    expectBootPass(expect, r);
+  });
+
+  // ---------- (b) Actions workflow permissions ----------
+  for (const [label, wf, lines] of [
+    ["empty answer {}", {}, [fail(WFTOK), fail(WFAPP)]],
+    ["default_workflow_permissions null", { default_workflow_permissions: null, can_approve_pull_request_reviews: false }, [fail(WFTOK)]],
+    ["can_approve_pull_request_reviews missing", { default_workflow_permissions: "read" }, [fail(WFAPP)]],
+    ["write and approve (both wrong)", { default_workflow_permissions: "write", can_approve_pull_request_reviews: true }, [fail(WFTOK), fail(WFAPP)]],
+  ] as const) {
+    it(`AC-A8 (b): workflow permissions ${label} -> FAIL, fail closed`, async ({ expect }) => {
+      const r = await bootstrap({ ...GOOD, wfPerms: wf });
+      for (const l of lines) expect(settings(r), r.stdout).toContain(l);
+      expectFixesNameStep(expect, r.stdout, [...lines]);
+      expectBootFail(expect, r, lines.length);
+      expect(r.calls).toContain("api --method GET repos/{owner}/{repo}/actions/permissions/workflow");
+    });
+  }
+
+  // ---------- (c) repository and organization secrets ----------
+  it("AC-A8 (c): repository secrets GATE_APP_ID and GATE_APP_PRIVATE_KEY on the second page -> FAIL listing both, sorted", async ({ expect }) => {
+    const page1 = secretsPage(...Array.from({ length: 100 }, (_, i) => `OTHER_${String(i).padStart(3, "0")}`));
+    const page2 = secretsPage("GATE_APP_PRIVATE_KEY", "GATE_APP_ID");
+    const r = await bootstrap({ ...GOOD, secrets: JSON.stringify(page1, null, 2) + "\n" + JSON.stringify(page2) + "\n" });
+    const line = `${fail(GATESEC)} (found: GATE_APP_ID, GATE_APP_PRIVATE_KEY)`;
+    expect(settings(r), r.stdout).toContain(line);
+    expectFixesNameStep(expect, r.stdout, [line]);
+    expect(r.stdout).not.toContain("OTHER_0");
+    expectBootFail(expect, r, 1);
+  });
+
+  it("AC-A8 (c): organization secret GATE_APP_PRIVATE_KEY on the second page -> FAIL naming it", async ({ expect }) => {
+    const page1 = secretsPage(...Array.from({ length: 100 }, (_, i) => `ORG_${String(i).padStart(3, "0")}`));
+    const page2 = secretsPage("GATE_APP_PRIVATE_KEY");
+    const r = await bootstrap({ ...GOOD, orgSecrets: JSON.stringify(page1) + "\n" + JSON.stringify(page2, null, 2) + "\n" });
+    const line = `${fail(ORGSEC)} (found: GATE_APP_PRIVATE_KEY)`;
+    expect(settings(r), r.stdout).toContain(line);
+    expectFixesNameStep(expect, r.stdout, [line]);
+    expect(r.stdout).not.toContain("ORG_0");
+    expectBootFail(expect, r, 1);
+  });
+
+  it("AC-A8 (c): look-alike names (MY_SUPABASE_URL, GATE_APPX, XGATE_APP_ID, supabase_url) in repo and org secrets -> PASS", async ({ expect }) => {
+    const names = ["MY_SUPABASE_URL", "GATE_APPX", "XGATE_APP_ID", "NOT_GATE_APP_KEY"];
+    const r = await bootstrap({ ...GOOD, secrets: secretsPage("OTHER_TOKEN", ...names), orgSecrets: secretsPage(...names, "supabase_url") });
+    expect(settings(r), r.stdout).toEqual(SETTINGS_PASS);
+    expect(section(r.stdout, "github")).toContain(SEC_PASS);
+    for (const n of names) expect(r.stdout).not.toContain(n);
+    expectBootPass(expect, r);
+  });
+
+  it("AC-A8 (c): a secret entry that carried a value would never be printed, only the name", async ({ expect }) => {
+    const canary = ["qa", "canary", "value", "4ia"].join("-");
+    const withValue = (name: string) => ({ total_count: 1, secrets: [{ name, value: canary, created_at: "2026-12-04T00:00:00Z" }] });
+    const r = await bootstrap({ ...GOOD, secrets: withValue("GATE_APP_PRIVATE_KEY"), orgSecrets: withValue("SUPABASE_X") });
+    expect(settings(r)).toContain(`${fail(GATESEC)} (found: GATE_APP_PRIVATE_KEY)`);
+    expect(settings(r)).toContain(`${fail(ORGSEC)} (found: SUPABASE_X)`);
+    expect(r.stdout + r.stderr).not.toContain(canary);
+    expectBootFail(expect, r, 2);
+  });
+
+  it("AC-A8 (c): organization-owned repo with readable org secrets and none matching -> PASS, no owner lookup", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, orgSecrets: secretsPage("ORG_DEPLOY_KEY"), repo: { id: 1, owner: { login: "qa-org", type: "Organization" } } });
+    expect(settings(r), r.stdout).toEqual(SETTINGS_PASS);
+    expect(r.calls).not.toContain("api --method GET repos/{owner}/{repo}");
+    expectBootPass(expect, r);
+  });
+
+  // Threat model T12 (b): a fork or template copy owned by an organization still has organization secrets. GitHub's
+  // repository answer then carries other owner objects (parent, source, template_repository) that may be a User; only
+  // the repository's own owner decides "personal account".
+  for (const [label, key] of [
+    ["fork of a personal repo (parent and source owner User)", "fork"],
+    ["created from a personal template (template_repository owner User)", "template"],
+  ] as const) {
+    it(`AC-A8 (c), T12: org-secrets 404 on an organization-owned ${label} -> FAIL (could not read), never PASS`, async ({ expect }) => {
+      const userRepo = { id: 9, name: "upstream", owner: { login: "qa-person", id: 8, type: "User", site_admin: false } };
+      const orgOwner = { login: "qa-org", id: 7, type: "Organization", site_admin: false };
+      const repo =
+        key === "fork"
+          ? { id: 1, name: "fixture", owner: orgOwner, fork: true, parent: userRepo, source: userRepo, organization: orgOwner }
+          : { id: 1, name: "fixture", owner: orgOwner, template_repository: userRepo, organization: orgOwner };
+      // GitHub lists "owner" before "parent"/"source"/"template_repository"; put the nested User first as well, to
+      // show the answer is not read by position.
+      for (const order of ["owner-first", "nested-first"] as const) {
+        const body = order === "owner-first" ? repo : { ...Object.fromEntries(Object.entries(repo).filter(([k]) => k !== "owner")), owner: orgOwner };
+        const r = await bootstrap({ ...GOOD, orgSecrets: E404, repo: body });
+        expect(settings(r), `${order}\n${r.stdout}`).toContain(`${fail(ORGSEC)} (could not read: HTTP 404)`);
+        expect(r.stdout).not.toContain("(personal account: none)");
+        expect(r.code).toBe(1);
+      }
+    });
+  }
+
+  // ---------- (d) unreadable answers in full mode: FAIL, and the fix names the README step ----------
+  it("AC-A8 (d): gh not signed in -> one SKIP line in [settings], no gh api call, the [github] FAILs keep the run red", async ({ expect }) => {
+    const r = await bootstrap({ ...GOOD, authRc: 1 });
+    expect(settings(r)).toEqual(["  SKIP  repository settings (can't read them)"]);
+    expect(r.calls.filter((c) => c.startsWith("api "))).toEqual([]);
+    expectBootFail(expect, r, 2);
+  });
+
+  it("AC-A8 (d): the README's settings with the S19 decision open -> [settings] all PASS, exit 0 (the pilot's own case)", async ({ expect }) => {
+    const r = await bootstrap(FINDINGS, [], DEC_FILE);
+    expect(settings(r), r.stdout).toEqual(SETTINGS_PASS);
+    expectBootPassWithRisk(expect, r, 2);
+  });
+
+  // AC-A8: "Each FAIL's fix names the README Phase 0 step." The unreadable cases of (c) and (d).
+  const UNREADABLE_FIX: [string, GhScenario, string[]][] = [
+    ["repository secrets listing 403", { ...GOOD, secrets: E403 }, [`${fail(GATESEC)} (could not read: HTTP 403)`]],
+    ["organization secrets listing 403", { ...GOOD, orgSecrets: E403 }, [`${fail(ORGSEC)} (could not read: HTTP 403)`]],
+    ["production environment 403", { ...GOOD, env: E403 }, [`${ENV_FAIL} (could not read: HTTP 403)`, `${POL_FAIL} (could not read: HTTP 403)`]],
+    ["production branch-policy listing 403", { ...GOOD, policies: E403 }, [`${POL_FAIL} (could not read: HTTP 403)`]],
+    ["merge-gate environment 403", { ...GOOD, mgEnv: E403 }, [`${MGE_FAIL} (could not read: HTTP 403)`]],
+    ["GATE_APP_ID 403", { ...GOOD, mgVar: E403 }, [`${MG_FAIL} (app id ${APP_ID}) (GATE_APP_ID (could not read: HTTP 403))`]],
+    ["workflow permissions 403", { ...GOOD, wfPerms: E403 }, [`${fail(WFTOK)} (could not read: HTTP 403)`, `${fail(WFAPP)} (could not read: HTTP 403)`]],
+  ];
+  for (const [label, sc, lines] of UNREADABLE_FIX) {
+    it(`AC-A8 (d): ${label} -> FAIL whose fix names the README Phase 0 step`, async ({ expect }) => {
+      const r = await bootstrap(sc);
+      for (const l of lines) expect(outLines(r.stdout), r.stdout).toContain(l);
+      expectFixesNameStep(expect, r.stdout, lines);
+      expect(r.code).toBe(1);
     });
   }
 });
