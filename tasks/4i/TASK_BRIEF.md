@@ -965,6 +965,7 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   no value. Symlinked `PROJECT_CONTEXT.md`: refused. Interactive: refused answer asked again; Enter takes the remote
   default. Not exercised: a failure between temp write and rename (needs a non-root fixture; qa-test).
 - **No test file changed in 4ib-2**, so no local test run; the qa-test tests for the bootstrap come next.
+
 ### qa-test, 2026-12-04 (slice 4ib-1: export fixture and abuse tests)
 
 - **Changed:** `tests/integration/export-template.test.ts` (new, 164 tests); `scripts/template/manifest.txt` one line
