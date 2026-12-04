@@ -3,12 +3,15 @@
 # git only: never checked out, installed or executed. Don't add steps that run
 # PR code here (that would hand PR code the base repo's token).
 #
-# Task 4ca: three jobs. merge-gate (the judge, unchanged job id: it still produces the GitHub Actions
-# merge-gate check that branch protection requires until the person switches the source) runs
-# gate-check.sh with no secret. gate-open and gate-report hold a GitHub App token (environment
-# merge-gate, main only) and post the App check named merge-gate on the PR head with the judge's
-# verdict. They never check out, fetch or run the PR, and no ${{ }} appears in their run: blocks
-# (values arrive through env:). A missing or broken App setup makes them red, never the judge.
+# Task 4ca: three jobs. gate-run (the judge; job id renamed in task 4cb) runs gate-check.sh
+# with no secret. gate-open and gate-report hold a GitHub App token (environment merge-gate, main
+# only) and post the App check named merge-gate on the PR head with the judge's verdict. They never
+# check out, fetch or run the PR, and no ${{ }} appears in their run: blocks (values arrive through
+# env:). A missing or broken App setup makes them red, never the judge.
+# Task 4cb: branch protection requires merge-gate from the App only (4ca step P5), so no workflow job
+# posts a check named merge-gate any more; the judge's own Actions check is gate-run, which is not an
+# approval and nothing may read it as one. Re-pinning merge-gate to GitHub Actions now locks main
+# (step P6b of tasks/4cb/TASK_BRIEF.md).
 name: gate
 on:
   pull_request_target:
@@ -23,7 +26,7 @@ concurrency:
   group: merge-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
-  merge-gate:
+  gate-run:
     runs-on: ubuntu-24.04 # pinned runner image, like ci.yml (no "latest")
     timeout-minutes: 5
     # Task 4ca: data for gate-report. read_time and result_attempt are written by main's code; the
@@ -79,9 +82,15 @@ jobs:
           if ! base=$(gh api --method GET --include "repos/$REPO/pulls/$PR" --jq '.base.ref') || [ -z "$base" ]; then
             echo "::error::could not read the PR's current base branch (GitHub API); the gate fails closed, re-run the job"; exit 1
           fi
-          date_hdr=$(printf '%s\n' "$base" | tr -d '\r' | sed '/^$/q' | sed -n 's/^[Dd][Aa][Tt][Ee]: *//p' | sed -n 1p)
-          base=$(printf '%s\n' "$base" | tr -d '\r' | sed '1,/^$/d' | sed '/^$/d')
-          read_time=""; [ -n "$date_hdr" ] && read_time=$(date -u -d "$date_hdr" +%Y-%m-%dT%H:%M:%SZ)
+          # Task 4cb (review nit 6): awk reads all of its input (no early quit, so no SIGPIPE under the
+          # default shell's pipefail, whatever the size of the headers), and every failure of the
+          # parsing below ends in the ::error:: line, never in a silent exit.
+          if ! date_hdr=$(printf '%s\n' "$base" | tr -d '\r' | awk 'h == 0 && /^$/ { h = 1 } h == 0 && d == "" && tolower($0) ~ /^date:/ { sub(/^[^:]*: */, ""); d = $0 } END { print d }') ||
+             ! base=$(printf '%s\n' "$base" | tr -d '\r' | awk 'h == 1 && $0 != "" { print } h == 0 && /^$/ { h = 1 }'); then
+            date_hdr=""; base=""
+          fi
+          read_time=""
+          if [ -n "$date_hdr" ]; then read_time=$(date -u -d "$date_hdr" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || read_time=""; fi
           if [ -z "$base" ] || ! [[ "$read_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
             echo "::error::could not read the PR's current base branch or GitHub's server time (GitHub API); the gate fails closed, re-run the job"; exit 1
           fi
@@ -201,14 +210,19 @@ jobs:
   # Task 4ca: completes the App check with the judge's verdict (scripts/gate-report.sh from main).
   # Runs whatever happened to the other two jobs; never posts success without the judge's PASS of
   # the same run attempt.
+  # Task 4cb: actions: read is only for the report's runs lookup (GET repos/<repo>/actions/runs/<id>,
+  # whether another gate run whose App check is still pending has finished). The workflow token
+  # reaches the script as RUNS_READ_TOKEN, a name gh never reads by itself; check runs use the App
+  # token only.
   gate-report:
-    needs: [gate-open, merge-gate]
+    needs: [gate-open, gate-run]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: merge-gate
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, base branch (main), not the PR
         with:
@@ -239,8 +253,9 @@ jobs:
           GATE_APP_ID: ${{ vars.GATE_APP_ID }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           OPEN_CHECK_ID: ${{ needs.gate-open.outputs.check_id }}
-          JUDGE_RESULT: ${{ needs.merge-gate.result }}
-          JUDGE_ATTEMPT: ${{ needs.merge-gate.outputs.result_attempt }}
-          JUDGE_READ_TIME: ${{ needs.merge-gate.outputs.read_time }}
-          JUDGE_OUTPUT_B64: ${{ needs.merge-gate.outputs.gate_output_b64 }}
+          JUDGE_RESULT: ${{ needs.gate-run.result }}
+          JUDGE_ATTEMPT: ${{ needs.gate-run.outputs.result_attempt }}
+          JUDGE_READ_TIME: ${{ needs.gate-run.outputs.read_time }}
+          JUDGE_OUTPUT_B64: ${{ needs.gate-run.outputs.gate_output_b64 }}
+          RUNS_READ_TOKEN: ${{ github.token }}
         run: bash scripts/gate-report.sh
