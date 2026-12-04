@@ -122,3 +122,23 @@ None blocking for security. Observations for the owning roles:
 1. devops-cicd: confirm the full-mode bootstrap-check on AutomationTest's real settings before merge (AC-A8 last
    sentence); not verifiable from this machine.
 2. 4ib: `scripts/prod-auth.mjs` header comments still cite pilot task files (comments, Q6).
+
+## Re-gate at 8e7b53a (code changed after the PASS at 81644b7)
+
+Reviewed `git diff 7527084 8e7b53a`. The result is still PASS.
+- `scripts/bootstrap-check.sh`: text only. The three `[github]` branch-protection fix lines now name README step 7,
+  and the merge-gate-environment-missing fix now says the environment holds "your merge-gate App's id and key". No
+  condition, exit code or API call changed, and still no value is printed.
+- `templates/PROJECT_CONTEXT.md`: the placeholder list now gives names without braces, and the Conventions and
+  baseline N/A rows are new placeholders. It holds no owner value, secret or project ref; `SUPABASE_PROJECT` still
+  says "never its ref, keys or passwords".
+- `ORCHESTRATOR.md` 3b: only "(task 4h, 2026-11-26)" removed; the full-suite-on-CI rule is unchanged.
+- Tests: the AC-A3 regex follows the new fix wording and adds an assertion (every case contains "your merge-gate
+  App"), which makes the test stricter. In `verify-fixes.test.ts`, AC34 skips `pilot-history-bootstrap.test.ts`
+  only when that file is absent (a template copy, AC-A5). In this repo the file exists, so it is still scanned.
+- `tasks/4ia/TASK_BRIEF.md` adds `specs/4i/threat-model.md` (carried unchanged) to the allowed paths, which fixes the
+  earlier `[scope]` FAIL.
+- Deny-list `git grep` over `ORCHESTRATOR.md`, `templates/`, `scripts/bootstrap-check.sh`: 0 hits.
+- `bootstrap-check.test.ts` re-run alone via `db-lock.sh run`: 155 passed.
+- CI on 8e7b53a: `verify`, `db-check` and `secrets` all succeeded. The earlier verify `[scope]` blocker (finding 0)
+  is resolved.
