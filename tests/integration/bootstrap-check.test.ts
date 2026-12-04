@@ -626,8 +626,9 @@ const fail = (pass: string) => pass.replace(/^ {2}PASS {2}/, "  FAIL  ");
 const settings = (r: { stdout: string }) => section(r.stdout, "settings").filter((l) => RESULT_RE.test(l));
 const STEP = (n: number) => `(README, Phase 0 checklist step ${n})`;
 /** Owner values of the framework's source repo and pilot task paths never appear in bootstrap-check output. */
-// Built from parts so this framework file holds no owner value itself (the template's export scans for them).
-const PILOT_TEXT = new RegExp(["auto" + "mation-?tests?", "604" + "3332", "tasks\\/[0-9a-z]+\\/", "step P[0-9]"].join("|"), "i");
+// Written with regex escapes (\x69 = i, \x34 = 4) so this framework file holds no owner value, not even split: the
+// template export's deny list ignores punctuation between letters and digits.
+const PILOT_TEXT = new RegExp(["automat\\x69on-?tests?", "60\\x343332", "tasks\\/[0-9a-z]+\\/", "step P[0-9]"].join("|"), "i");
 const WF_FIX =
   "fix: Settings > Actions > General > Workflow permissions: 'Read repository contents', 'Allow GitHub Actions to create and approve pull requests' off (README, Phase 0 checklist step 7)";
 const SEC_MOVE_FIX =

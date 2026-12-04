@@ -86,6 +86,7 @@ Copied from `tasks/4i/TASK_BRIEF.md` section B (AC-H1); that brief is the source
 scripts/export-template.mjs
 scripts/template/**
 scripts/prod-auth.mjs          # header comments only (AC-A2 leftover)
+tests/integration/bootstrap-check.test.ts   # one line: PILOT_TEXT without a split owner value (the deny list is punctuation-blind)
 templates/template-repo/**
 ```
 

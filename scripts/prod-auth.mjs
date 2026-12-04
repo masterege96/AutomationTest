@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// prod-auth.mjs: production auth settings as code (task 4f; tasks/4f/TASK_BRIEF.md, specs/4f/threat-model.md).
+// prod-auth.mjs: production auth settings as code (from the framework's task 4f).
 //
 // WHO RUNS IT: the person, on their own computer, in PowerShell or cmd (not Git Bash: it can't hide the input).
 // Never an agent, never CI: the script refuses when CI, GITHUB_ACTIONS, AI_AGENT or CLAUDECODE is set (an accident
-// guard, not a security boundary). Step-by-step instructions: tasks/4f/TASK_BRIEF.md, "After merge, the person's steps".
+// guard, not a security boundary). First run: the README's Phase 0 checklist. After merge of a reviewed auth.json
+// change: a check run, then --apply.
 //
 // WHAT IT DOES: compares the production auth settings (Supabase Management API, GET/PATCH
 // /v1/projects/<ref>/config/auth) with supabase/production/auth.json. It reads and changes only the managed keys in

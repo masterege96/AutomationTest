@@ -1,0 +1,6 @@
+# The template export's own gitleaks config (task 4i, AC-B5 d): gitleaks' default rules and no allowlist.
+# The export passes it with --config, so a .gitleaks.toml in the exported tree is never read.
+title = "template export"
+
+[extend]
+useDefault = true

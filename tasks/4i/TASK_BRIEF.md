@@ -859,6 +859,31 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   - Fixtures: a temp git repo with the manifest, checks and gitleaks config committed (as `gate-check.test.ts` builds
     repos), and a stub `gitleaks` on `PATH` where the real one isn't installed (CI's `secrets` job installs 8.30.1 with
     `scripts/ci/install-gitleaks.sh`).
+- **Built (4ib-1):** `scripts/export-template.mjs`, `scripts/template/{manifest.txt,checks.txt,gitleaks.toml}`,
+  T sources `templates/template-repo/{CHANGELOG.md,tasks/README.md,tasks/decisions/README.md,tasks/incidents/README.md}`
+  (root `PROJECT_CONTEXT.md` from `templates/PROJECT_CONTEXT.md`). Leftovers: `prod-auth.mjs` header comments cite
+  the README instead of the 4f brief (AC26's pinned words kept); `bootstrap-check.test.ts` `PILOT_TEXT` no longer
+  holds the owner values split in two (the deny list ignores punctuation, so `"auto" + "mation"` was a hit). Not
+  changed: bootstrap-check's S19 block (in the template the pilot decision file is absent, so the RISK path never runs
+  and nothing prints its path; G table: may stay). Shape-scan allowlist entries added after review of every hit at
+  this head: `word finalizationregistry` (an npm package name), owners `chalk`, `gitleaks`, `owner` (a test
+  placeholder), `privatenumber`, `sponsors`, `vitejs` (npm funding links), hosts `api.supabase.com` and the two
+  regional pooler hosts `aws-{0,1}-eu-west-1.pooler.supabase.com` of `drift-workflow.test.ts` (no project in them).
+- **Verified:** export of the branch head: PASS, 76 files; a second run gives `diff -r` empty and the same tree id,
+  equal to `git write-tree` of the output; `{{PROJECT_SLUG}}` in the 4 places; `board.sh` and `lessons.sh` exit 0
+  in the tree. Manual negative controls (scratch clone, real gitleaks 8.30.1): unlisted file, symlink, `..`,
+  absolute and duplicate entries, `specs/` and `.gitleaksignore` outputs, classified twice, listed but missing,
+  substitution count, deny value in a comment and `Master Ege96` in a file name, 20-letter ref, `x@gmail.com`,
+  supabase/vercel hosts, github owner, session link, fake key, fake key with `gitleaks:allow` and with a muting
+  `.gitleaks.toml`, binary, non-npm `resolved`, hashed value, gitleaks missing (exit 3), non-empty out dir and bad
+  commit (exit 2): each fails as the contract says; untracked `.env.local`, `supabase/.temp/` and an uncommitted F
+  edit are absent from the tree. Tests (through `db-lock.sh run`): bootstrap-check 160/160, prod-auth 245/245.
+- **Needs the person / orchestrator:** (1) the `hash` lines: values that must not appear in this public repo either
+  (the pilot's Supabase project ref, its production host, the person's real name and e-mail), each made with
+  `printf '%s' '<value>' | node scripts/export-template.mjs --hash` on the person's machine and added to
+  `scripts/template/checks.txt` by PR; the file has none yet. (2) "The export never writes outside the repo" is read
+  as: it writes only into the one named, empty out dir (AC-B7 needs two dirs, AC-B10 `$RUNNER_TEMP`); F10's "no
+  `--target`" is the bootstrap's rule (4ib-2).
 
 ## Blocked (fill in only when BLOCKED)
 
