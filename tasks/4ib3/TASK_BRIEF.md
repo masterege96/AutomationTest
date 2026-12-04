@@ -55,6 +55,7 @@ scripts/prod-auth.mjs
 tests/integration/prod-auth.test.ts
 tests/integration/gate-app.test.ts
 tests/integration/bootstrap-check.test.ts
+tests/integration/export-template.test.ts
 ```
 
 **Out of scope:** 4ic-4ie; AutomationTest's own app, `next.config.ts`, `playwright.config.ts`, `package.json`
