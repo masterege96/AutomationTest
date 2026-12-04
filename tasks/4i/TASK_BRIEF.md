@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | SPEC_READY |
+| State | IN_PROGRESS (slice 4ia building: devops-cicd on `ci/4ia-genericise`, sub-brief `tasks/4ia/TASK_BRIEF.md`) |
 | Owner role | devops-cicd (build: export, bootstrap script, template-only files, workflow and script changes); qa-test (tests: `tests/integration/**`); security (design note before the build, then the gate); git-release (first publish to the template repo, with the person); product-spec (sub-briefs 4ia-4ie from this brief) |
 | Branch | one per slice (section "Slices"): `chore/4ia-template-ready`, `feat/4ib-template-export`, `ci/4ic-gate-private-repos`, `chore/4id-template-publish`, `feat/4ie-plugin-and-skills`. This brief itself: `docs/4i-template-packaging` |
 | Worktree | `../wt-4i<x>-<role>` per slice (e.g. `../wt-4ia-devops-cicd`, `../wt-4ia-qa-test`) |
@@ -693,6 +693,78 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   R8; G2 private-repo settings first in the person's step 1, Q5 wording, step 2's housekeeping sentence dropped; G3
   AC-G5 empty-repo check; G4 AC-B8 "Where to copy from" line (R7); G5 R7 and R8 in the residuals, Gate integrity
   "(AC-E1-E7)". Orchestrator handoff line about the Claude GitHub App access updated (access exists since 12:11Z).
+
+### devops-cicd, 2026-12-04 (slice 4ia: build, and contract for qa-test)
+
+- **Changed (branch `ci/4ia-genericise`, from `docs/4i-template-packaging` at 2e494c1):**
+  `scripts/bootstrap-check.sh` (AC-A3, AC-A8), `scripts/verify.sh` (3 hint lines, AC-A2), `scripts/prod-auth.mjs`
+  (one `--help` line, AC-A2; outside the umbrella's 4ia list, added to the sub-brief's allowed paths: orchestrator to
+  confirm), `ORCHESTRATOR.md` 3a/3b/7/8, `roles/{db-architect,devops-cicd,git-release,qa-test,security}.md`,
+  `templates/PROJECT_CONTEXT.md` (AC-A6), `.github/pull_request_template.md`; tests: see "Test split" below;
+  `tasks/4ia/TASK_BRIEF.md` (new sub-brief, drafted so CI's scope check finds a brief for the branch: product-spec /
+  the orchestrator confirm it). The `ORCHESTRATOR.md` and `roles/*.md` text is a draft for the orchestrator and the
+  person (protected files; the PR needs the label).
+- **Contract for qa-test (4ia):**
+  - Fix lines name `README, Phase 0 checklist step <n>` with the step numbers of AC-D1: 5 = the `merge-gate`
+    environment, `GATE_APP_ID`, where secrets live; 7 = branch protection and Actions settings. The pin's fix:
+    `Settings > Branches > main > Require status checks: merge-gate, source your merge-gate App by name, never 'Any
+    source' (README, Phase 0 checklist step 7)`; the 15368 case appends `. No workflow job posts a merge-gate check, so
+    with this source no PR can merge`. No App name, app id of the pilot, `tasks/...` path or `step P<n>` is printed.
+  - New section `[settings]` right after `[merge-gate]`, read-only `gh api --method GET` calls only:
+    `repos/{owner}/{repo}/branches/main/protection`, `.../actions/permissions/workflow`,
+    `--paginate .../actions/secrets?per_page=100`, `--paginate .../actions/organization-secrets?per_page=100`, and,
+    only after a 404 on the last one, `repos/{owner}/{repo}` (owner type). Lines (PASS names):
+    `main: admins can't bypass the protection`; `main: force pushes and deletion blocked` (FAIL suffix
+    `(now allowed: force pushes[, deletion])`); `main requires verify, db-check, secrets from GitHub Actions` (FAIL
+    suffix `(missing or another source: <list>)`, each needs `app_id` 15368); `Actions: default workflow token is
+    read-only` (`default_workflow_permissions` = `read`); `Actions can't approve pull requests`
+    (`can_approve_pull_request_reviews` = false); `no repository-level GATE_APP_* secrets` (FAIL suffix `(found:
+    <names>)`); `no organization secrets named GATE_APP_* or SUPABASE_*` (PASS suffix `(personal account: none)` on
+    a 404 when the owner type is `User`). Any unreadable answer: FAIL with `(could not read: HTTP <code>)` or `(could
+    not read: gh api failed)`. Offline: one line `SKIP  repository settings (offline mode: CI must run the full
+    check)`; gh missing or not signed in: `SKIP  repository settings (can't read them)` (the [github] FAILs keep the
+    run red). Secret names are printed, never values. Repository-level `SUPABASE_*` stays the [github] S19 line with
+    its accepted-risk handling, unchanged.
+  - AC-A8 (d): in `[merge-gate]`, an unreadable pin (non-404) is `FAIL  required check merge-gate comes from a GitHub
+    App (could not read: ...)`; `GATE_APP_ID` 404 is `... (app id <id>) (GATE_APP_ID missing)` and unreadable is
+    `... (app id <id>) (GATE_APP_ID (could not read: ...))`, fix `Settings > Environments > merge-gate > Environment
+    variables: GATE_APP_ID = your merge-gate App's id (README, Phase 0 checklist step 5)`; an unreadable environment
+    or branch-policy listing FAILs (`... deploys only from main (could not read: ...)` / `(deployment branches (could
+    not read: ...))`). The old `(App id not compared)` PASS and the two SKIPs are gone. Exit codes unchanged (0/1).
+  - Fixture: `tests/integration/bootstrap-fixture.ts` (stub `gh`, new keys `wfPerms`, `orgSecrets`, `repo`; `GOOD` is
+    the README's settings). Tests: `tests/integration/bootstrap-check.test.ts`.
+- **Test split (AC-A4, AC-A5), no assertion dropped; pilot-only files are `tests/integration/pilot-history-*.test.ts`
+  (P class for 4ib):** `verify-fixes.test.ts` -> bootstrap tests to `bootstrap-check.test.ts` (+ fixture module), the
+  491996d/2ba244c comparisons to `pilot-history-bootstrap.test.ts` (they map the old fix texts to 4ia's with an
+  explicit list and drop `[settings]`; summary compared with the section's counts added); the S19 decision text is an
+  inline fixture, the real file checked in the pilot file. `gate-spoof.test.ts` -> fixture to
+  `gate-spoof-fixture.ts`, 4ca AC14 / 4cb AC4 blocks to `pilot-history-gate.test.ts`; two 4c AC14 tests now use this
+  gate.yml with its judge job renamed `merge-gate` (the 4c file itself is tested in the pilot file).
+  `gate-app.test.ts` -> TM2, TM3, AC1 diff, AC13/AC19 and the two "at 2ba244c" lines to `pilot-history-gate.test.ts`.
+  `task-scripts.test.ts` -> AC5, AC9, AC10 to `pilot-history-tasks.test.ts`. `prod-auth.test.ts` -> the branch checks
+  (AC1 second half, AC27, AC28) to `pilot-history-prod-auth.test.ts`, now on task 4f's own change (5e60e33..2fe2656),
+  which fixes AC-A7; a static AC-A7 test guards the file. `db-lock.test.ts` runs `auth-config.test.ts` instead of the
+  pilot's `cookie-options.test.ts`. Test definitions (`vitest list`): before 128+119+86+23+90 = 446, after
+  138+208+23+96 = 465.
+- **Verified (local, one job at a time through `db-lock.sh run`):** bootstrap-check 122/122, pilot-history-bootstrap
+  15/15, verify-fixes 123/123, gate-app 281/281, gate-spoof 299/299, pilot-history-gate 29/29, task-scripts 35/35,
+  pilot-history-tasks 4/4, prod-auth 245/245, pilot-history-prod-auth 4/4, drift-workflow 127/127, db-lock (the one
+  changed test) 1/1. `tsc --noEmit` and eslint on the touched tests clean. Read-only `gh api` of the pilot's
+  `branches/main/protection`: `enforce_admins` on, force pushes and deletion off, verify/db-check/secrets from 15368,
+  so AC-A8 (a) passes on the pilot. The agent's proxy refuses the Actions and environment endpoints, so (b), (c) and
+  the org-secrets answer could not be read: the person confirms (below). CI's verify line: pending the draft PR.
+- **The person must check before merge (bootstrap-check on the PC must stay PASS):** Settings > Actions > General >
+  Workflow permissions "Read repository contents" and "Allow GitHub Actions to create and approve pull requests" off
+  (else 1-2 new FAILs); no repository secret named `GATE_APP_*` (the App key must be only in the `merge-gate`
+  environment); `gh` signed in with a token that can read `actions/permissions/workflow` and
+  `actions/organization-secrets` (a 403 is now a FAIL). The S19 decision says it closes "at the latest before task 4i
+  starts": that is still open (bootstrap-check keeps the RISK lines while it is).
+- **Left to do / not in 4ia:** `rules/AGENT_RULES.md` rule 26 cites `tasks/lessons.md` (P path, AC-A2; `rules/` is
+  the person's); `ORCHESTRATOR.md` section 7 and `roles/db-builder.md` name `tasks/incidents/` (the 4ib skeleton should
+  hold it); gate.yml's "step P3" texts (AC-E4, 4ic); `supabase/production/auth.json` (F16) and `package.json` /
+  `config.toml` values (4ib substitutions); bootstrap-check's S19 block still names the pilot decision path (prints
+  only when that file exists, fails closed without it, as the G table allows). Q2 not confirmed: docs.github.com is
+  not reachable from the agent machine (4ib, README).
 
 ## Blocked (fill in only when BLOCKED)
 
