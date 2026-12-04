@@ -103,7 +103,10 @@ tasks/**
 - **Changed:** `ORCHESTRATOR.md` (3 IN_REVIEW row, 3a, new 3b, 4 bounce row), `roles/{qa-test,devops-cicd,backend-dev,
   frontend-dev,db-builder,code-reviewer,security}.md`, `PROJECT_CONTEXT.md`, `tasks/4r/lessons.md`, this brief.
   `tasks/4/PLAN.md` (`d48fa81`). Merged `origin/main` (`0554ada`) into the branch.
-- **Verified:** see the commit; full suite left to CI (section 3b).
+- **Verified:** one at a time, each through `bash scripts/db-lock.sh run -- npx vitest run tests/integration/<file>`:
+  `task-scripts.test.ts` 39/39 pass (AC10 frozen archive, AC13 archive citations), `verify-fixes.test.ts` 231/231
+  pass (AC24 qa-test "Done when"), `drift-workflow.test.ts` 127/127 pass (AC27 roles/devops-cicd.md). `verify.sh` not
+  run locally (it is the full suite; CI runs it, section 3b).
 - **Left to do:** draft PR, CI green, security gate and review, the person's `framework-change-approved` label.
 - **Next role must know:** `rules/AGENT_RULES.md` rule 20 still says "verify.sh passes on your branch" (out of scope).
 
