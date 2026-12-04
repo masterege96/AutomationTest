@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS |
+| State | DONE (PR #36, df7e6f1) |
 | Owner role | orchestrator (drafts the text in `ORCHESTRATOR.md` and `roles/*.md`, the person's files; the person approves the exact text with the `framework-change-approved` label, AGENT_RULES 18a) |
 | Branch | `docs/4r-rules-and-plan` |
 | Worktree | `../wt-rules` |
@@ -109,6 +109,14 @@ tasks/**
   run locally (it is the full suite; CI runs it, section 3b).
 - **Left to do:** draft PR, CI green, security gate and review, the person's `framework-change-approved` label.
 - **Next role must know:** `rules/AGENT_RULES.md` rule 20 still says "verify.sh passes on your branch" (out of scope).
+
+### orchestrator, 2026-12-04 (DONE)
+
+- PR #36 is merged into `main` as `df7e6f1` (branch protection requires `verify`, `db-check`, `secrets` and the App
+  `merge-gate` check, which needs the person's `framework-change-approved` label for these protected files).
+  Documentation only: no migration and nothing to deploy, so there is no production proof to record. State set to
+  `DONE (PR #36, df7e6f1)`.
+- Still open, out of scope here: `rules/AGENT_RULES.md` rule 20 wording (the person's call).
 
 ## Blocked (fill in only when BLOCKED)
 
