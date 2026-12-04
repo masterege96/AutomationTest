@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW (security gate PASS 13e3406, review APPROVE f5db796, PR #33; next: person labels and merges, then live AC23-AC26) |
+| State | DONE (PR #33, 0554ada; live AC23-AC26 in live-checks.md) |
 | Owner role | devops-cicd (build: `.github/workflows/gate.yml`, `scripts/gate-report.sh`, `scripts/gate-check.sh`, `scripts/bootstrap-check.sh`); qa-test (tests: `tests/integration/**`); security (Design note, gate); orchestrator (bookkeeping in `tasks/**`, live checks) |
 | Branch | `ci/4cb-gate-run-rename` |
 | Worktree | `../wt-4cb-devops-cicd` (build), `../wt-4cb-qa-test` (tests, same branch) |
@@ -605,6 +605,22 @@ fix yet), the cure is an empty commit (no re-label needed).
   failure-verdict "no listing" asserts became "no runs lookup" (AC9 lists on every verdict), the AC18 titles, and the
   gate.yml-copy fixtures now FAIL through B1 + B4 (a copy of 4c's gate.yml still FAILs as reserved job id).
 - **Left to do:** security gate, review, CI; live AC23-AC26 after merge.
+
+### orchestrator, 2026-12-04 (DONE)
+
+- **Merged:** PR #33 as 0554ada (security gate PASS, review APPROVE, App `merge-gate` green from a gate.yml
+  `pull_request_target` run on the final head, checked before the person merged).
+- **Live checks:** AC23-AC26 all pass; the record is `tasks/4cb/live-checks.md`.
+  - AC23: draft PR #34; only `gate-run` from app 15368, the App check from 6043332; removing a gate file gave failure
+    and `blocked`.
+  - AC25: PR #32 reopened as draft; the new run gave `success`, `gate-check: PASS` on cf14529 where 4ca got `another run
+    is still open`; stuck check 144536096001 unchanged.
+  - AC24: 1 try on draft PR #35, no leftover `pending` check (the cancelled run completed its own check); stopped after
+    1 try because AC25 already proved the fix live (deviation from "up to 5 tries").
+  - AC26: bootstrap-check on the PC, PASS 36/36.
+- **Throwaway PRs #34 and #35** and PR #32 are closed, never merged. Their branches `chore/9z-live-4cb`,
+  `chore/9z-race-4cb`, `chore/9z-live-4ca` and `test/9z-side` can be deleted by the person (the proxy refuses branch
+  deletes from the agent machine).
 
 ## Blocked (fill in only when BLOCKED)
 
