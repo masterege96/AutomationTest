@@ -479,6 +479,95 @@ fix yet), the cure is an empty commit (no re-label needed).
   `--paginate` only on the runs lookup), G6 (Sibling and AC11a malformed time via `TIME_RE`). AC numbering unchanged.
 - **Next role must know:** security re-checks only these lines; the build waits for `Brief re-read: OK`.
 
+### devops-cicd, 2026-12-04 (build; contract for qa-test)
+
+- **Changed:** `.github/workflows/gate.yml`, `scripts/gate-report.sh` (`69f7a01`); `scripts/gate-check.sh` (header
+  only, no code), `scripts/bootstrap-check.sh` (`72186a4`); existing tests made to follow the rename and the new
+  listing format (`f3d0c76`, below); AC20/AC21 in `tasks/4ca/**` (`d303007`). `ci.yml`, `drift.yml` untouched.
+- **gate.yml:** judge job id `gate-run` (no `name:`, steps unchanged except the read step's header parsing, AC16);
+  `gate-report`: `needs: [gate-open, gate-run]`, `permissions:` exactly `contents: read`, `actions: read`; its report
+  step env gains `RUNS_READ_TOKEN: ${{ github.token }}` (last entry) and reads `needs.gate-run.*`. `github.token`
+  now appears twice in the file: the judge's read step (`GH_TOKEN`) and this `RUNS_READ_TOKEN`. AC16: the read step's
+  `sed '/^$/q'` pipelines are replaced by `awk` filters that read all input; a failure of either pipeline, no `Date`,
+  or a `Date` that `date -d` can't parse all end in the existing `::error::could not read the PR's current base branch
+  or GitHub's server time ...` line, exit 1 (the old step exited silently under `-e` on an unparsable `Date`). The
+  `BASE_READ` snippet anchors of gate-app.test.ts (`if ! base=$(gh api --method GET --include` ... `echo
+  "read_time=$read_time" >> "$GITHUB_OUTPUT"`) are unchanged.
+- **Env names for the gate-report.sh fixtures:** `GH_TOKEN` = App token (every check-runs call); `RUNS_READ_TOKEN` =
+  workflow token (runs lookup only). The script copies `RUNS_READ_TOKEN` into a shell variable and `unset`s it, so no
+  child process (gh included) ever has `RUNS_READ_TOKEN` in its environment; the lookup alone runs as
+  `GH_TOKEN="$RUNS_TOKEN" gh api ...`. Stub: record `GH_TOKEN` at call time and compare it with the two fake values
+  (generate both at run time, split literals, as `FAKE_TOKEN` today). Unset or empty `RUNS_READ_TOKEN`: no lookup,
+  every candidate stays pending (`not finished: no workflow token`), no exit 1 for that reason. The existing
+  `report()` env filter keeps `RUNS_READ_TOKEN` out unless a fixture sets it, so all 4ca fixtures run with no lookup.
+  Other inputs unchanged (`GATE_APP_ID`, `PR_HEAD_SHA`, `OPEN_CHECK_ID`, `JUDGE_*`, `GITHUB_*`).
+- **Calls, in order** (all `gh api` with explicit `--method`; `<repo>` from `GITHUB_REPOSITORY`):
+  1. `GET repos/<repo>/check-runs/<OPEN_CHECK_ID>` (unchanged, 4ca). 2. `POST repos/<repo>/check-runs` (unchanged).
+  3. `GET --include rate_limit` (unchanged; only without a valid judge read time; AC17 parsing by `awk`).
+  4. **Listing, every verdict:** `api --method GET --paginate
+     repos/<repo>/commits/<head>/check-runs?check_name=merge-gate&filter=all&per_page=100 --jq '.check_runs[] |
+     [(.id|tostring), ((.app.id // "")|tostring), (.name // ""), (.head_sha // ""), (.status // ""),
+     (.external_id // "")] | @tsv'`. Stub prints one line per check:
+     `<id>\t<app.id>\t<name>\t<head_sha>\t<status>\t<external_id>\n` (empty fields allowed, e.g. `9100\t\tmerge-gate\t...`).
+     A non-empty line without exactly 6 tab-separated fields is malformed (success verdict: `another App check can't be
+     ordered`; never a Sibling or leftover). Listing error: success verdict -> `could not list the head's App checks`,
+     exit 1 (4ca); other verdicts -> `::warning::gate-report: could not list the head's App checks; leftover checks of
+     this run attempt are not marked`, own check still completed with its verdict and exit code.
+  5. **Runs lookup** (success verdict only; only for a pending candidate that has a Sibling in the listing; at most once
+     per run id; at most 10 run ids; listing order; no `--paginate`, no retry): `api --method GET
+     repos/<repo>/actions/runs/<run id> --jq '[(.id|tostring), .path, .event, .status, (.run_attempt|tostring)] |
+     @tsv'`, with `GH_TOKEN` = the `RUNS_READ_TOKEN` value. Stub prints one line
+     `<id>\t<path>\t<event>\t<status>\t<run_attempt>`; a non-zero stub exit (404, 403, 500, network) is "lookup
+     failed"; gh's stderr is discarded (`2>/dev/null`), never re-echoed. Accepted only if: output non-empty, one line,
+     exactly 5 fields, field 1 == the asked id, path == `.github/workflows/gate.yml`, event == `pull_request_target`,
+     status in {`requested`, `queued`, `in_progress`, `waiting`, `pending`, `completed`}, run_attempt
+     `^[1-9][0-9]{0,8}$`; then finished iff `10#run_attempt >= 10#attempt` and (`completed` or `10#run_attempt >
+     10#attempt`). Note: the current STUB in gate-app.test.ts has no route for `/actions/runs/` (it exits 98, which the
+     script reads as "lookup failed"); add one before the `/check-runs/` route.
+  6. `PATCH repos/<repo>/check-runs/<MY_ID>` (own check, unchanged fields).
+  7. **Leftover PATCH (AC9)**, after 6, at most 5, listing order: `api --method PATCH repos/<repo>/check-runs/<id>
+     --silent -f conclusion=failure -f external_id=<own prefix><key time> -f output[title]=replaced by check <MY_ID>
+     -f "output[summary]=This run attempt's verdict is on App check <MY_ID>. Run: <run URL>"` (no `status`, `name`,
+     `head_sha`, `details_url`, `output[text]`). Only for a listed row with numeric id != MY_ID, app.id ==
+     GATE_APP_ID, name `merge-gate`, head_sha == the head, external_id exactly `<run>.<attempt>.pending`. Error ->
+     `::warning::gate-report: could not mark the leftover App check <id> of this run attempt as failure`, exit code
+     unchanged. Log on success: `gate-report: leftover App check <id> of this run attempt marked failure (replaced by
+     check <MY_ID>)`.
+- **Order decision (success verdict only), per listed row:** another app -> skip; id == MY_ID -> skip; external_id
+  exactly `<own prefix>pending` -> skip (only app.id is checked for the skip; name/head are also required for the
+  PATCH); `^([1-9][0-9]{0,19})\.([1-9][0-9]{0,8})\.pending$` -> candidate: no Sibling -> pending (no lookup made);
+  Sibling + finished -> ignored; else pending; any other key ending in `.pending` -> malformed; time keys as in 4ca
+  (Siblings included, so a Sibling newer than or equal to our read gives `superseded by a newer run`); anything else
+  malformed. Title priority unchanged: pending > newer > malformed. Sibling = row with app.id == GATE_APP_ID, name
+  `merge-gate`, head_sha == the head, status `completed`, external_id `<run>.<attempt>.` + a `TIME_RE` time.
+- **Log lines for candidates (AC13c; fixed words, validated numbers only):** `gate-report: pending App check of run
+  <id> attempt <a>: finished (ignored, never changed)` or `...: not finished: <reason>`, reason one of `no completed
+  check of that run attempt on the head`, `no workflow token`, `lookup limit reached`, `lookup failed`, `answer
+  malformed`, `answer is about another run`, `another workflow`, `another event`, `status unknown`, `run_attempt
+  malformed`, `run_attempt lower than the key's`, `run still open`. The raw `path`/body is never printed.
+- **Titles (AC18):** a non-success judge result with no valid output (any of attempt, read time, output invalid) ->
+  `gate output missing (judge job: <result>, see the gate-run log)` (so `cancelled`/`skipped`/`failure` without output
+  get it; `cancelled` with a valid output keeps `gate did not run (judge job: cancelled)`); its Summary gains the line
+  `The judge job gave no valid output: the reason is in the gate-run job's log of the linked run.` Success without
+  output keeps `gate output missing`. All other 4ca titles unchanged; new leftover title `replaced by check <id>`.
+- **Static (AC12):** non-comment `gh api` calls in gate-report.sh, continuations joined: 7 (GET open, POST, GET
+  rate_limit, GET listing, GET runs, PATCH own, PATCH leftover); the only `actions/` call path is
+  `"repos/$REPO/actions/runs/$id"` with `--method GET`; `$id` comes only from the strict candidate regex.
+- **Existing tests I changed (qa-test please review, AC5):** `gate-yml.ts` `JUDGE_JOB = "gate-run"`;
+  `gate-app.test.ts`: needs/env list/permissions (+`actions: read`, +`RUNS_READ_TOKEN`), `listOf` emits 6 fields
+  (name `merge-gate`, the head, status `in_progress` for `.pending` keys else `completed`), the failure-verdict
+  "no listing" asserts became "no `actions/` call" (AC9 lists on every verdict), AC18 titles in 4 rows, `gh api`
+  count 5 -> 7, and the "open job's id not a number/empty/missing" case now asserts the AC9 leftover PATCH;
+  `gate-check.test.ts` AC24: `github.token` count 2, the second only as `RUNS_READ_TOKEN` in the report step;
+  `gate-spoof.test.ts`: `GATE_4CB` is the real `WF_GATE` (throws unless it has `gate-run` and no `merge-gate` job), copies
+  of this gate.yml and non-exempt gate.yml variants now FAIL through B1 + B4 (the copy of `491996d`'s gate.yml still
+  FAILs as reserved job id `merge-gate`), AC17 header test follows AC7 (old "after a rollback ... (P6), they stay open"
+  must be absent). Local runs: gate-app 108/108, gate-check 85/85, gate-spoof 308/308, verify-fixes 223/223.
+- **Left to qa-test:** every section-6 fixture (1-35) of `specs/4cb/threat-model.md`, the runs route and token recording
+  in the stub, and the AC4/AC6 comparisons against `2ba244c` (the existing ones use `491996d`).
+- **Next role must know:** `bash -n` clean on the three scripts; no new dependency. If this PR's own head gets a stuck
+  `pending` App check (main's 2ba244c code still has R4), the cure is an empty commit.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
