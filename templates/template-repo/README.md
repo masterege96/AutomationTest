@@ -20,9 +20,11 @@ Do the steps in order. **(you)** marks a step only you can do (agents have no ac
 paste a key, token, password or connection string into a file, a chat, an issue or a task brief: secrets go only into
 the GitHub or Supabase settings page named in the step.
 
-1. **Make your repository.** "Use this template" > Create a new repository, owned by your **personal account** (a repo
-   owned by an organization can't approve a protected change yet). Don't tick "Include all branches". Public or
-   private: see "Your copy" below (a private repo needs a paid GitHub plan for steps 5-7).
+1. **Make your repository.** "Use this template" > Create a new repository, owned by your **personal account**:
+   merge-gate label approval needs a personal-account repo. In a repo owned by an organization no label approval
+   counts, so every protected change fails, and `bootstrap-check.sh` FAILs ("owner is an organization"). Don't tick
+   "Include all branches". Public or private: see "Your copy" below (a private repo needs a paid GitHub plan for
+   steps 5-7).
    Check: the new repo has one commit on `main`.
 2. **Local tools.** Node and npm at the versions in `.nvmrc` and `package.json` (`packageManager`), Docker (for the
    local Supabase stack), then `npm ci`. The GitHub CLI `gh`, signed in with `gh auth login`: the `[github]` and
@@ -126,9 +128,9 @@ your computer, run only the test files a change touches, one test job at a time,
 
 ## Your copy
 
-- **Visibility:** your choice, but in this version the merge gate (`.github/workflows/gate.yml`) fetches the PR head
-  without credentials, so it works only in a **public** repo; in a private copy it stays red until a template version
-  says private repos are supported (check `CHANGELOG.md`).
+- **Visibility:** your choice. The merge gate (`.github/workflows/gate.yml`) fetches the PR head with the gate job's
+  own read-only token, used for that one fetch only, so it works in public and private repos. A private repo still
+  needs the paid plan below.
 - **GitHub plan:** branch protection rules and environments (with their deployment-branch rules) on a **private**
   repository need a paid plan (GitHub Pro for a personal account). On GitHub Free they work only in public
   repositories. Source: GitHub Docs, "About protected branches" and "Managing environments for deployment"

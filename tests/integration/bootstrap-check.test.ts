@@ -621,7 +621,10 @@ const WFTOK = "  PASS  Actions: default workflow token is read-only";
 const WFAPP = "  PASS  Actions can't approve pull requests";
 const GATESEC = "  PASS  no repository-level GATE_APP_* secrets";
 const ORGSEC = "  PASS  no organization secrets named GATE_APP_* or SUPABASE_*";
-const SETTINGS_PASS = [BYPASS, FORCE, CHECKS3, WFTOK, WFAPP, GATESEC, ORGSEC];
+// Task 4ic (AC-E7): [settings] starts with the repository owner line.
+const OWNER = "  PASS  merge-gate label approval: personal-account repo";
+const OWNER_ORG_FAIL = "  FAIL  merge-gate label approval needs a personal-account repo (owner is an organization)";
+const SETTINGS_PASS = [OWNER, BYPASS, FORCE, CHECKS3, WFTOK, WFAPP, GATESEC, ORGSEC];
 const fail = (pass: string) => pass.replace(/^ {2}PASS {2}/, "  FAIL  ");
 const settings = (r: { stdout: string }) => section(r.stdout, "settings").filter((l) => RESULT_RE.test(l));
 const STEP = (n: number) => `(README, Phase 0 checklist step ${n})`;
@@ -641,7 +644,7 @@ const checksOf = (...c: { context: string; app_id?: number }[]) => ({
 
 describe.concurrent("bootstrap-check [settings] and new-owner fix lines (task 4ia AC-A3, AC-A8)", { timeout: TEST_TIMEOUT }, () => {
   for (const pretty of [false, true]) {
-    it(`AC-A8: the README's settings -> seven PASS lines after [merge-gate], read-only calls, exit 0 (${pretty ? "pretty" : "compact"} JSON)`, async ({ expect }) => {
+    it(`AC-A8: the README's settings -> eight PASS lines after [merge-gate], read-only calls, exit 0 (${pretty ? "pretty" : "compact"} JSON)`, async ({ expect }) => {
       const r = await bootstrap({ ...GOOD, pretty });
       expect(settings(r)).toEqual(SETTINGS_PASS);
       expectBootPass(expect, r);
@@ -843,7 +846,7 @@ describe.concurrent("bootstrap-check [settings]: qa-test additions (task 4ia AC-
       const r = await bootstrap({ ...GOOD, protection: v });
       const why = code ? `(could not read: ${code})` : "(could not read: gh api failed)";
       const lines = [BYPASS, FORCE, CHECKS3].map((p) => `${fail(p)} ${why}`);
-      expect(settings(r), r.stdout).toEqual([...lines, WFTOK, WFAPP, GATESEC, ORGSEC]);
+      expect(settings(r), r.stdout).toEqual([OWNER, ...lines, WFTOK, WFAPP, GATESEC, ORGSEC]);
       expectFixesNameStep(expect, r.stdout, lines);
       expect(section(r.stdout, "github")).toContain("  FAIL  branch protection on main");
       expectBootFail(expect, r, 4);
@@ -860,7 +863,7 @@ describe.concurrent("bootstrap-check [settings]: qa-test additions (task 4ia AC-
         required_linear_history: { enabled: true },
       }),
     });
-    expect(settings(r), r.stdout).toEqual([fail(BYPASS), FORCE, CHECKS3, WFTOK, WFAPP, GATESEC, ORGSEC]);
+    expect(settings(r), r.stdout).toEqual([OWNER, fail(BYPASS), FORCE, CHECKS3, WFTOK, WFAPP, GATESEC, ORGSEC]);
     expectBootFail(expect, r, 1);
   });
 
@@ -983,11 +986,14 @@ describe.concurrent("bootstrap-check [settings]: qa-test additions (task 4ia AC-
     expectBootFail(expect, r, 2);
   });
 
-  it("AC-A8 (c): organization-owned repo with readable org secrets and none matching -> PASS, no owner lookup", async ({ expect }) => {
+  // Task 4ic (AC-E7) updated this test: the owner is read once, at the top of [settings]; an organization owner is the
+  // new FAIL line, and the org-secrets line still PASSes (readable, none matching).
+  it("AC-A8 (c), AC-E7: organization-owned repo with readable org secrets and none matching -> secrets PASS, owner line FAIL", async ({ expect }) => {
     const r = await bootstrap({ ...GOOD, orgSecrets: secretsPage("ORG_DEPLOY_KEY"), repo: { id: 1, owner: { login: "qa-org", type: "Organization" } } });
-    expect(settings(r), r.stdout).toEqual(SETTINGS_PASS);
-    expect(r.calls).not.toContain("api --method GET repos/{owner}/{repo}");
-    expectBootPass(expect, r);
+    expect(settings(r), r.stdout).toEqual([OWNER_ORG_FAIL, ...SETTINGS_PASS.slice(1)]);
+    expect(r.calls.filter((c) => c === "api --method GET repos/{owner}/{repo}")).toHaveLength(1);
+    expect(fixOf(r.stdout, OWNER_ORG_FAIL)).toEqual([`fix: make the repository under your personal account ${STEP(1)}`]);
+    expectBootFail(expect, r, 1);
   });
 
   // Threat model T12 (b): a fork or template copy owned by an organization still has organization secrets. GitHub's

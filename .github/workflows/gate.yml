@@ -47,17 +47,39 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # No credentials: this works because the repo is public. If it goes private this step fails
-      # (safe: the gate stays red); then add a read-only token for the fetch only, never run PR code.
+      # Task 4ic (threat model T8): one code path for public and private repos. Only this step gets the
+      # job's own read-only token, as FETCH_TOKEN (a name git and gh never read by themselves). git gets it
+      # from a credential helper given with -c on this one fetch, scoped to the server URL, after
+      # "credential.helper=" clears any inherited helper; the command line holds only the text $FETCH_TOKEN,
+      # which the helper's shell expands. Nothing is written to .git/config; no tags or submodules.
+      # Never add set -x, GIT_TRACE* or GIT_CURL_VERBOSE here.
       - name: Fetch PR head (read only) and pin it to the reported SHA
         env:
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          FETCH_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
-          git fetch --no-tags origin "+refs/pull/${PR}/head:refs/pr/head"
+          if ! [[ "$PR" =~ ^[1-9][0-9]*$ ]]; then echo "::error::PR number is not a positive integer"; exit 1; fi
+          git -c credential.helper= \
+            -c "credential.$GITHUB_SERVER_URL.helper=!f() { test \"\$1\" = get || exit 0; echo username=x-access-token; echo \"password=\$FETCH_TOKEN\"; }; f" \
+            fetch --no-tags --no-recurse-submodules origin "+refs/pull/${PR}/head:refs/pr/head" \
+            || { echo "::error::could not fetch the PR head (refs/pull/$PR/head); the gate fails closed, re-run the job"; exit 1; }
           if [ "$(git rev-parse refs/pr/head)" != "$HEAD_SHA" ]; then
             echo "::error::PR head moved since this run started; the newer push gets its own run"; exit 1
           fi
+      # Task 4ic (T8 item 4): no token here. Fails if anything left a credential in the repo's git config.
+      # The entries are never printed (an extraheader value would be a credential).
+      - name: No credential in the git config (after the fetch)
+        run: |
+          # exit 1 = no such entry; 0 (found) or any other code (config unreadable) fails closed
+          rc=0; git config --local --get-regexp '^credential\.|extraheader$' >/dev/null 2>&1 || rc=$?
+          if [ "$rc" != 1 ]; then
+            echo "::error::the repository's git config holds a credential helper or an extraheader after the fetch, or can't be read; the gate fails closed"; exit 1
+          fi
+          case "$(git config --get remote.origin.url)" in
+            *@*) echo "::error::the origin remote URL holds a user name or token; the gate fails closed"; exit 1 ;;
+          esac
       # GitHub server times only (never commit dates, which the pusher sets). Read-only API calls
       # with the workflow's own token; no PR code runs here. A failed or empty read leaves the file
       # empty, and gate-check then FAILs whenever protected files changed (fail closed).
@@ -176,7 +198,7 @@ jobs:
           GATE_APP_ID: ${{ vars.GATE_APP_ID }}
         run: |
           if ! [[ "$GATE_APP_ID" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::could not get a GitHub App token for merge-gate (GATE_APP_ID is missing or not a number in the merge-gate environment, step P3)"; exit 1
+            echo "::error::could not get a GitHub App token for merge-gate (GATE_APP_ID is missing or not a number in the merge-gate environment, README, Phase 0 checklist step 5)"; exit 1
           fi
       - name: App token (checks write, this repository only)
         id: token
@@ -232,7 +254,7 @@ jobs:
           GATE_APP_ID: ${{ vars.GATE_APP_ID }}
         run: |
           if ! [[ "$GATE_APP_ID" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::could not get a GitHub App token for merge-gate (GATE_APP_ID is missing or not a number in the merge-gate environment, step P3)"; exit 1
+            echo "::error::could not get a GitHub App token for merge-gate (GATE_APP_ID is missing or not a number in the merge-gate environment, README, Phase 0 checklist step 5)"; exit 1
           fi
       - name: App token (checks write, this repository only)
         id: token

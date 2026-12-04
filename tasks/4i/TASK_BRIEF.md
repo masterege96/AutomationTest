@@ -1230,6 +1230,11 @@ Finding 1 was fixed by the orchestrator in a06d650. The contract entry above is 
   brief; the export has no T line for it today); bash gate 4.3; each test's copy is removed after the test.
 - **Verified:** `bootstrap-new-project.test.ts` 436/436 through `db-lock.sh run`; export of the head PASS.
 
+### devops-cicd, 2026-12-04 (slice 4ic: started)
+
+- Sub-brief, contract and build notes: `tasks/4ic/TASK_BRIEF.md` (branch `ci/4ic-gate-private-repos`). The template
+  README's "works only in a public repo until 4ic" sentence is replaced there ("Your copy > Visibility").
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**

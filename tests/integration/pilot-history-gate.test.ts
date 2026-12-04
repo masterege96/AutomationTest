@@ -263,6 +263,29 @@ describe("pilot history: gate.yml and the gate scripts against main at 2ba244c (
   const OLD = at4cb(".github/workflows/gate.yml");
   const OLD_JOBS = jobsOf(OLD);
   const code = (lines: string[]) => lines.map(stripComment).map((l) => l.replace(/\s+$/, ""));
+  // Task 4ic (threat model T8, AC-E2/E4/E5) changed exactly these gate.yml lines: the fetch step's token env and PR
+  // check, the fetch command (credential helper), the new post-fetch config check step, and the two "step P3" texts.
+  // undo4ic maps today's code lines back to their 2ba244c form, so everything else is still compared line for line.
+  const FETCH_4IC = [
+    "          if ! [[ \"$PR\" =~ ^[1-9][0-9]*$ ]]; then echo \"::error::PR number is not a positive integer\"; exit 1; fi",
+    "          git -c credential.helper= \\",
+    "            -c \"credential.$GITHUB_SERVER_URL.helper=!f() { test \\\"\\$1\\\" = get || exit 0; echo username=x-access-token; echo \\\"password=\\$FETCH_TOKEN\\\"; }; f\" \\",
+    "            fetch --no-tags --no-recurse-submodules origin \"+refs/pull/${PR}/head:refs/pr/head\" \\",
+    "            || { echo \"::error::could not fetch the PR head (refs/pull/$PR/head); the gate fails closed, re-run the job\"; exit 1; }",
+  ];
+  const undo4ic = (lines: string[]) => {
+    let out = code(lines).filter((l) => l !== "");
+    const i = out.indexOf(FETCH_4IC[0]);
+    // only the exact 4ic form is mapped back; anything else is compared as it is (and fails)
+    if (i >= 0 && FETCH_4IC.every((l, k) => out[i + k] === l))
+      out = [...out.slice(0, i), '          git fetch --no-tags origin "+refs/pull/${PR}/head:refs/pr/head"', ...out.slice(i + FETCH_4IC.length)]
+        .filter((l) => l !== "          FETCH_TOKEN: ${{ github.token }}" && l !== '          GIT_TERMINAL_PROMPT: "0"');
+    const s0 = out.indexOf("      - name: No credential in the git config (after the fetch)");
+    const s1 = out.findIndex((l, k) => k > s0 && /^ {6}- /.test(l));
+    if (s0 >= 0 && s1 > s0) out.splice(s0, s1 - s0);
+    return out.map((l) => l.replace("in the merge-gate environment, README, Phase 0 checklist step 5)", "in the merge-gate environment, step P3)"));
+  };
+  const old = (lines: string[]) => code(lines).filter((l) => l !== "");
 
   it("AC1 (F8): nothing 4cb adds to gate.yml or the scripts describes the gate-run check as approval", () => {
     const d = spawnSync("git", ["diff", "-U0", BASE_4CB, "--", ".github/workflows/gate.yml", "scripts/gate-report.sh", "scripts/gate-check.sh", "scripts/bootstrap-check.sh"], { cwd: ROOT, encoding: "utf8" });
@@ -281,12 +304,12 @@ describe("pilot history: gate.yml and the gate scripts against main at 2ba244c (
     const head = (t: string) => code(t.slice(0, t.indexOf("\njobs:\n")).split("\n")).filter((l) => l.trim() !== "");
     expect(head(GATE_YML)).toEqual(head(OLD));
     expect(head(GATE_YML).join("\n")).toContain("types: [opened, synchronize, reopened, labeled, unlabeled, edited]");
-    expect(code(JOBS["gate-open"] ?? [])).toEqual(code(OLD_JOBS["gate-open"] ?? []));
+    expect(undo4ic(JOBS["gate-open"] ?? [])).toEqual(old(OLD_JOBS["gate-open"] ?? []));
   });
 
   it("TM2 AC1: gate-run is the 2ba244c judge job merge-gate, line for line, except the read step's header parsing (AC16)", () => {
     const cut = (lines: string[]) => {
-      const c = code(lines);
+      const c = lines;
       const i = c.findIndex((l) => /^\s+if ! base=\$\(gh api --method GET --include "repos\/\$REPO\/pulls\/\$PR"/.test(l));
       const fi = c.findIndex((l, k) => k > i && /^\s+fi$/.test(l));
       const j = c.findIndex((l) => /^\s+if \[ -z "\$base" \] \|\| ! \[\[ "\$read_time" =~/.test(l));
@@ -294,14 +317,14 @@ describe("pilot history: gate.yml and the gate scripts against main at 2ba244c (
       return [...c.slice(0, fi + 1), "<header parsing>", ...c.slice(j)];
     };
     expect(OLD_JOBS["merge-gate"]).toBeDefined();
-    expect(cut(JOBS["gate-run"] ?? [])).toEqual(cut(OLD_JOBS["merge-gate"] ?? []));
+    expect(cut(undo4ic(JOBS["gate-run"] ?? []))).toEqual(cut(old(OLD_JOBS["merge-gate"] ?? [])));
   });
 
   it("TM2 AC2/AC13: gate-report is the 2ba244c job except actions: read, needs.gate-run and the RUNS_READ_TOKEN env line (App check, environment, token action and SHA unchanged)", () => {
-    const now = code(JOBS["gate-report"] ?? [])
+    const now = undo4ic(JOBS["gate-report"] ?? [])
       .filter((l) => l !== "      actions: read" && l !== "          RUNS_READ_TOKEN: ${{ github.token }}")
       .map((l) => l.replace(/gate-run/g, "merge-gate"));
-    expect(now).toEqual(code(OLD_JOBS["gate-report"] ?? []));
+    expect(now).toEqual(old(OLD_JOBS["gate-report"] ?? []));
     expect(jobText("gate-report")).toMatch(/^ {4}environment: merge-gate\s*$/m);
     expect(jobText("gate-report")).toContain(`uses: ${TOKEN_ACTION}@${PINNED_ACTION_COMMIT} `);
     expect(REPORT_SH).toMatch(/^CHECK_NAME="merge-gate"$/m);

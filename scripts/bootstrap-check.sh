@@ -277,6 +277,20 @@ elif ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
   skip "repository settings (can't read them)"
 else
   GH_ERR=$(mktemp "${TMPDIR:-/tmp}/bootstrap-gh.XXXXXX"); GH_OUT=$(mktemp "${TMPDIR:-/tmp}/bootstrap-gh.XXXXXX")
+  # (o) task 4ic, AC-E7 (threat model T9): the label counts only when added by the repository owner as a User,
+  # so an organization-owned repository can never approve a protected change. Only the repository's own
+  # top-level owner.type counts (never a parent, source or template_repository owner): the answer is parsed as
+  # JSON by node; no node, bad JSON or any other value is "can't read" (fail closed). Reused by (c).
+  OWNER_NAME="merge-gate label approval: personal-account repo"
+  OWNER_TYPE=""
+  if gh_get "repos/{owner}/{repo}"; then
+    OWNER_TYPE=$(node -e 'let s="";process.stdin.on("data",(d)=>{s+=d;}).on("end",()=>{try{const j=JSON.parse(s);const t=j!==null&&typeof j==="object"&&!Array.isArray(j)&&j.owner!==null&&typeof j.owner==="object"?j.owner.type:"";process.stdout.write(typeof t==="string"?t:"");}catch(e){}});' <"$GH_OUT" 2>/dev/null)
+  fi
+  case "$OWNER_TYPE" in
+    User) ok "$OWNER_NAME" ;;
+    Organization) bad "merge-gate label approval needs a personal-account repo (owner is an organization)" "make the repository under your personal account ($(step 1))" ;;
+    *) bad "$OWNER_NAME $(unreadable)" "gh needs read access to this repository ($(step 1))" ;;
+  esac
   # (a) the protection JSON, whitespace removed; nested objects are flat, so one regex per setting.
   if gh_get "repos/{owner}/{repo}/branches/main/protection"; then
     P="$GH_BODY"
@@ -319,13 +333,9 @@ else
     # 404 or 422 ("Validation Failed": what GitHub answers for a repository owned by a user account, seen on the
     # pilot's PC) on a personal-account repository: there are no organization secrets. Any other code, or a 404/422
     # whose repository owner is not a User, can't be read (FAIL).
-    # Only the repository's own top-level owner.type counts (never a parent, source or template_repository owner):
-    # the answer is parsed as JSON by node; no node, bad JSON or any other value is "can't read" (fail closed).
-    ORG_CODE="$GH_CODE"; OWNER_TYPE=""
-    if { [ "$ORG_CODE" = 404 ] || [ "$ORG_CODE" = 422 ]; } && gh_get "repos/{owner}/{repo}"; then
-      OWNER_TYPE=$(node -e 'let s="";process.stdin.on("data",(d)=>{s+=d;}).on("end",()=>{try{const j=JSON.parse(s);const t=j!==null&&typeof j==="object"&&!Array.isArray(j)&&j.owner!==null&&typeof j.owner==="object"?j.owner.type:"";process.stdout.write(typeof t==="string"?t:"");}catch(e){}});' <"$GH_OUT" 2>/dev/null)
-    fi
-    if [ "$OWNER_TYPE" = User ]; then
+    # The owner type is the one read in (o) (the repository's own top-level owner only).
+    ORG_CODE="$GH_CODE"
+    if { [ "$ORG_CODE" = 404 ] || [ "$ORG_CODE" = 422 ]; } && [ "$OWNER_TYPE" = User ]; then
       ok "$ORGSEC_NAME (personal account: none)"
     else
       GH_CODE="$ORG_CODE"

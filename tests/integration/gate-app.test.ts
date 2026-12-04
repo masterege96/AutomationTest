@@ -1134,6 +1134,8 @@ describe("gate.yml after the rename (task 4cb AC1-AC3, AC7, AC13, AC13d; TM1-TM3
       }
     }
     expect(tokLines).toEqual([
+      // Task 4ic (threat model T8): the judge's fetch step, under a name git and gh never read by themselves.
+      "gate-run/Fetch PR head (read only) and pin it to the reported SHA: FETCH_TOKEN: ${{ github.token }}",
       "gate-run/Read label time and push times (GitHub API, read only): GH_TOKEN: ${{ github.token }}",
       "gate-report/Report the verdict on the App check: RUNS_READ_TOKEN: ${{ github.token }}",
     ]);

@@ -60,18 +60,20 @@ one, devops-cicd stops and reports before building it.
    in its `env:`. The `Gate` step has none; the other `github.token` uses stay as they are ("Read label time and push
    times" `GH_TOKEN`, gate-report's `RUNS_READ_TOKEN`).
 2. The fetch is one command (quoting as in the file):
-   `git -c credential.helper= -c "credential.$GITHUB_SERVER_URL.helper=!f() { test \"\$1\" = get || exit 0; echo username=x-access-token; echo \"password=\$FETCH_TOKEN\"; }; f" fetch --no-tags --no-recurse-submodules --no-write-fetch-head origin "+refs/pull/${PR}/head:refs/pr/head"`.
+   `git -c credential.helper= -c "credential.$GITHUB_SERVER_URL.helper=!f() { test \"\$1\" = get || exit 0; echo username=x-access-token; echo \"password=\$FETCH_TOKEN\"; }; f" fetch --no-tags --no-recurse-submodules origin "+refs/pull/${PR}/head:refs/pr/head"`.
    The command line holds the literal text `$FETCH_TOKEN`; the helper's own shell expands it and hands it to git on
    the credential protocol's pipe. `GIT_TERMINAL_PROMPT: "0"` in the step's `env:`; no trace variable, no `set -x`.
 3. `PR` and `HEAD_SHA` come through `env:`; `PR` must match `^[1-9][0-9]*$` before the fetch (else `::error::`, exit
    1). The head-SHA pin is unchanged. A failed fetch prints one `::error::` line and exits 1 (fail closed).
 4. The next step, "No credential in the git config (after the fetch)", has no `env:` token. It fails the job if
-   `git config --local --get-regexp '^credential\.|extraheader$'` finds any entry (output discarded, never printed:
-   an extraheader value would be a credential) or if `git config --get remote.origin.url` contains `@`.
+   `git config --local --get-regexp '^credential\.|extraheader$'` finds any entry or can't be read (any exit code
+   but 1; output discarded, never printed: an extraheader value would be a credential) or if
+   `git config --get remote.origin.url` contains `@`. (`--no-write-fetch-head`, shown in T8's example, is left out:
+   `gate-check.test.ts` bans the word "write" in the judge job, and `FETCH_HEAD` holds only the SHA and the URL.)
 5. One code path: no `repository.private`, `visibility` or `github.event.repository` expression decides anything in
    `gate-run`.
 6. What a PR controls: only the contents of its own ref. Remote URL, host, refspec and PR number come from the base
-   checkout and the event; no tags, no submodules, no `FETCH_HEAD` file; no hook runs on fetch; `timeout-minutes: 5`
+   checkout and the event; no tags, no submodules; no hook runs on fetch; `timeout-minutes: 5`
    bounds a huge pack (fail closed). R3 unchanged.
 7. Forks: `refs/pull/<n>/head` is in the base repo, so the base token reads it; fork PRs still get no push times and
    can't pass a protected change. README step 7 keeps "for a private repo, 'Allow forking' off".
@@ -85,7 +87,7 @@ one, devops-cicd stops and reports before building it.
     `|| { echo "::error::could not fetch the PR head (refs/pull/<n>/head); the gate fails closed, re-run the job"; exit 1; }`
     (with `$PR` in place of `<n>`), then the unchanged head-SHA pin.
   - Next step "No credential in the git config (after the fetch)": no `env:`; messages
-    `::error::the repository's git config holds a credential helper or an extraheader after the fetch; the gate fails closed`
+    `::error::the repository's git config holds a credential helper or an extraheader after the fetch, or can't be read; the gate fails closed`
     and `::error::the origin remote URL holds a user name or token; the gate fails closed`.
   - `github.token` appears 3 times in the file: `FETCH_TOKEN` (fetch step), `GH_TOKEN` (read step), `RUNS_READ_TOKEN`
     (gate-report). No `secrets.*` in `gate-run`.
@@ -103,8 +105,11 @@ one, devops-cicd stops and reports before building it.
 - **README:** step 1 says that an organization-owned repo can't approve a protected change and that
   `bootstrap-check.sh` FAILs for it; "Your copy > Visibility" says the gate works in public and private repos.
 - **devops-cicd's updates of existing tests** (only where the fetch step or the new line changes them):
-  `gate-check.test.ts` AC24 (token count 3; the fetch step's `FETCH_TOKEN`), AC23 fetch regex; `bootstrap-check.test.ts`
-  `SETTINGS_PASS` gains the owner line, and the org-owned cases expect the new FAIL line.
+  `gate-check.test.ts` AC24 (token count 3; the fetch step's `FETCH_TOKEN`; the read step found by `GH_TOKEN`), AC23
+  fetch regex; `gate-app.test.ts` TM29 (the fetch step's token line); `gate-spoof.test.ts` (read step found by
+  `GH_TOKEN`; token steps = fetch and read); `pilot-history-gate.test.ts` TM2 (today's lines mapped back to 2ba244c
+  for exactly the 4ic changes); `bootstrap-check.test.ts` `SETTINGS_PASS` gains the owner line, and the org-owned
+  case with readable org secrets expects the new FAIL line (one owner lookup).
 - **qa-test adds:**
   - Static (AC-E2, E3, E5): token only in the fetch step's `env:` within `gate-run` besides the read step; the helper
     form (`-c credential.helper=` first, `credential.$GITHUB_SERVER_URL.helper`, `$FETCH_TOKEN` only inside the helper
@@ -130,6 +135,8 @@ templates/template-repo/README.md
 tests/integration/gate-check.test.ts
 tests/integration/gate-app.test.ts
 tests/integration/gate-yml.ts
+tests/integration/gate-spoof.test.ts
+tests/integration/pilot-history-gate.test.ts
 tests/integration/bootstrap-check.test.ts
 tests/integration/bootstrap-fixture.ts
 tests/integration/gate-fetch.test.ts   # qa-test (new): the AC-E5 fixture
@@ -148,3 +155,24 @@ specs/4ic/**
   and scripts pushed to such a repo by the person.
 
 ## Handoff (each role appends; never delete earlier entries)
+
+### devops-cicd, 2026-12-04 (build, and contract for qa-test above)
+
+- **Built:** `gate.yml` fetch step and post-fetch check (design items 1-7 above, no design change); the two
+  `::error::` texts name README step 5; `bootstrap-check.sh` [settings] owner line (AC-E7), its owner lookup reused by
+  the org-secrets check (one call); README step 1 (org-owned repos) and "Your copy > Visibility" (public and private).
+  `gate-check.sh` and `gate-report.sh` untouched.
+- **Manual end-to-end check (scratch, not committed):** a local `git http-backend` behind a node server that needs
+  Basic auth (`x-access-token:<random>`), holding `refs/pull/7/head`. The fetch step's run block taken from
+  `gate.yml`: a plain clone without credentials fails (auth required); with the right `FETCH_TOKEN` the fetch
+  succeeds, `refs/pr/head` is the PR sha, the token is in neither the output nor `.git/config`; a wrong token prints
+  the `::error::` line, exit 1; `PR=7;id` is refused before the fetch. The post-fetch block passes on that clone and
+  fails on a planted `credential.helper`, an `http.<url>.extraheader` and a `user:pass@` remote URL.
+- **Tests run here** through `db-lock.sh run`, one file at a time: gate-check 85/85, gate-app 281/281, gate-spoof
+  299/299, pilot-history-gate 29/29, bootstrap-check 160/160; unchanged and passing: pilot-history-bootstrap 15/15,
+  drift-workflow 127/127, verify-fixes 123/123, export-template 227/227, bootstrap-new-project 436/436,
+  task-scripts 35/35.
+- **For qa-test:** the "qa-test adds" list in the contract; the new test file needs an F line in
+  `scripts/template/manifest.txt` (it is a framework test).
+- **Needs the person:** the `framework-change-approved` label on the PR (`gate.yml`, `scripts/**`); AC-E6 / AC-G3 (b)
+  as in "Needs the person" above.
