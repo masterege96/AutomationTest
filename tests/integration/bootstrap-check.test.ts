@@ -771,8 +771,8 @@ describe.concurrent("bootstrap-check [settings] and new-owner fix lines (task 4i
     expect(r.calls).toEqual([]);
   });
 
-  // AC-A3: each merge-gate FAIL's fix names "your merge-gate App" (pin) or the merge-gate environment and the README
-  // step; no App name, app id of the source repo, pilot task path or "step P<n>".
+  // AC-A3: each merge-gate FAIL's fix names "your merge-gate App" and the README step (the environment-missing case too);
+  // no App name, app id of the source repo, pilot task path or "step P<n>".
   const A3: [string, GhScenario, string, RegExp][] = [
     ["pinned to GitHub Actions (15368)", { ...GOOD, checks: requiredChecks(15368) }, MG_FAIL, /your merge-gate App .*step 7\).*No workflow job posts a merge-gate check/],
     ["any source", { ...GOOD, checks: requiredChecks(null) }, MG_FAIL, /your merge-gate App .*step 7\) \(now: any source\)$/],
@@ -782,7 +782,7 @@ describe.concurrent("bootstrap-check [settings] and new-owner fix lines (task 4i
       MG_FAIL,
       /your merge-gate App .*step 7\) \(now: merge-gate is not a required check\)$/,
     ],
-    ["merge-gate environment missing", { ...GOOD, mgEnv: E404 }, MGE_FAIL, /^fix: Settings > Environments > New environment merge-gate; .*\(README, Phase 0 checklist step 5\) \(now: missing\)$/],
+    ["merge-gate environment missing", { ...GOOD, mgEnv: E404 }, MGE_FAIL, /^fix: Settings > Environments > New environment merge-gate \(it holds your merge-gate App's id and key\); .*\(README, Phase 0 checklist step 5\) \(now: missing\)$/],
   ];
   for (const [label, sc, line, re] of A3) {
     it(`AC-A3: ${label} -> fix names the README Phase 0 step, no App name, app id or pilot task path`, async ({ expect }) => {
@@ -791,6 +791,7 @@ describe.concurrent("bootstrap-check [settings] and new-owner fix lines (task 4i
       expect(fix, r.stdout).toHaveLength(1);
       expect(fix[0]).toMatch(re);
       expect(fix[0]).toContain("README, Phase 0 checklist step");
+      expect(fix[0]).toContain("your merge-gate App"); // AC-A3: every case, the environment-missing one included
       expect(r.stdout).not.toMatch(PILOT_TEXT);
       expect(r.stdout).not.toMatch(/Since task/);
     });

@@ -136,8 +136,7 @@ conversation.
 
 ## 3b. Running tests: full suite on CI only
 
-The person decided this (task 4h, 2026-11-26). It applies to every role and to the
-orchestrator.
+The person decided this. It applies to every role and to the orchestrator.
 
 - The full suite runs only on GitHub CI: `scripts/verify.sh` in the `verify` job, plus
   `db-check` and `secrets`, on a draft PR. Don't run `scripts/verify.sh` on the PC or

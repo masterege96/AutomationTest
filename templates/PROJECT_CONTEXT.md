@@ -3,30 +3,39 @@
 Fill this in during Phase 0. Agents treat this file as the source of truth for
 conventions. If something isn't here or in the repo, agents must ask, not guess.
 
-Every `{{NAME}}` below is a placeholder. `scripts/bootstrap-new-project.sh` fills the
-ones it asks for; fill the rest by hand. A file that still holds a placeholder is not
-filled in (`scripts/bootstrap-check.sh` FAILs while the hosting type is one).
+A placeholder is one of the names below written between double curly braces (the
+name `PROJECT_NAME` is the placeholder for the project's name). `scripts/bootstrap-new-project.sh`
+fills the ones it asks for; fill the rest by hand. A file that still holds a placeholder is
+not filled in (`scripts/bootstrap-check.sh` FAILs while the hosting type is one). The list
+names them without braces, so a filled-in file holds no double curly brace at all.
 
 Placeholders (the complete list):
 
-| Placeholder | What goes there |
+| Name | What goes there |
 |-------------|-----------------|
-| `{{PROJECT_NAME}}` | the project's name |
-| `{{PROJECT_DESCRIPTION}}` | what it does, in two sentences |
-| `{{HOSTING_TYPE}}` | `Supabase-hosted`, `self-hosted Supabase` or `plain Postgres` |
-| `{{REPO_URL}}` | the GitHub repository URL (`https://github.com/<owner>/<repo>`) |
-| `{{SUPABASE_PROJECT}}` | the Supabase project's display name and region (never its ref, keys or passwords) |
-| `{{PRODUCTION_URL}}` | the app's production URL, or "not decided yet" |
-| `{{DEPLOY_PATH}}` | `Supabase GitHub integration` or `CI job (supabase db push)` |
-| `{{NODE_VERSION}}` | the version in `.nvmrc` |
-| `{{NPM_VERSION}}` | the npm version in `package.json#packageManager` |
-| `{{SUPABASE_CLI_VERSION}}` | the `supabase` devDependency in `package.json` |
-| `{{POSTGRES_MAJOR}}` | `major_version` in `supabase/config.toml` |
-| `{{FRAMEWORK_VERSIONS}}` | e.g. Next.js, React and TypeScript versions from the lockfile |
-| `{{TEST_RUNNER_VERSION}}` | the Vitest version from the lockfile |
-| `{{LINT_VERSION}}` | the ESLint (and eslint-config-next) versions from the lockfile |
-| `{{CSP_E2E_TESTS}}` | the project's CSP e2e test files, once they exist (roles/devops-cicd.md rule 6) |
-| `{{PROXY_BYPASS_E2E_TESTS}}` | the project's proxy-bypass header test files, once they exist (same rule) |
+| `PROJECT_NAME` | the project's name |
+| `PROJECT_DESCRIPTION` | what it does, in two sentences |
+| `HOSTING_TYPE` | `Supabase-hosted`, `self-hosted Supabase` or `plain Postgres` |
+| `REPO_URL` | the GitHub repository URL (`https://github.com/<owner>/<repo>`) |
+| `SUPABASE_PROJECT` | the Supabase project's display name and region (never its ref, keys or passwords) |
+| `PRODUCTION_URL` | the app's production URL, or "not decided yet" |
+| `DEPLOY_PATH` | `Supabase GitHub integration` or `CI job (supabase db push)` |
+| `NODE_VERSION` | the version in `.nvmrc` |
+| `NPM_VERSION` | the npm version in `package.json#packageManager` |
+| `SUPABASE_CLI_VERSION` | the `supabase` devDependency in `package.json` |
+| `POSTGRES_MAJOR` | `major_version` in `supabase/config.toml` |
+| `FRAMEWORK_VERSIONS` | e.g. Next.js, React and TypeScript versions from the lockfile |
+| `TEST_RUNNER_VERSION` | the Vitest version from the lockfile |
+| `LINT_VERSION` | the ESLint (and eslint-config-next) versions from the lockfile |
+| `CSP_E2E_TESTS` | the project's CSP e2e test files, once they exist (roles/devops-cicd.md rule 6) |
+| `PROXY_BYPASS_E2E_TESTS` | the project's proxy-bypass header test files, once they exist (same rule) |
+| `FOLDER_LAYOUT` | the folder layout (fill by hand) |
+| `NAMING` | naming of files, components, tables and columns (fill by hand) |
+| `API_STYLE` | route handlers, server actions or edge functions (fill by hand) |
+| `VALIDATION_LIBRARY` | the validation library (fill by hand) |
+| `ERROR_FORMAT` | the error format the APIs return (fill by hand) |
+| `EXAMPLE_FILES` | one existing file per pattern: API route, component, migration, test (fill by hand) |
+| `BASELINE_NA_ROWS` | one table row (row number, reason) per baseline row that doesn't apply, or a row saying none (fill by hand; security confirms) |
 
 ## Project
 
@@ -85,12 +94,12 @@ holds the lock. `bash scripts/db-lock.sh restart-stack` restarts the local stack
 
 ## Conventions
 
-- **Folder layout:**
-- **Naming (files, components, tables, columns):**
-- **API style (route handlers / server actions / edge functions):**
-- **Validation library:**
-- **Error format returned by APIs:**
-- **Where an example of each lives:** (one existing file per pattern: API route, component, migration, test)
+- **Folder layout:** {{FOLDER_LAYOUT}}
+- **Naming (files, components, tables, columns):** {{NAMING}}
+- **API style (route handlers / server actions / edge functions):** {{API_STYLE}}
+- **Validation library:** {{VALIDATION_LIBRARY}}
+- **Error format returned by APIs:** {{ERROR_FORMAT}}
+- **Where an example of each lives:** {{EXAMPLE_FILES}}
 
 ## Role paths
 
@@ -126,7 +135,7 @@ Every other row applies. **security** confirms the list in the first threat mode
 
 | Row | Reason it's N/A |
 |-----|-----------------|
-| | |
+{{BASELINE_NA_ROWS}}
 
 ## Hard constraints
 

@@ -1118,7 +1118,8 @@ describe("AC34: test sources hold no secret-shaped strings (gitleaks scans histo
     // Task 4ia: the bootstrap-check tests moved to these files.
     join(ROOT, "tests", "integration", "bootstrap-fixture.ts"),
     join(ROOT, "tests", "integration", "bootstrap-check.test.ts"),
-    join(ROOT, "tests", "integration", "pilot-history-bootstrap.test.ts"),
+    // The pilot-only file is not in a template copy (AC-A5): checked only where it exists.
+    ...[join(ROOT, "tests", "integration", "pilot-history-bootstrap.test.ts")].filter((p) => existsSync(p)),
     ...walk(join(ROOT, "tests", "integration", "fixtures", "4d")),
   ];
   /** verify.sh's own fallback secret-scan pattern (used when gitleaks isn't installed), read from the script. */

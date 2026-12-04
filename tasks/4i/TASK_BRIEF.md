@@ -777,6 +777,25 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   mapping `TEXT_4IA` lists the new texts.
 - **Verified:** bootstrap-check.test.ts 155/155, pilot-history-bootstrap.test.ts 15/15 (through `db-lock.sh run`).
 
+### devops-cicd, 2026-12-04 (slice 4ia: code review round 1, `specs/4ia/review.md` at 3def58f)
+
+- **Finding 2 (AC-A5):** `verify-fixes.test.ts` AC34 adds `pilot-history-bootstrap.test.ts` to its list only where it
+  exists; checked with the file moved away (AC34 2/2) and present (123/123).
+- **Finding 3 (AC-A3):** the merge-gate environment-missing fix now reads `Settings > Environments > New environment
+  merge-gate (it holds your merge-gate App's id and key); ... (README, Phase 0 checklist step 5) (now: missing)`; the
+  A3 test asserts "your merge-gate App" for every case, and `TEXT_4IA` carries the new text.
+- **Finding 4 and nit 6 (AC-A6):** `templates/PROJECT_CONTEXT.md` Conventions rows and the baseline N/A table are
+  placeholders (`FOLDER_LAYOUT`, `NAMING`, `API_STYLE`, `VALIDATION_LIBRARY`, `ERROR_FORMAT`, `EXAMPLE_FILES`,
+  `BASELINE_NA_ROWS`), in the list; the list names placeholders without braces, so a filled-in file holds no `{{`
+  (23 placeholders used = 23 listed).
+- **Nit 7:** ORCHESTRATOR 3b no longer names task 4h. The "if the project has one" archive clauses stay (task-scripts
+  AC13 needs the "frozen archive" wording); 4ib's README note may drop them.
+- **Nit 8:** the `[github]` branch-protection fix lines name README step 7 (the gh-missing lines name no step: no
+  checklist step installs gh).
+- **Finding 5:** left to the person (the orchestrator collects the full-mode run on the PC).
+- **Verified (through `db-lock.sh run`, one at a time):** bootstrap-check 155/155, pilot-history-bootstrap 15/15,
+  verify-fixes 123/123.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**

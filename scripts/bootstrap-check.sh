@@ -128,12 +128,12 @@ elif ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
 else
   PROT=$(gh api "repos/{owner}/{repo}/branches/main/protection" 2>/dev/null || true)
   if [ -z "$PROT" ]; then
-    bad "branch protection on main" "Settings > Branches: protect main, require PR review and status checks"
+    bad "branch protection on main" "Settings > Branches: protect main, require PR review and status checks ($(step 7))"
   else
     echo "$PROT" | grep -q '"required_pull_request_reviews"' \
-      && ok "main requires PR review" || bad "main requires PR review" "enable 'Require a pull request before merging'"
+      && ok "main requires PR review" || bad "main requires PR review" "enable 'Require a pull request before merging' ($(step 7))"
     echo "$PROT" | grep -q '"required_status_checks"' \
-      && ok "main requires status checks" || bad "main requires status checks" "enable 'Require status checks to pass' and select the verify and db-check jobs"
+      && ok "main requires status checks" || bad "main requires status checks" "enable 'Require status checks to pass' and select the verify and db-check jobs ($(step 7))"
   fi
 fi
 
@@ -249,7 +249,7 @@ else
       *) bad "$MGE_NAME" "$MGE_FIX (now: ${ENV_POLICY#rules:} rule(s), not exactly the branch main)" ;;
     esac
   elif [ "$GH_CODE" = 404 ]; then
-    bad "$MGE_NAME" "Settings > Environments > New environment merge-gate; $MGE_FIX (now: missing)"
+    bad "$MGE_NAME" "Settings > Environments > New environment merge-gate (it holds your merge-gate App's id and key); $MGE_FIX (now: missing)"
   else
     bad "$MGE_NAME $(unreadable)" "$MGE_FIX"
   fi

@@ -51,7 +51,7 @@ const TEXT_4IA: [string, string][] = [
     ". Since task 4cb no workflow job posts a merge-gate check, so with this source no PR can merge (step P5 of tasks/4ca/TASK_BRIEF.md)",
     ". No workflow job posts a merge-gate check, so with this source no PR can merge",
   ],
-  ["New environment merge-gate (step P3 in tasks/4ca/TASK_BRIEF.md);", "New environment merge-gate;"],
+  ["New environment merge-gate (step P3 in tasks/4ca/TASK_BRIEF.md);", "New environment merge-gate (it holds your merge-gate App's id and key);"],
   ["'Selected branches and tags', one rule: main", "'Selected branches and tags', one rule: main (README, Phase 0 checklist step 5)"],
   // Second round (qa-test, AC-A8): the production and secrets fix lines name their README step too.
   ["selected branches, main only", "selected branches, main only (README, Phase 0 checklist step 6)"],
