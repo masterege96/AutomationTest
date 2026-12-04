@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (4ia DONE, PR #37; slice 4ib-1 building: devops-cicd on `feat/4ib-template-export`, sub-brief `tasks/4ib/TASK_BRIEF.md`) |
+| State | IN_PROGRESS (4ia DONE, PR #37; slice 4ib-1 in qa-test on `feat/4ib-template-export` (`tasks/4ib/`); slice 4ib-2 building on `feat/4ib2-bootstrap-readme` (`tasks/4ib2/`)) |
 | Owner role | devops-cicd (build: export, bootstrap script, template-only files, workflow and script changes); qa-test (tests: `tests/integration/**`); security (design note before the build, then the gate); git-release (first publish to the template repo, with the person); product-spec (sub-briefs 4ia-4ie from this brief) |
 | Branch | one per slice (section "Slices"): `chore/4ia-template-ready`, `feat/4ib-template-export`, `ci/4ic-gate-private-repos`, `chore/4id-template-publish`, `feat/4ie-plugin-and-skills`. This brief itself: `docs/4i-template-packaging` |
 | Worktree | `../wt-4i<x>-<role>` per slice (e.g. `../wt-4ia-devops-cicd`, `../wt-4ia-qa-test`) |
@@ -884,6 +884,60 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   `scripts/template/checks.txt` by PR; the file has none yet. (2) "The export never writes outside the repo" is read
   as: it writes only into the one named, empty out dir (AC-B7 needs two dirs, AC-B10 `$RUNNER_TEMP`); F10's "no
   `--target`" is the bootstrap's rule (4ib-2).
+
+### devops-cicd, 2026-12-04 (slice 4ib-2: bootstrap, README, F16; contract for qa-test)
+
+- **Branch** `feat/4ib2-bootstrap-readme` from c1cb95a (4ib-1); sub-brief `tasks/4ib2/TASK_BRIEF.md`.
+- **Contract for qa-test (4ib-2), `scripts/bootstrap-new-project.sh`:**
+  - Run from anywhere inside the repo (it goes to `git rev-parse --show-toplevel`); needs bash 4+ (else exit 2).
+  - Flags (`--x value` or `--x=value`) and env vars, flag wins: `--name` / `BOOTSTRAP_NAME`, `--description` /
+    `BOOTSTRAP_DESCRIPTION`, `--repo` / `BOOTSTRAP_REPO` (`owner/name`), `--hosting` / `BOOTSTRAP_HOSTING`
+    (`supabase-hosted`, `self-hosted`, `postgres`), `--production-url` / `BOOTSTRAP_PRODUCTION_URL`
+    (`https://<host>[:port][/<path>]` or `not-decided`), `--deploy-path` / `BOOTSTRAP_DEPLOY_PATH`
+    (`github-integration`, `ci-job`), optional `--supabase-name` / `BOOTSTRAP_SUPABASE_NAME` and `--supabase-region` /
+    `BOOTSTRAP_SUPABASE_REGION` (`^[a-z]{2}-[a-z]+-[0-9]$`); `--interactive`, `--non-interactive`, `--help`.
+  - Mode: interactive when stdin is a terminal or `--interactive` is given (prompts read stdin, one line each; an
+    answer given as a flag or env var is not asked again); `--non-interactive` wins. Interactive: a refused answer
+    prints the refusal and asks again; Enter takes a shown default (repo from the remote; optional answers skipped).
+    Non-interactive: a missing required answer (repo counts as given when the remote yields one) exits 2 with the
+    usage text; a refused answer exits 1.
+  - Prompts start with the line `This script never asks for a key, token, password, connection string, project ref,
+    App id or private key. Don't type one.` Prompt texts: `Project name: `, `What it does (2 sentences): `, `GitHub
+    repo owner/name [<default>]: `, `Hosting (1 Supabase-hosted, 2 self-hosted Supabase, 3 plain Postgres): `,
+    `Production URL (https://...) or 'not decided': `, `Deploy path (1 Supabase GitHub integration, 2 CI job): `,
+    `Supabase project display name (optional, Enter to skip): `, `Supabase region, e.g. eu-central-1 (optional, Enter
+    to skip): `. Choice answers also take the flag words.
+  - Refusals: `refused: <what>: <kind>. Nothing was written.` (the value is never printed). Secret kinds, checked
+    first, in order: `a private key`, `a GitHub token`, `a Supabase key or token`, `an API key`, `a JWT`, `a URL with a
+    user name or password`, `a database connection string`, `a Supabase project ref` (20 lowercase letters),
+    `a long key-shaped string` (32+ characters from `[A-Za-z0-9+/=_-]`). Then input kinds: `empty`, `a control
+    character (newline, CR, tab, NUL ...)`, `a line or paragraph separator or a bidi control character`, `over 200
+    characters`, `placeholder syntax ({{ or }})`, `not one of the choices`, `not GitHub's owner/name format`, `not
+    https://<host>[/<path>] without user name, query or fragment`, `not a region like eu-central-1`, `gives no usable
+    slug (must start with a letter)`. `<what>` is the answer's name (`project name`, `description`, `repo`,
+    `hosting`, `production URL`, `deploy path`, `Supabase project name`, `Supabase region`).
+  - Remote: `git remote get-url origin`, GitHub https, `ssh://` or `git@github.com:` forms; userinfo is stripped. An
+    http(s) remote with userinfo prints `warning: your git remote URL holds a credential: remove it` (no value).
+  - Slug: the name lowercased, every run of other characters turned into `-`, trimmed of `-`, cut to 40, trailing `-`
+    trimmed; it must match `^[a-z][a-z0-9-]{0,38}[a-z0-9]$`.
+  - Writes: `PROJECT_CONTEXT.md` (all 23 placeholders, one left-to-right pass; versions read from `.nvmrc`,
+    `package.json`, `supabase/config.toml`; the hand-filled ones get `not decided yet (fill in by hand before the first
+    task)`), and `{{PROJECT_SLUG}}` in `package.json`, `package-lock.json` (both), `supabase/config.toml`; any other or
+    unknown `{{...}}` in a target stops it. Also deletes `tasks/template/TASK_BRIEF.md` if it exists (Q5). Each target
+    must be a regular file, not a symlink, whose real path is inside the repo; else `refused: <file> is not a regular
+    file inside this repo. Nothing was written.`, exit 1. Temp files `.bootstrap.XXXXXX` next to each target, then
+    renames; any failure removes the temps and exits 1.
+  - `PROJECT_CONTEXT.md` without `{{` (or missing): `bootstrap-new-project: already bootstrapped (PROJECT_CONTEXT.md
+    has no placeholder left). Nothing changed.`, exit 1.
+  - Success: `wrote: <files>`, then the last two lines `Next: README.md, "Phase 0 checklist" (from step 3: review,
+    commit, push main)` and `Then run: bash scripts/bootstrap-check.sh`; exit 0. Exit codes: 0 done, 1 refused /
+    already bootstrapped / unsafe target / write failed / not a git repo, 2 usage.
+  - Commands it runs: `git rev-parse`, `git remote get-url`, `git status --short` (final listing); no `eval`, no
+    `source`, no network tool, no `.env*` read or written.
+- **Template files (T, read by the export):** `templates/template-repo/README.md` -> `README.md`,
+  `templates/template-repo/supabase/production/auth.json` -> `supabase/production/auth.json` (AutomationTest's own
+  `auth.json` becomes P). The README's Phase 0 checklist steps are numbered 1-10 as AC-D1 (bootstrap-check's fix
+  lines cite steps 5, 6, 7).
 
 ## Blocked (fill in only when BLOCKED)
 
