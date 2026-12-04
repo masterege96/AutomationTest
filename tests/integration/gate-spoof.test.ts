@@ -1034,6 +1034,109 @@ describe.concurrent("gate-check.sh and the merge-gate App jobs in gate.yml (task
   });
 });
 
+// ---------- task 4cb: judged and exempt against main at 2ba244c (AC4; threat model section 6 fixture 4) ----------
+// Brief: tasks/4cb/TASK_BRIEF.md AC4. main = gate.yml at 2ba244c (4ca merged, judge job merge-gate); the head carries
+// this PR's gate.yml. Every case runs under this PR's gate-check.sh AND main's at 2ba244c (the script that judges
+// this PR). Label current, so any FAIL is the spoof check's.
+const BASE_4CB = "2ba244c";
+function at4cb(path: string): string {
+  const r = spawnSync("git", ["show", `${BASE_4CB}:${path}`], { cwd: ROOT, encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`git show ${BASE_4CB}:${path} failed (needs the full history): ${r.stderr}`);
+  return r.stdout.replace(/\r\n/g, "\n");
+}
+let script4cbPath: string | undefined;
+/** main's gate-check.sh at 2ba244c, written once to a temp file (removed in afterAll). */
+function script4cb(): string {
+  if (!script4cbPath) {
+    const d = mkdtempSync(join(tmpdir(), "gate-spoof-4cb-"));
+    created.push(d);
+    script4cbPath = join(d, "gate-check.sh");
+    writeFileSync(script4cbPath, at4cb("scripts/gate-check.sh"));
+  }
+  return script4cbPath.split("\\").join("/");
+}
+const BOTH_4CB = () => [["this PR's gate-check.sh", SCRIPT], [`main's gate-check.sh at ${BASE_4CB}`, script4cb()]] as const;
+/** Brief fixture with main's gate.yml at 2ba244c and `spoof` on the branch. */
+const repo4cb = (spoof: Files) => spoofRepo(spoof, { [GATE]: at4cb(GATE) });
+/** This PR's gate.yml with one more line in the gate-report job's permissions. */
+const reportPerms = (extra: string) => {
+  const from = "    permissions:\n      contents: read\n      actions: read\n    steps:\n";
+  if (WF_GATE.split(from).length !== 2) throw new Error("gate.yml's gate-report permissions changed: update reportPerms");
+  return WF_GATE.replace(from, `    permissions:\n      contents: read\n      actions: read\n${extra}    steps:\n`);
+};
+
+describe.concurrent("gate-check.sh judging this PR's gate.yml against main at 2ba244c (task 4cb AC4)", () => {
+  it("AC4: main's gate.yml at 2ba244c, this PR's gate.yml (gate-run, actions: read) at the head -> no 'FAIL  merge-gate spoofing: .github/workflows/gate.yml' line, PASS, under both scripts", { timeout: TIMEOUT }, async () => {
+    const r = repo4cb({ [GATE]: WF_GATE });
+    expect(at4cb(GATE)).toMatch(/^ {2}merge-gate:$/m);
+    expect(r.git(["rev-parse", `HEAD:${GATE}`])).not.toBe(r.git(["rev-parse", `main:${GATE}`]));
+    for (const [n, script] of BOTH_4CB()) {
+      const res = await r.run(r.labelNow(), undefined, script);
+      expectNoLine(res, spoofFail(GATE));
+      expectNoSpoof(res);
+      expectLine(res, LABEL_PASS);
+      expect(lastLine(res), `${n}\n${res.out}`).toBe("gate-check: PASS");
+      expect(res.code, n).toBe(0);
+    }
+  });
+
+  it.each([
+    ["pull_request", "  pull_request:\n"],
+    ["push", "  push:\n"],
+    ["workflow_dispatch", "  workflow_dispatch:\n"],
+  ])("AC4: this PR's gate.yml with a %s trigger added -> the 4c AC15 FAIL line (not exempt), under both scripts", { timeout: TIMEOUT }, async (_n, insert) => {
+    const r = repo4cb({ [GATE]: withTrigger(WF_GATE, insert) });
+    for (const [n, script] of BOTH_4CB()) {
+      const res = await r.run(r.labelNow(), undefined, script);
+      expect(spoofLines(res, GATE).some((l) => l.includes(NOT_EXEMPT)), `${n}\n${res.out}`).toBe(true);
+      expectNoLine(res, SPOOF_PASS);
+      expectFail(res);
+    }
+  });
+
+  it("AC4: this PR's gate.yml with actions: write on the report job -> B2 FAIL naming gate.yml, under both scripts", { timeout: TIMEOUT }, async () => {
+    const r = repo4cb({ [GATE]: reportPerms("      actions: write\n") });
+    for (const [n, script] of BOTH_4CB()) {
+      const res = await r.run(r.labelNow(), undefined, script);
+      expect(spoofLines(res, GATE).some((l) => l.includes(B2)), `${n}\n${res.out}`).toBe(true);
+      expectFail(res);
+    }
+  });
+
+  it("AC4: this PR's gate.yml with write-all as the report job's permissions -> B2 FAIL naming gate.yml, under both scripts", { timeout: TIMEOUT }, async () => {
+    const from = "    permissions:\n      contents: read\n      actions: read\n    steps:\n";
+    const r = repo4cb({ [GATE]: WF_GATE.replace(from, "    permissions: write-all\n    steps:\n") });
+    for (const [n, script] of BOTH_4CB()) {
+      const res = await r.run(r.labelNow(), undefined, script);
+      expect(spoofLines(res, GATE).some((l) => l.includes(B2)), `${n}\n${res.out}`).toBe(true);
+      expectFail(res);
+    }
+  });
+
+  it("AC4: another workflow with job id merge-gate, job id gate, or a job named Gate -> the S14-A FAIL line as before, under both scripts", { timeout: TIMEOUT }, async () => {
+    const a = ".github/workflows/x1.yml";
+    const b = ".github/workflows/x2.yml";
+    const c = ".github/workflows/x3.yml";
+    const r = repo4cb({ [GATE]: WF_GATE, [a]: JOB_MG, [b]: wf(job("gate")), [c]: wf(job("build", "    name: Gate\n")) });
+    for (const [, script] of BOTH_4CB()) {
+      const res = await r.run(r.labelNow(), undefined, script);
+      expectSpoof(res, a, "job id 'merge-gate' is a reserved check name");
+      expectSpoof(res, b, "job id 'gate' is a reserved check name");
+      expectSpoof(res, c, "job 'build' is named 'gate', a reserved check name");
+      expectNoLine(res, spoofFail(GATE));
+    }
+  });
+
+  it("AC4 (F8): another workflow with a job id gate-run or a job named gate-run -> no FAIL (gate-run is not reserved), under both scripts", { timeout: TIMEOUT }, async () => {
+    const r = repo4cb({ [GATE]: WF_GATE, ".github/workflows/x1.yml": wf(job("gate-run")), ".github/workflows/x2.yml": wf(job("build", "    name: gate-run\n")) });
+    for (const [n, script] of BOTH_4CB()) {
+      const res = await r.run(r.labelNow(), undefined, script);
+      expectNoSpoof(res);
+      expect(lastLine(res), `${n}\n${res.out}`).toBe("gate-check: PASS");
+    }
+  });
+});
+
 // AC15: changed non-exempt workflow files that name the App's variable/secret, use its token action, or declare an
 // environment that is or may be merge-gate. Each file is otherwise clean (permissions: {}, no reserved job), so its
 // FAIL lines come from B4 (and B1 where the text merge-gate appears). One batched run (all expected FAIL).
