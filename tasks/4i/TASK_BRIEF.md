@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (4ia DONE, PR #37; 4ib-1 DONE, PR #38 (2047908); slice 4ib-2 on `feat/4ib2-bootstrap-readme` (`tasks/4ib2/`); slice 4ib-3 on `feat/4ib3-template-ci` (`tasks/4ib3/`)) |
+| State | IN_PROGRESS (4ia DONE, PR #37; 4ib-1 DONE, PR #38 (2047908); 4ib-2 DONE, PR #39 (f315329); slice 4ib-3 on `feat/4ib3-template-ci` (`tasks/4ib3/`)) |
 | Owner role | devops-cicd (build: export, bootstrap script, template-only files, workflow and script changes); qa-test (tests: `tests/integration/**`); security (design note before the build, then the gate); git-release (first publish to the template repo, with the person); product-spec (sub-briefs 4ia-4ie from this brief) |
 | Branch | one per slice (section "Slices"): `chore/4ia-template-ready`, `feat/4ib-template-export`, `ci/4ic-gate-private-repos`, `chore/4id-template-publish`, `feat/4ie-plugin-and-skills`. This brief itself: `docs/4i-template-packaging` |
 | Worktree | `../wt-4i<x>-<role>` per slice (e.g. `../wt-4ia-devops-cicd`, `../wt-4ia-qa-test`) |

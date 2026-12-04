@@ -1,6 +1,67 @@
-Result: CHANGES_REQUESTED
+Result: APPROVE
 
 # Code review: task 4ib2 (slice 4ib-2: bootstrap, README, template auth.json), PR #39
+
+## Round 2 (head 230eb5f; code unchanged at 28438f1, which adds only `specs/4ib2/security-gate.md`)
+
+- Reviewer: code-reviewer, fresh context.
+- Range reviewed: `7615f0c..230eb5f`, made of a06d650 (orchestrator: finding 1) and 230eb5f (devops-cicd: findings
+  2-4, the nits, and the F16 decision).
+- Changed files: `scripts/bootstrap-new-project.sh`, `templates/template-repo/README.md`,
+  `tests/integration/bootstrap-new-project.test.ts`, `tasks/4i/TASK_BRIEF.md`, `tasks/4ib2/TASK_BRIEF.md` and
+  `tasks/decisions/2026-12-04-4ib2-f16-cli-defaults.md`. All are in the allowed paths or under `tasks/**`.
+
+### What I ran
+
+- **CI:**
+  - On `230eb5f`: `verify` was cancelled, because the security push replaced the run.
+  - On the branch head `28438f1`, which has the same code: the first `verify` failed in `supabase start`
+    ("failed to bind host port ... address already in use" for the inbucket container). That is a runner problem, not
+    the code.
+  - I re-ran that one job, and the second run passed: `verify` (job 145317294890), `db-check` and `secrets` all
+    succeeded.
+  - `merge-gate` fails until this file is committed.
+- **Export of the head** (real gitleaks 8.30.1): PASS.
+- **Interactive run on a real terminal** (Python `pty`, the same input as round 1): `Widgex`, Backspace, `t`, Enter,
+  then the other answers. The script accepted the name: `PROJECT_CONTEXT.md` has `- **Name:** Widget`, the slug is
+  `widget`, and exactly the 4 targets changed. Round 1's blocker 2 is fixed.
+- **Tests:** `bash scripts/db-lock.sh run -- npx vitest run tests/integration/bootstrap-new-project.test.ts` with real
+  gitleaks on PATH gave 436/436, including the new pty test through util-linux `script`.
+
+### Round 1 findings
+
+| # | Status | How |
+|---|--------|-----|
+| 1a (blocker) task-scripts AC13 | fixed | README "History" now says "the frozen archives `tasks/lessons.md` and `tasks/decisions.md` (archive files, ...)", so every line with an archive path also says it is an archive. |
+| 1b (blocker) afterAll timeout | fixed | Each test's copy is removed in `afterEach`, and `afterAll` has `TIMEOUT`. The bootstrap file was no longer the cause of a red `verify`. |
+| 2 (blocker) terminal editing | fixed | At a terminal, `read_answer` reads a whole line with `IFS= read -r`; the NUL-aware byte loop is kept for piped stdin only. There is a pty test (required in CI, skipped with a reason when `script` is missing), and I checked it in a pty myself. |
+| 3 (should-fix) README prod-auth | fixed | "Production auth settings" now covers: PowerShell or cmd, not Git Bash, and why; where `<ref>` is; making the token right before the run (fewest permissions, shortest expiry); pasting it only at the hidden prompt; revoking it after every run. Step 6 points to the header of `drift-role.sql` for the password and URL form. No values. |
+| 4 (should-fix) gh CLI | fixed | Step 2 adds `gh` and `gh auth login`, says which checks need them, and checks with `gh auth status`. Step 2 also says not to use Git Bash for `prod-auth.mjs`. |
+| 5 (should-fix) F16 sources | accepted in writing | The person decided it: `tasks/decisions/2026-12-04-4ib2-f16-cli-defaults.md` (fails closed, with a revisit trigger). AC-F16 in `tasks/4ib2/TASK_BRIEF.md` links to it. `auth.json` is unchanged. |
+| 6 (nit) signal trap | fixed | INT, TERM and HUP are trapped from the temp files to the last rename. `die` puts back the first `RENAMED` targets. `RENAMED` is raised before each `mv`, and putting back a target that wasn't replaced yet is harmless. Signals are ignored while the backups are removed. Tests send SIGTERM during each of the 4 renames. |
+| 7 (nit) missing PROJECT_CONTEXT.md | fixed | It now gets the missing-target refusal. The contract and the test are updated. |
+| 8 (nit) Q5 removal | fixed | The removal's result is checked and reported, and a comment explains why the branch is kept. |
+| 9 (nit) bash 4.3 | fixed | The version gate now checks 4.3. |
+
+### New findings (round 2)
+
+1. **nit:** the pty test's command line is unquoted.
+   - Where: `tests/integration/bootstrap-new-project.test.ts`, the `run` helper with the `pty` option.
+   - What is wrong: it joins the command for `script -qec` with spaces and no quoting. That is fine for the temp paths
+     the tests use, but it would break on a path with a space.
+   - Owner: qa-test.
+2. **note:** the `supabase start` port clash in CI.
+   - What happened: the first `verify` failed when `supabase start` couldn't bind the inbucket container's host port
+     ("address already in use").
+   - Why it is a note: nothing in this PR touches the stack or `config.toml` ports.
+   - Ask: devops-cicd may want to watch for a repeat.
+
+No blocker and no should-fix is open. AC-B8, C1-C8, D1-D2 and F16 (with the accepted deviation) are met.
+
+---
+
+## Round 1 (head 97ae11f, commit 7615f0c): Result was CHANGES_REQUESTED
+
 
 - Reviewer: code-reviewer, fresh context (ORCHESTRATOR.md 3a). Round 1.
 - Head reviewed: `97ae11f` on `feat/4ib2-bootstrap-readme`. `66acd59` (security gate) adds only
@@ -11,7 +72,7 @@ Result: CHANGES_REQUESTED
   - sections C, D and F16 of `tasks/4i/TASK_BRIEF.md`
   - the devops-cicd 4ib-2 contract, and the qa-test and devops-cicd Handoff entries
 
-## What I ran
+### What I ran
 
 - **CI on `97ae11f`:** `db-check` and `secrets` succeeded. **`verify` FAILED** (run 47406875507, job 145299676472;
   details in finding 1). `merge-gate` fails because no gate files were committed when it ran.
@@ -46,7 +107,7 @@ Result: CHANGES_REQUESTED
   AutomationTest's own `auth.json` are untouched. The pilot's `auth.json` is now P, so it is never exported. No new
   dependency.
 
-## AC status
+### AC status
 
 | AC | Status | Evidence |
 |----|--------|----------|
@@ -60,7 +121,7 @@ Result: CHANGES_REQUESTED
 | D2 | met | There is no deny-list value and no secret, and no step asks to paste a secret into a file or chat. |
 | F16 | **partly met** | Targets, keys and `ALLOWED_KEYS` are unchanged, and the paid target (`password_hibp_enabled`) is named in the README with its source and date. 10 of the 16 `expected` sources are neither a public doc URL nor a "new project, read <date>" note (finding 5). |
 
-## Findings
+### Findings
 
 1. **blocker:** CI `verify` is red on the head, for two separate reasons. Both reproduce from the CI annotations.
    - (a) `tests/integration/task-scripts.test.ts:428` (AC13, frozen archives) fails on
@@ -155,7 +216,7 @@ Result: CHANGES_REQUESTED
 10. **note (no change asked here):** the README's GitHub plan statement (Q2) was not re-read, because docs.github.com
     was unreachable. The Handoff already lists it for the person or git-release to confirm before 4id.
 
-## Not findings (checked)
+### Not findings (checked)
 
 - **Rename and restore:**
   - Every original gets a hard-link backup, or a `cp -p` copy if linking fails, before any rename.
@@ -171,7 +232,7 @@ Result: CHANGES_REQUESTED
 - **Test file:** a thorough fixture (an exported tree, a stub PATH recorder, snapshots) with 431 cases, and no skipped
   or weakened tests. Apart from the CI timeout in finding 1, the quality is good.
 
-## Next
+### Next
 
 devops-cicd fixes 1a, 2, 3 and 4 (plus nits as it chooses). qa-test fixes 1b and adds the pty test for 2, or records
 the manual check. The orchestrator settles 5. Then security and code-reviewer run again (round 2 of max 2), after a
