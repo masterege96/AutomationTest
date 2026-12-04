@@ -268,7 +268,9 @@ Given/When/Then; each names an observable result. Sections A-E are the slices (o
 - [ ] **AC-B8 (README):** Given the exported tree, Then `README.md` exists with: what the framework is, the stack it
   assumes, the "Phase 0 checklist" (AC-D1), "Running tests" (CI only, `db-lock.sh` locally, per ORCHESTRATOR 3b), and
   the open points written for a customer: their own copy's visibility, the paid GitHub plan a **private** copy needs
-  for branch protection and environments (Q2), and the license (Q3).
+  for branch protection and environments (Q2), and the license (Q3); and a "Where to copy from" line: copy only from
+  the canonical template repo; the version file names the source commit, so a copy can be compared with the source
+  (R7; G4).
 - [ ] **AC-B9 (framework tests in the template):** Given the exported tree after `npm ci`, When the framework test
   files run through `bash scripts/db-lock.sh run -- npx vitest run <files>` and `npx supabase test db`, Then all pass
   with 0 failures; the files are exactly the exported `tests/integration/**` plus `supabase/tests/**`.
@@ -387,8 +389,8 @@ Given/When/Then; each names an observable result. Sections A-E are the slices (o
   push times" step; the `Gate` step has none; `PR` is matched against `^[1-9][0-9]*$` before use. Fixture: a
   private-style remote requiring auth (local `git http-backend` or a stub) fetches with the helper and leaves no
   credential in `.git/config`.
-- [ ] **AC-E6 (F8; live, in AC-G3):** In the person's private throwaway repo, a PR's `gate-run` log shows the fetch
-  succeeding and contains no token, and `gate-check.sh` judges the PR.
+- [ ] **AC-E6 (F8; live, AC-G3 (b)):** In a private throwaway repo, a PR's `gate-run` log shows the fetch succeeding
+  and contains no token, and `gate-check.sh` judges the PR.
 - [ ] **AC-E7 (F9):** For an organization-owned repo, `bootstrap-check.sh` prints a FAIL line "merge-gate label
   approval needs a personal-account repo (owner is an organization)" until decision D2 is made, and the README's Phase
   0 step 1 says the same.
@@ -419,9 +421,12 @@ Given/When/Then; each names an observable result. Sections A-E are the slices (o
   every commit's tree and message in the template repo; commit messages carry no `Claude-Session` or other session
   link; the author/committer identity is the publisher's GitHub identity (D3) (F7).
 - [ ] **AC-G2:** Given the template repo, Then its CI (`verify`, `db-check`, `secrets`) is green on the publish PR.
-- [ ] **AC-G3:** Given a throwaway repo made from the template by the person (private), When the README checklist is
-  followed, Then `bootstrap-check.sh` ends `PASS` and a throwaway PR gets the App `merge-gate` check (proves AC-E1 live).
-  Results recorded in `tasks/4id/live-checks.md`. Includes AC-E6.
+- [ ] **AC-G3:** (a) Given a **public** throwaway repo made from the template by the person, When the README checklist
+  is followed, Then `bootstrap-check.sh` ends `PASS` and a throwaway PR gets the App `merge-gate` check. (b) Given a
+  **private** throwaway repo made from the template (a free plan is enough), When a PR is opened, Then the `gate-run`
+  job's log shows the PR-head fetch succeeding, contains no token, and shows `gate-check.sh` judging the PR (PASS or
+  FAIL); `gate-open`/`gate-report` and bootstrap-check are not part of (b). Results recorded in
+  `tasks/4id/live-checks.md`.
 - [ ] **AC-G4 (provenance; F5):** Given a release PR in the template repo, Then its head commit's tree id
   (`git rev-parse HEAD^{tree}`) equals the tree id printed by the export of the AutomationTest commit S named in the
   version file, where S passes `git merge-base --is-ancestor S origin/main` in a fresh clone of AutomationTest and the
@@ -431,7 +436,11 @@ Given/When/Then; each names an observable result. Sections A-E are the slices (o
 - [ ] **AC-G5 (template repo rulesets; F13):** Given the template repo, Then `gh api repos/<template>/rules/branches/main`
   (read by git-release) shows the update restriction and required checks, and the Claude GitHub App is not a bypass
   actor; the tag ruleset is read back the same way. Recorded in `tasks/4id/live-checks.md` before the first publish
-  PR is opened.
+  PR is opened. Before the first publish PR, the repo is shown to be as the person left it: public, no branch other
+  than an empty default (or none), no tags, no environments, no Actions secrets or variables, no deploy keys, no
+  webhooks (`gh api` reads of `repos/<template>`, `/branches`, `/tags`, `/environments`, `/actions/secrets`,
+  `/actions/variables`, `/keys`, `/hooks`; the person reads those git-release can't). Anything else found stops 4id and
+  goes to security (G3).
 
 ### H. Bookkeeping
 
@@ -451,7 +460,7 @@ From `rules/security-baseline.md` (security confirms in the design note):
 - [ ] **Row 14 (query your database):** the baseline migrations and RLS-on-every-table test ship (AC-B9).
 - [ ] **Row 9 (guess the login code):** the auth baseline in `config.toml` ships and `auth-config.test.ts` passes;
   `auth.json` starts from a new project's real state (G table).
-- [ ] **Gate integrity (S14 family, 4ca/4cb):** private-repo fetch credential (AC-E1-E4); the export and its lists are
+- [ ] **Gate integrity (S14 family, 4ca/4cb):** private-repo fetch credential (AC-E1-E7); the export and its lists are
   protected paths (AC-B3); the AutomationTest CI job holds no secret (AC-B10); each new owner pins their own App (AC-D1).
 - [ ] **Supply chain to customers:** what the template ships is decided only by reviewed, labelled AutomationTest
   changes; the template repo isn't edited by hand.
@@ -466,7 +475,9 @@ From `rules/security-baseline.md` (security confirms in the design note):
   text in an unexpected form (paraphrase, image, split value) escapes the scans; R2 a label added with the owner's own
   credentials counts; R3 a git packfile parser bug exploited during the fetch; R4 the template's protection rests on
   the person's account (2FA assumed); R5 customers who skip bootstrap-check run without a working gate; R6 comment
-  citations point into the public pilot's history.
+  citations point into the public pilot's history; R7 look-alike forks of the public template; R8 private customer
+  copies proven only in parts (AC-G3). **R8 in full:** a private customer copy with a paid plan is never proven end to
+  end by us: the fetch is proven in a private repo (AC-G3 b), the App check in a public one (AC-G3 a).
 
 ## Slices (one PR each, in this order; each under ~400 changed lines where possible)
 
@@ -564,8 +575,9 @@ specs/4i*/threat-model.md
   repository admin role only (the Claude GitHub App is never admin and never on a bypass list), require a pull
   request, required checks `verify`, `db-check`, `secrets` (GitHub Actions), block force pushes and deletion; a tag
   ruleset restricts creating and updating release tags to the same bypass list. The person merges a release PR only
-  after the provenance check of AC-G4. Disabling the `gate` and `drift` workflows there is housekeeping, not a
-  control. If the account's plan can't protect a private repo's `main`, agents get no write access to the template
+  after the provenance check of AC-G4. Disabling the `gate` and `drift` workflows there is done before the repo goes
+  public (it stops outsider PRs and the nightly run from auto-creating unprotected `merge-gate` / `production`
+  environments); it is hygiene, not the control for `main`. If the account's plan can't protect a private repo's `main`, agents get no write access to the template
   repo and the person pushes the release branch (F13). With D6 decided (public), that fallback isn't expected.
   Alternative: install a second merge-gate App on the
   template repo and gate exports there too.
@@ -624,18 +636,21 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   for the export (temp git repos, as `gate-check.test.ts`) and the bootstrap (stubs on `PATH` recording `gh`, `curl`,
   `git push`, `supabase`); run only touched tests locally through `bash scripts/db-lock.sh run -- npx vitest run
   <files>`, one job at a time; the full suite is CI's (ORCHESTRATOR 3b).
-- **Orchestrator:** create the sub-briefs 4ia-4ie (or ask product-spec) when each slice starts; ask the person for the
-  Claude GitHub App access to `agent-team-framework` before 4id, and for Q5's Actions setting there.
+- **Orchestrator:** create the sub-briefs 4ia-4ie (or ask product-spec) when each slice starts; before 4id, ask the person
+  for the private-repo settings, the switch to public and the rulesets of "The person's steps" 1 (the Claude GitHub App
+  already has access to `agent-team-framework`, since 2026-12-04 12:11Z), and for the two throwaway repos of AC-G3.
 
 ### The person's steps (plain words)
 
 1. The Claude GitHub App already has access to `masterege96/agent-team-framework` (since 2026-12-04 12:11Z); nothing
-   to grant. At the 4id step, before any agent pushes there: switch the repo to **public** (Q1/D6, decided
-   2026-12-04), then set the `main` ruleset and the tag ruleset of Q5 (updates restricted to the admin role; the
+   to grant. At the 4id step, before any agent pushes there: first, while it is still private: Actions > disable the
+   `gate` and `drift` workflows; Settings > Actions > General: Workflow permissions "Read repository contents",
+   "Allow GitHub Actions to create and approve pull requests" off, fork pull request workflows "Require approval for
+   all external contributors"; Settings > Environments: none exist (delete any). Then switch the repo to **public**
+   (Q1/D6, decided 2026-12-04), then set the `main` ruleset and the tag ruleset of Q5 (updates restricted to the admin role; the
    Claude GitHub App has write only, never admin, never a bypass actor). Until the rulesets exist, agents push nothing
    there. Tell the orchestrator "public, rulesets set"; git-release then reads them back (AC-G5).
-2. In 4id: run the provenance check (AC-G4), then merge the publish PR in `agent-team-framework`. Disabling the `gate`
-   and `drift` workflows there is housekeeping only (Q5).
+2. In 4id: run the provenance check (AC-G4), then merge the publish PR in `agent-team-framework`.
 3. Before any sale: decide Q3 (license), D4 (distribution channel) and D5 (security-fix notices).
 
 ---
@@ -671,6 +686,13 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   switches it at 4id with the rulesets; agents push nothing there until the rulesets exist.
 - **Verified:** read `specs/4i/threat-model.md` sections 5-9. No test reads this brief's content beyond
   `task-scripts.test.ts` (State row format unchanged).
+
+### product-spec, 2026-12-04 (security re-read, section 10)
+
+- **Changed:** this brief only. G1 AC-G3 split into (a) public and (b) private throwaway repos, AC-E6 points to (b),
+  R8; G2 private-repo settings first in the person's step 1, Q5 wording, step 2's housekeeping sentence dropped; G3
+  AC-G5 empty-repo check; G4 AC-B8 "Where to copy from" line (R7); G5 R7 and R8 in the residuals, Gate integrity
+  "(AC-E1-E7)". Orchestrator handoff line about the Claude GitHub App access updated (access exists since 12:11Z).
 
 ## Blocked (fill in only when BLOCKED)
 
