@@ -816,25 +816,32 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
     resolved with `git rev-parse --verify <commit>^{commit}`; one starting with `-` is refused. `<out-dir>` must not
     exist or be an empty directory (not a symlink). The export writes only into `<out-dir>` (plus one temp dir for
     the gitleaks run, removed afterwards). Helper: `node scripts/export-template.mjs --hash` reads one value on stdin
-    and prints `hash <sha256 of the trimmed, lowercased value>` (for the hashed deny entries; the value is not echoed).
+    and prints `hash <sha256 of the folded value>` (for the hashed deny entries; the value is not echoed). Fold: NFKD,
+    upper then lower case (full case folding, `ß` is `ss`), combining marks dropped, NFC; the tree's text is folded
+    the same way, so `İlker`, `ilker` and NFD forms match and accents are ignored. A value that is wholly one e-mail,
+    one host name or one word is hashed as it is; anything else is split on non-letters and non-digits into 1-3 words
+    joined by one space (`Jean-Luc` is `jean luc`). A URL or path, a broken e-mail, more than 3 words or no letters
+    exits 2 with a hint (for a URL: hash its host name).
   - Exit codes: 0 PASS; 1 a classification or check failed; 2 usage (wrong arguments, not a git repo, not a commit,
-    `<out-dir>` not empty or not a directory); 3 gitleaks not on `PATH` or it failed to run. On 1 and 3 `<out-dir>`
+    `<out-dir>` not empty or not a directory); 3 gitleaks not on `PATH` or it failed to run (any exit but 0 or its leak code 99). On 1 and 3 `<out-dir>`
     does not exist afterwards; on 2 it is left as it was.
   - Output lines: problems are `export: FAIL <kind>: <path>[ <detail>]`, all of them, then `export: FAIL (<n>
     problems); nothing written` (classification stage) or `export: FAIL (<n> problems); <out-dir> removed` (checks
     stage). Kinds: `unlisted`, `classified twice`, `listed but missing`, `mode <mode>` (any mode but 100644/100755),
     `unsafe path` (absolute, `..`, `.`, empty segment, `.git` segment, backslash or control character; tree entries
     and manifest entries), `duplicate output`, `output not allowed` (`specs/**`, `tasks/**` not from a T entry,
-    `.gitleaksignore`), `manifest line <n>`, `substitution` (`expected <n>, found <m>`), `deny-list`,
-    `deny-list in file name`, `shape ref|supabase host|vercel host|e-mail|github owner|session link: <path>:<line>`,
-    `hashed value`, `binary not allowlisted`, `lockfile` (`<package key>` or `not JSON`), `gitleaks: <path>:<line>
-    <rule id>`. A message names a path, line and kind, never the matched value or file content. Success prints
+    `.gitleaksignore`; all in any case), `manifest line <n>` (also a second `version` line), `not exportable`,
+    `substitution` (`expected <n>, found <m>`), `cannot write: <path>`, `checks line <n>`, `deny-list`,
+    `deny-list in file name`, `shape ref|supabase host|vercel host|e-mail|github owner|session link: <path>:<line>`
+    (line `0` is the file name, which is scanned too), `hashed value`, `binary not allowlisted`, `lockfile`
+    (`<package key>` or `not JSON`), `gitleaks: <path>:<line> <rule id>`, and `internal error` (any unexpected
+    failure in the write or checks stage: exit 1, `<out-dir>` removed, no stack trace or error text). A message names a path, line and kind, never the matched value or file content. Success prints
     `export: <n> files written to <out-dir>`, `export: source commit <sha>`, `export: tree <git tree id>`,
     `export: PASS`.
   - Classification: `scripts/template/manifest.txt`, read from `<commit>` (not the checkout). Lines: `version <x.y.z>`;
     `F <path>` (exported as is); `G <path>` plus one or more `S <path> <count> <from> => <to>` (literal replacement,
     `<from>` must occur exactly `<count>` times); `T <source> <output>` (template-only file or a second output of a
-    source); `P <glob>` (never exported; `*` within a segment, `**` across). F, G and T name exact paths; globs only in
+    source); `P <glob>` (never exported; `*` within a segment, `**` across, `**/` zero or more directories so `a/**/b` matches `a/b`). F, G and T name exact paths; globs only in
     P. A tracked file must match exactly one of F, G, P, or be a T source (a T source may also be F, e.g.
     `templates/PROJECT_CONTEXT.md`). The export adds `TEMPLATE_VERSION` (`template-version <x.y.z>`, `source-commit
     <sha>`).
@@ -844,15 +851,18 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   - Checks list: `scripts/template/checks.txt`, read from `<commit>`: `deny <value>` (matched case-insensitively
     after removing every character but `a-z0-9`, over contents of every file, binaries included, and file paths),
     `word <token>` (20-letter tokens the shape scan allows), `owner <name>` (allowed `github.com/<owner>`),
-    `hash <sha256>` (compared with every word, host name and e-mail of the tree), `binary <blob id> <path>`.
-    Gitleaks config: `scripts/template/gitleaks.toml` (default rules, no allowlist), run as `gitleaks dir` with
-    `--config` set, `--ignore-gitleaks-allow`, an empty ignore path and a temp working dir, `GITLEAKS_CONFIG*` unset.
+    `host <name>` (an allowed `supabase host` or `vercel host`), `hash <sha256>` (compared with every folded word,
+    2- and 3-word run, e-mail, host name and parent domain of a host name of the tree, paths included),
+    `binary <blob id> <path>`. Gitleaks config: `scripts/template/gitleaks.toml`, a pinned copy of gitleaks 8.30.1's
+    default rules without its global allowlist (no `[extend]`, no top-level `[allowlist]`/`[[allowlists]]`; per-rule
+    allowlists kept), run as `gitleaks dir` with `--exit-code 99`, `--config` set, `--ignore-gitleaks-allow`, an empty ignore path and a temp working dir, `GITLEAKS_CONFIG*` unset.
     The export script, `scripts/template/**` and the T sources `templates/template-repo/**` are P (never exported)
     and under protected paths (AC-B3).
   - Shapes: `ref` = exactly 20 lowercase letters between non-alphanumerics; `supabase host` = any
     `<label>.supabase.co|com` except `api.supabase.com`; `vercel host` = any `<label>.vercel.app`; `e-mail` outside
     `example.com`, `example.test`, `example.invalid`, `test.local`, `email.com` and `noreply@anthropic.com`;
-    `github owner` = `github.com/<owner>` or `github.com:<owner>` not on the `owner` list; `session link` =
+    `github owner` = `github.com/<owner>`, `github.com:<owner>` or `api.github.com/repos|users|orgs/<owner>` not on
+    the `owner` list; `session link` =
     `claude.ai/code/session`. A file is binary when it holds a NUL byte or is not valid UTF-8; shapes run on text.
   - Lockfile: every `packages` entry but the root has `resolved` starting `https://registry.npmjs.org/` and an
     `integrity` (entries `inBundle` skipped; `link` entries fail).
@@ -973,6 +983,28 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
 - **qa-test's manifest line** `P tests/integration/export-template.test.ts`: confirmed (the file plants deny values;
   never exported).
 - **Verified:** `export-template.test.ts` 169/169 through `db-lock.sh run` (real gitleaks 8.30.1 on `PATH`).
+
+### devops-cicd, 2026-12-04 (slice 4ib-1: security gate and code review round 1)
+
+Fixes for `specs/4ib/security-gate.md` (6f2a782) and `specs/4ib/review.md` (75d341d). The contract entry above is
+updated in place (`--hash`, exit 3, kinds, globs, `host`, gitleaks config, owner shape).
+- **Gitleaks skip list (security 1, review 1):** `scripts/template/gitleaks.toml` is now gitleaks v8.30.1's default
+  config (upstream sha256 `e163e53b...caf`) with the global `[allowlist]` (paths, regexes, stopwords) deleted; no
+  `[extend]`. `package-lock.json`, `.svg`, files named `gitleaks.toml`, `vendor/` and `node_modules/` are scanned.
+  The real HEAD export still PASSes. Tests: a static check of the tables, and real-gitleaks controls for those 5.
+- **Hashed values (security 2, review 2):** one fold rule for both sides (NFKD, upper then lower case, marks dropped,
+  NFC); `--hash` keeps a whole e-mail, host or word, otherwise 1-3 words, and refuses URLs, paths, broken e-mails,
+  more than 3 words (exit 2, with a hint). Each host in the tree also yields its parent domains, so a hashed
+  `myproj.example.org` catches `db.myproj.example.org`. Round-trip and refusal tests added.
+- **Crash (security 3, review 4):** the write and checks stages are in one `try`; any throw is `internal error`,
+  exit 1, `<out-dir>` and the gitleaks temp dir removed. Test: a commit with a missing blob.
+- **File names (security 4):** shapes run on each output path as `<path>:0`. One test per shape kind.
+- **Nits (review 3, 5-9):** gitleaks runs with `--exit-code 99`, so its own fatal exit 1 is exit 3; `specs/`, `tasks/`
+  checks ignore case; the owner after `api.github.com/repos|users|orgs/` is checked; a second `version` line fails;
+  `a/**/b` matches `a/b`; the contract lists `host`, `checks line`, `cannot write`, `internal error`; the two test
+  names are renamed after their behaviour.
+- **Verified:** `export-template.test.ts` 207/207 through `db-lock.sh run` (real gitleaks 8.30.1 on `PATH`). qa-test
+  to review the new tests (the last 7 `describe` blocks).
 
 ## Blocked (fill in only when BLOCKED)
 
