@@ -796,6 +796,17 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
 - **Verified (through `db-lock.sh run`, one at a time):** bootstrap-check 155/155, pilot-history-bootstrap 15/15,
   verify-fixes 123/123.
 
+### orchestrator, 2026-12-04 (slice 4ia: finding 5, the pilot's real settings in full mode)
+
+- **Run 1, head f184a59:** `bash scripts/bootstrap-check.sh` on the person's PC (Git Bash, gh signed in, temporary
+  detached worktree of `origin/ci/4ia-genericise`): FAIL 41/42. The only FAIL was `no organization secrets named
+  GATE_APP_* or SUPABASE_* (could not read: HTTP 422)`: GitHub answers the organization-secrets read with 422, not 404,
+  for a personal-account owner. A script bug, not a setting.
+- **Fix:** b7353e9 (devops-cicd): 422 goes through the same owner.type == User check as 404, fail closed otherwise;
+  5 new tests (bootstrap-check 160/160). Review round 3 APPROVE (5c34579), security re-gate PASS (cf6c115).
+- **Run 2, head b7353e9:** same command on the person's PC: `bootstrap-check: PASS 42/42 (0 skipped)`, exit 0;
+  `[settings]` 7/7 PASS, including `no organization secrets ... (personal account: none)`. Finding 5 is closed.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
