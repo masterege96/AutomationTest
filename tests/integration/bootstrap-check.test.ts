@@ -102,7 +102,7 @@ describe.concurrent("bootstrap-check S19 (AC25-AC31)", { timeout: TEST_TIMEOUT }
     const r = await bootstrap({ ...GOOD, env: err("gh: Not Found (HTTP 404)") });
     expect(outLines(r.stdout)).toContain(ENV_FAIL);
     expect(fixOf(r.stdout, ENV_FAIL)).toEqual([
-      "fix: Settings > Environments: create production, deployment branches: selected branches, main only",
+      "fix: Settings > Environments: create production, deployment branches: selected branches, main only (README, Phase 0 checklist step 6)",
     ]);
     expect(outLines(r.stdout)).toContain(POL_FAIL);
     expect(fixOf(r.stdout, POL_FAIL).length).toBe(1);

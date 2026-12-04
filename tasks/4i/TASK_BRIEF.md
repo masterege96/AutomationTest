@@ -766,6 +766,17 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   only when that file exists, fails closed without it, as the G table allows). Q2 not confirmed: docs.github.com is
   not reachable from the agent machine (4ib, README).
 
+### devops-cicd, 2026-12-04 (slice 4ia: qa-test's two bugs fixed)
+
+- **Fixed in `scripts/bootstrap-check.sh`:** (1) T12 fail-open: "personal account" now reads only the repository's
+  own top-level `owner.type` (the `repos/{owner}/{repo}` answer parsed as JSON by node; a `parent`, `source` or
+  `template_repository` owner never counts; no node or bad JSON is "can't read", FAIL). (2) Every unreadable-case
+  FAIL names its README step: production environment, branch policy, `SUPABASE_*` repo-secret lines step 6
+  (`ENV_FIX`, `POL_FIX`, new `SEC_FIX` constant, the S19 secrets listing), `GATE_APP_*` and organization secret
+  listings step 5. Test constants `POL_FIX`, `SEC_FIX` and the AC26 environment fix updated; the pilot-history
+  mapping `TEXT_4IA` lists the new texts.
+- **Verified:** bootstrap-check.test.ts 155/155, pilot-history-bootstrap.test.ts 15/15 (through `db-lock.sh run`).
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**

@@ -398,9 +398,9 @@ export const SEC_FOUND = "no repository-level SUPABASE_* secrets (found: SUPABAS
 export const SEC_RISK = `  RISK  ${SEC_FOUND}${RISK_SUFFIX}`;
 export const SEC_FOUND_FAIL = `  FAIL  ${SEC_FOUND}`;
 export const POL_FIX =
-  "fix: Settings > Environments > production > Deployment branches: 'Selected branches and tags' with exactly one branch rule: main (not 'Protected branches only')";
+  "fix: Settings > Environments > production > Deployment branches: 'Selected branches and tags' with exactly one branch rule: main (not 'Protected branches only') (README, Phase 0 checklist step 6)";
 export const SEC_FIX =
-  "fix: move it to the production Environment (Settings > Environments > production > Environment secrets) and delete the repository secret";
+  "fix: move it to the production Environment (Settings > Environments > production > Environment secrets) and delete the repository secret (README, Phase 0 checklist step 6)";
 /** AC35's gh answers: production with no branch policy (all branches) and a repository secret SUPABASE_ACCESS_TOKEN. */
 export const FINDINGS: GhScenario = {
   ...GOOD,

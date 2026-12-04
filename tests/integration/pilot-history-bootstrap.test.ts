@@ -53,6 +53,12 @@ const TEXT_4IA: [string, string][] = [
   ],
   ["New environment merge-gate (step P3 in tasks/4ca/TASK_BRIEF.md);", "New environment merge-gate;"],
   ["'Selected branches and tags', one rule: main", "'Selected branches and tags', one rule: main (README, Phase 0 checklist step 5)"],
+  // Second round (qa-test, AC-A8): the production and secrets fix lines name their README step too.
+  ["selected branches, main only", "selected branches, main only (README, Phase 0 checklist step 6)"],
+  ["(not 'Protected branches only')", "(not 'Protected branches only') (README, Phase 0 checklist step 6)"],
+  ["and delete the repository secret", "and delete the repository secret (README, Phase 0 checklist step 6)"],
+  ["check that gh can read the repository's environments", "check that gh can read the repository's environments (README, Phase 0 checklist step 6)"],
+  ["Actions secrets (names only)", "Actions secrets (names only) (README, Phase 0 checklist step 6)"],
 ];
 const to4ia = (line: string) => TEXT_4IA.reduce((l, [a, b]) => l.split(a).join(b), line);
 /** Output lines without the [settings] section (header, result and fix lines; it ends at a blank line or header). */

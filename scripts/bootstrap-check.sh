@@ -142,8 +142,9 @@ fi
 ENV_NAME="GitHub Environment production exists"
 POL_NAME="production deploys only from main (deployment branch policy)"
 SEC_NAME="no repository-level SUPABASE_* secrets"
-ENV_FIX="Settings > Environments: create production, deployment branches: selected branches, main only"
-POL_FIX="Settings > Environments > production > Deployment branches: 'Selected branches and tags' with exactly one branch rule: main (not 'Protected branches only')"
+ENV_FIX="Settings > Environments: create production, deployment branches: selected branches, main only ($(step 6))"
+POL_FIX="Settings > Environments > production > Deployment branches: 'Selected branches and tags' with exactly one branch rule: main (not 'Protected branches only') ($(step 6))"
+SEC_FIX="move it to the production Environment (Settings > Environments > production > Environment secrets) and delete the repository secret ($(step 6))"
 if [ "$OFFLINE" = 1 ]; then
   skip "production environment and repo secrets (offline mode: CI must run the full check)"
 elif ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
@@ -168,7 +169,7 @@ else
     bad "$ENV_NAME" "$ENV_FIX"
     bad "$POL_NAME" "$POL_FIX"
   else
-    bad "$ENV_NAME $(unreadable)" "check that gh can read the repository's environments"
+    bad "$ENV_NAME $(unreadable)" "check that gh can read the repository's environments ($(step 6))"
     bad "$POL_NAME $(unreadable)" "$POL_FIX"
   fi
 
@@ -180,10 +181,10 @@ else
       case " $S19_ACCEPTED_SECRETS " in *" $s "*) ;; *) OTHER="$OTHER $s" ;; esac
     done
     if [ -z "$FOUND" ]; then ok "$SEC_NAME"
-    elif [ -n "$OTHER" ]; then bad "$SEC_NAME (found: $FOUND)" "move it to the production Environment (Settings > Environments > production > Environment secrets) and delete the repository secret"
-    else s19_bad "$SEC_NAME (found: $FOUND)" "move it to the production Environment (Settings > Environments > production > Environment secrets) and delete the repository secret"; fi
+    elif [ -n "$OTHER" ]; then bad "$SEC_NAME (found: $FOUND)" "$SEC_FIX"
+    else s19_bad "$SEC_NAME (found: $FOUND)" "$SEC_FIX"; fi
   else
-    bad "$SEC_NAME $(unreadable)" "gh needs read access to the repository's Actions secrets (names only)"
+    bad "$SEC_NAME $(unreadable)" "gh needs read access to the repository's Actions secrets (names only) ($(step 6))"
   fi
   rm -f "$GH_ERR" "$GH_OUT"
 fi
@@ -309,19 +310,24 @@ else
     FOUND=$(names_like 'GATE_APP_')
     if [ -z "$FOUND" ]; then ok "$GATESEC_NAME"; else bad "$GATESEC_NAME (found: $FOUND)" "$SEC_MOVE_FIX"; fi
   else
-    bad "$GATESEC_NAME $(unreadable)" "gh needs read access to the repository's Actions secrets (names only)"
+    bad "$GATESEC_NAME $(unreadable)" "gh needs read access to the repository's Actions secrets (names only) ($(step 5))"
   fi
   if gh_get "repos/{owner}/{repo}/actions/organization-secrets?per_page=100" --paginate; then
     FOUND=$(names_like 'GATE_APP_|SUPABASE_')
     if [ -z "$FOUND" ]; then ok "$ORGSEC_NAME"; else bad "$ORGSEC_NAME (found: $FOUND)" "$SEC_MOVE_FIX"; fi
   else
     # 404 on a personal-account repository: there are no organization secrets. Anything else can't be read.
-    ORG_CODE="$GH_CODE"
-    if [ "$ORG_CODE" = 404 ] && gh_get "repos/{owner}/{repo}" && printf '%s' "$GH_BODY" | grep -qE '"owner":\{[^{}]*"type":"User"'; then
+    # Only the repository's own top-level owner.type counts (never a parent, source or template_repository owner):
+    # the answer is parsed as JSON by node; no node, bad JSON or any other value is "can't read" (fail closed).
+    ORG_CODE="$GH_CODE"; OWNER_TYPE=""
+    if [ "$ORG_CODE" = 404 ] && gh_get "repos/{owner}/{repo}"; then
+      OWNER_TYPE=$(node -e 'let s="";process.stdin.on("data",(d)=>{s+=d;}).on("end",()=>{try{const j=JSON.parse(s);const t=j!==null&&typeof j==="object"&&!Array.isArray(j)&&j.owner!==null&&typeof j.owner==="object"?j.owner.type:"";process.stdout.write(typeof t==="string"?t:"");}catch(e){}});' <"$GH_OUT" 2>/dev/null)
+    fi
+    if [ "$OWNER_TYPE" = User ]; then
       ok "$ORGSEC_NAME (personal account: none)"
     else
       GH_CODE="$ORG_CODE"
-      bad "$ORGSEC_NAME $(unreadable)" "gh needs read access to the organization secrets shared with this repository (names only)"
+      bad "$ORGSEC_NAME $(unreadable)" "gh needs read access to the organization secrets shared with this repository (names only) ($(step 5))"
     fi
   fi
   rm -f "$GH_ERR" "$GH_OUT"
