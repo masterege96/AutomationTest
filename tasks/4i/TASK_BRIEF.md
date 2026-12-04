@@ -899,8 +899,10 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   - Mode: interactive when stdin is a terminal or `--interactive` is given (prompts read stdin, one line each; an
     answer given as a flag or env var is not asked again); `--non-interactive` wins. Interactive: a refused answer
     prints the refusal and asks again; Enter takes a shown default (repo from the remote; optional answers skipped).
-    Non-interactive: a missing required answer (repo counts as given when the remote yields one) exits 2 with the
-    usage text; a refused answer exits 1.
+    Non-interactive: a missing required answer (repo counts as given when the remote yields one) exits 2 with
+    `missing: <what>` and the usage text; a refused answer exits 1. A flag or set env var with an empty value is
+    refused as `empty` (exit 1), not treated as missing. Interactive reads stdin one byte at a time with NUL as the
+    delimiter, so a NUL byte is seen and refused; at the end of piped input a refused answer exits 1.
   - Prompts start with the line `This script never asks for a key, token, password, connection string, project ref,
     App id or private key. Don't type one.` Prompt texts: `Project name: `, `What it does (2 sentences): `, `GitHub
     repo owner/name [<default>]: `, `Hosting (1 Supabase-hosted, 2 self-hosted Supabase, 3 plain Postgres): `,
@@ -922,8 +924,9 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
     trimmed; it must match `^[a-z][a-z0-9-]{0,38}[a-z0-9]$`.
   - Writes: `PROJECT_CONTEXT.md` (all 23 placeholders, one left-to-right pass; versions read from `.nvmrc`,
     `package.json`, `supabase/config.toml`; the hand-filled ones get `not decided yet (fill in by hand before the first
-    task)`), and `{{PROJECT_SLUG}}` in `package.json`, `package-lock.json` (both), `supabase/config.toml`; any other or
-    unknown `{{...}}` in a target stops it. Also deletes `tasks/template/TASK_BRIEF.md` if it exists (Q5). Each target
+    task)`; an unknown `{{...}}` there stops it), and the exact marker `{{PROJECT_SLUG}}` in `package.json`,
+    `package-lock.json` (both), `supabase/config.toml` (a file without it stops it; other `{{ }}` there, such as
+    `config.toml`'s SMS template, stay). Also deletes `tasks/template/TASK_BRIEF.md` if it exists (Q5). Each target
     must be a regular file, not a symlink, whose real path is inside the repo; else `refused: <file> is not a regular
     file inside this repo. Nothing was written.`, exit 1. Temp files `.bootstrap.XXXXXX` next to each target, then
     renames; any failure removes the temps and exits 1.
@@ -938,6 +941,30 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   `templates/template-repo/supabase/production/auth.json` -> `supabase/production/auth.json` (AutomationTest's own
   `auth.json` becomes P). The README's Phase 0 checklist steps are numbered 1-10 as AC-D1 (bootstrap-check's fix
   lines cite steps 5, 6, 7).
+- **Built (4ib-2):** `scripts/bootstrap-new-project.sh` (F, exported), `templates/template-repo/README.md` (T ->
+  `README.md`), `templates/template-repo/supabase/production/auth.json` (T -> `supabase/production/auth.json`;
+  AutomationTest's own `auth.json` is now P); manifest entries for the three.
+- **F16 values:** targets, units, CLI paths and descriptions are AutomationTest's (checked: equal except `expected` and
+  `source`; `validateAuthFile` accepts the file). `expected` = rate limits 30/30/150/30/30/30 (`sms_sent`,
+  `anonymous_users`, `token_refresh`, `otp`, `verify`, `web3`), `password_min_length` 6, no required characters, HIBP
+  off, autoconfirm off, reauthentication off, OTP expiry 3600, OTP length 6, anonymous / manual linking / phone off.
+  Sources: Supabase docs (read 2026-12-04 through the Supabase docs search: rate limits, going into prod, anonymous
+  sign-ins, password security) for 6 keys; the pinned CLI 3.2.0's `config.toml` defaults for the rest, marked "not yet
+  read from a new hosted project: the first check run confirms". `not_managed` entries lost their pilot checklist
+  references. Paid target named in the README: `password_hibp_enabled` (Pro plan and above, docs read 2026-12-04).
+- **Q2:** docs.github.com is still unreachable from the agent machine (proxy 403), so the README states the plan
+  requirement from GitHub's docs by title and says it was not re-read; the person or git-release confirms before 4id.
+- **Verified (scratch export of the head, real gitleaks 8.30.1):** export PASS with the README, script and template
+  `auth.json` (78 files). Bootstrap in that tree with a stub `PATH` recorder (`gh`, `curl`, `wget`, `npm`, `npx`,
+  `supabase`, `ssh`, `nc`, and a `git` wrapper): 0 stub calls; git only `rev-parse --show-toplevel`, `remote get-url
+  origin`, `status --short`. Filled all 23 placeholders; versions from `.nvmrc` / `package.json` / `config.toml`;
+  slug in the 4 places, config.toml's `{{ .Code }}` left; trailing newlines kept; `$(touch x) a/b&c` and `"` written
+  verbatim, no file made; second run "already bootstrapped" exit 1. Each secret pattern, CR, a byte-1 control, NUL
+  (interactive), U+202E, U+2028, `{{PROJECT_SLUG}}`, 201 characters, empty (flag and env), `123` (no slug), bad
+  `owner/name`, URL with query or `http:`, bad region: refused, files unchanged. Remote with userinfo: the warning,
+  no value. Symlinked `PROJECT_CONTEXT.md`: refused. Interactive: refused answer asked again; Enter takes the remote
+  default. Not exercised: a failure between temp write and rename (needs a non-root fixture; qa-test).
+- **No test file changed in 4ib-2**, so no local test run; the qa-test tests for the bootstrap come next.
 
 ## Blocked (fill in only when BLOCKED)
 
