@@ -54,7 +54,7 @@ describe("gate.yml: the App jobs (task 4ca AC1-AC7, AC9 static)", () => {
     expect(GATE_YML).toMatch(/^concurrency:\n {2}group: merge-gate-\$\{\{ github\.event\.pull_request\.number \}\}\n {2}cancel-in-progress: true\n/m);
   });
 
-  it("AC2/AC3: exactly three jobs; the judge keeps its id and has no environment, needs, secret or App variable", () => {
+  it("AC2/AC3 (4cb AC1): exactly three jobs; the judge (gate-run) has no environment, needs, secret or App variable", () => {
     expect(Object.keys(JOBS)).toEqual([JUDGE_JOB, ...APP_JOBS]);
     const judge = jobCode(JUDGE_JOB);
     expect(judge).not.toMatch(/^ {4}(environment|needs|if):/m);
@@ -185,9 +185,10 @@ describe("gate.yml: the App jobs (task 4ca AC1-AC7, AC9 static)", () => {
     expect(GATE_YML).not.toMatch(/actions\/cache|upload-artifact|download-artifact/);
   });
 
-  it("AC4: job permissions: gate-open {} and gate-report contents: read only; no write scope for GITHUB_TOKEN anywhere", () => {
+  // Task 4cb AC13: gate-report also gets actions: read (the runs lookup), nothing else.
+  it("AC4 (4cb AC13): job permissions: gate-open {} and gate-report exactly contents: read, actions: read; no write scope for GITHUB_TOKEN anywhere", () => {
     expect(jobHead(JOBS["gate-open"] ?? [])).toMatch(/^ {4}permissions: \{\}\s*$/m);
-    expect(jobText("gate-report")).toMatch(/^ {4}permissions:\n {6}contents: read\n {4}\S/m);
+    expect(jobText("gate-report")).toMatch(/^ {4}permissions:\n {6}contents: read\n {6}actions: read\n {4}\S/m);
     for (const j of APP_JOBS) expect(jobHead(JOBS[j] ?? [])).not.toMatch(/write/);
   });
 
@@ -230,7 +231,7 @@ describe("gate.yml: the App jobs (task 4ca AC1-AC7, AC9 static)", () => {
 
   it("AC7: gate-report needs both jobs, runs always, and gets every value through env: (judge result, attempt, read time, base64 output)", () => {
     const head = jobHead(JOBS["gate-report"] ?? []);
-    expect(head).toMatch(/^ {4}needs: \[gate-open, merge-gate\]\s*$/m);
+    expect(head).toMatch(/^ {4}needs: \[gate-open, gate-run\]\s*$/m);
     expect(head).toMatch(/^ {4}if: always\(\)\s*$/m);
     const report = stepNamed("gate-report", /Report the verdict/);
     const env = (report?.text ?? "").split("\n").filter((l) => /^ {10}[A-Z0-9_]+:/.test(l)).map((l) => l.trim());
@@ -239,10 +240,12 @@ describe("gate.yml: the App jobs (task 4ca AC1-AC7, AC9 static)", () => {
       "GATE_APP_ID: ${{ vars.GATE_APP_ID }}",
       "PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}",
       "OPEN_CHECK_ID: ${{ needs.gate-open.outputs.check_id }}",
-      "JUDGE_RESULT: ${{ needs.merge-gate.result }}",
-      "JUDGE_ATTEMPT: ${{ needs.merge-gate.outputs.result_attempt }}",
-      "JUDGE_READ_TIME: ${{ needs.merge-gate.outputs.read_time }}",
-      "JUDGE_OUTPUT_B64: ${{ needs.merge-gate.outputs.gate_output_b64 }}",
+      "JUDGE_RESULT: ${{ needs.gate-run.result }}",
+      "JUDGE_ATTEMPT: ${{ needs.gate-run.outputs.result_attempt }}",
+      "JUDGE_READ_TIME: ${{ needs.gate-run.outputs.read_time }}",
+      "JUDGE_OUTPUT_B64: ${{ needs.gate-run.outputs.gate_output_b64 }}",
+      // Task 4cb AC13a: the workflow token for the runs lookup, under a name gh never reads by itself.
+      "RUNS_READ_TOKEN: ${{ github.token }}",
     ]);
     // The judge's job outputs: exactly these three, each from a trusted step's output.
     const outs = jobText(JUDGE_JOB).match(/^ {4}outputs:\n((?: {6}.*\n)+)/m)?.[1] ?? "";
@@ -446,7 +449,7 @@ interface Fixture {
   open?: Answer; // GET check-runs/<id>: "<app>\t<name>\t<head>\t<external_id>"
   post?: Answer; // POST check-runs: the new id
   rate?: Answer; // GET --include rate_limit: header block
-  list?: Answer; // GET commits/<head>/check-runs: "<id>\t<app>\t<external_id>" lines
+  list?: Answer; // GET commits/<head>/check-runs: "<id>\t<app>\t<name>\t<head_sha>\t<status>\t<external_id>" lines (task 4cb AC9)
   patch?: Answer;
 }
 interface Call {
@@ -460,7 +463,11 @@ interface Report {
   calls: Call[];
 }
 const ownOpen = (ext = `${RUN}.1.pending`, app = APP, name = "merge-gate", head = HEAD) => `${app}\t${name}\t${head}\t${ext}\n`;
-const listOf = (...rows: [string, string, string][]) => rows.map((r) => r.join("\t")).join("\n") + (rows.length ? "\n" : "");
+// Task 4cb AC9: the listing's --jq has 6 fields (id, app.id, name, head_sha, status, external_id). The 4ca rows give
+// id, app and external_id; name and head are this head's merge-gate, status follows the key (pending -> in_progress).
+const listOf = (...rows: [string, string, string][]) =>
+  rows.map(([id, app, ext]) => [id, app, "merge-gate", HEAD, ext.endsWith(".pending") ? "in_progress" : "completed", ext].join("\t")).join("\n") +
+  (rows.length ? "\n" : "");
 const DATE_HDR = "HTTP/2.0 200 OK\r\nDate: Thu, 03 Dec 2026 10:00:05 GMT\r\nContent-Type: application/json\r\n\r\n5000\n";
 
 const STUB = `#!/usr/bin/env bash
@@ -616,11 +623,12 @@ describe("gate-report.sh: verdict (task 4ca AC5, AC7, AC8)", () => {
     expectClean(r);
   });
 
-  it("AC7: judge failure with a real 'gate-check: FAIL' -> failure 'gate-check: FAIL', exit 0 (a verdict, not an error); no listing", () => {
+  // Task 4cb AC9: the head's App checks are listed for every verdict (own leftovers); a failure makes no runs lookup.
+  it("AC7: judge failure with a real 'gate-check: FAIL' -> failure 'gate-check: FAIL', exit 0 (a verdict, not an error); no runs lookup", () => {
     const r = report({ env: { JUDGE_RESULT: "failure", JUDGE_OUTPUT_B64: b64(FAIL_OUT) } });
     const c = expectVerdict(r, "failure", "gate-check: FAIL", 0);
     expect(c.f.external_id).toBe(`${RUN}.1.${RT}`);
-    expect(r.calls.some((x) => /\/commits\//.test(pathOf(x)))).toBe(false);
+    expect(r.calls.some((x) => /\/actions\//.test(pathOf(x)))).toBe(false);
     expectClean(r);
   });
 
@@ -644,12 +652,13 @@ describe("gate-report.sh: verdict (task 4ca AC5, AC7, AC8)", () => {
   });
 
   const AC8: [string, Record<string, string | undefined>, string][] = [
-    ["judge cancelled, no output", { JUDGE_RESULT: "cancelled", JUDGE_ATTEMPT: "", JUDGE_READ_TIME: "", JUDGE_OUTPUT_B64: "" }, "gate did not run (judge job: cancelled)"],
-    ["judge skipped, no output", { JUDGE_RESULT: "skipped", JUDGE_ATTEMPT: "", JUDGE_READ_TIME: "", JUDGE_OUTPUT_B64: "" }, "gate did not run (judge job: skipped)"],
+    // Task 4cb AC18: a non-success judge without valid output points to the gate-run log.
+    ["judge cancelled, no output", { JUDGE_RESULT: "cancelled", JUDGE_ATTEMPT: "", JUDGE_READ_TIME: "", JUDGE_OUTPUT_B64: "" }, "gate output missing (judge job: cancelled, see the gate-run log)"],
+    ["judge skipped, no output", { JUDGE_RESULT: "skipped", JUDGE_ATTEMPT: "", JUDGE_READ_TIME: "", JUDGE_OUTPUT_B64: "" }, "gate output missing (judge job: skipped, see the gate-run log)"],
     ["judge cancelled with a PASS output", { JUDGE_RESULT: "cancelled" }, "gate did not run (judge job: cancelled)"],
     ["judge result missing", { JUDGE_RESULT: undefined }, "gate did not run (judge job: unknown)"],
     ["judge result not a word ('success; x')", { JUDGE_RESULT: "success; x" }, "gate did not run (judge job: unknown)"],
-    ["judge failure (e.g. timed out), no output", { JUDGE_RESULT: "failure", JUDGE_ATTEMPT: "", JUDGE_READ_TIME: "", JUDGE_OUTPUT_B64: "" }, "gate output missing"],
+    ["judge failure (e.g. timed out), no output", { JUDGE_RESULT: "failure", JUDGE_ATTEMPT: "", JUDGE_READ_TIME: "", JUDGE_OUTPUT_B64: "" }, "gate output missing (judge job: failure, see the gate-run log)"],
     ["judge failure, output without a verdict line", { JUDGE_RESULT: "failure", JUDGE_OUTPUT_B64: b64("gate-check for task 9x\nfatal: bad object\n") }, "gate failed before its verdict"],
     ["success, last line FAIL", { JUDGE_OUTPUT_B64: b64(FAIL_OUT) }, "gate output does not end with gate-check: PASS"],
     ["success, PASS then a blank line", { JUDGE_OUTPUT_B64: b64(`${PASS_OUT}\n`) }, "gate output does not end with gate-check: PASS"],
@@ -669,7 +678,8 @@ describe("gate-report.sh: verdict (task 4ca AC5, AC7, AC8)", () => {
   it.each(AC8)("AC8: %s -> failure with the reason as title, exit 1", (_n, env, title) => {
     const r = report({ env });
     expectVerdict(r, "failure", title, 1);
-    expect(r.calls.some((x) => /\/commits\//.test(pathOf(x)))).toBe(false);
+    // Task 4cb AC9/AC13b: listed for every verdict; a failure never makes a runs lookup.
+    expect(r.calls.some((x) => /\/actions\//.test(pathOf(x)))).toBe(false);
     expectClean(r);
   });
 
@@ -689,7 +699,7 @@ describe("gate-report.sh: verdict (task 4ca AC5, AC7, AC8)", () => {
 
   it("AC8: no read time from the judge -> the failure's order key is GitHub's Date of the report's own call (rate_limit --include)", () => {
     const r = report({ env: { JUDGE_RESULT: "cancelled", JUDGE_READ_TIME: "" } });
-    const c = expectVerdict(r, "failure", "gate did not run (judge job: cancelled)", 1);
+    const c = expectVerdict(r, "failure", "gate output missing (judge job: cancelled, see the gate-run log)", 1);
     expect(c.f.external_id).toBe(`${RUN}.1.2026-12-03T10:00:05Z`);
     const rate = r.calls.find((x) => x.args.includes("rate_limit"));
     expect(rate?.args).toEqual(expect.arrayContaining(["--method", "GET", "--include"]));
@@ -698,7 +708,7 @@ describe("gate-report.sh: verdict (task 4ca AC5, AC7, AC8)", () => {
 
   it("AC8: no read time and the rate_limit call fails -> lowest order key 1970-01-01T00:00:00Z, still failure", () => {
     const r = report({ env: { JUDGE_RESULT: "cancelled", JUDGE_READ_TIME: "" }, rate: { err: "gh: HTTP 500" } });
-    const c = expectVerdict(r, "failure", "gate did not run (judge job: cancelled)", 1);
+    const c = expectVerdict(r, "failure", "gate output missing (judge job: cancelled, see the gate-run log)", 1);
     expect(c.f.external_id).toBe(`${RUN}.1.1970-01-01T00:00:00Z`);
   });
 });
@@ -791,7 +801,18 @@ describe("gate-report.sh: the open job's check id (task 4ca AC10)", () => {
     const r = report({ env: { OPEN_CHECK_ID: v } });
     expect(r.calls.filter((x) => methodOf(x) === "GET" && /\/check-runs\/[^/]*$/.test(pathOf(x)))).toEqual([]);
     expect(posts(r)).toHaveLength(1);
-    expect(completed(r).id).toBe(NEW_ID);
+    // Task 4cb AC8/AC9: the head still lists the open job's check (this run's <prefix>pending): skipped in the order
+    // decision, then marked failure after this run's own check is completed.
+    const p = patches(r);
+    expect(p.map(pathOf), r.stdout).toEqual([`repos/owner/repo/check-runs/${NEW_ID}`, `repos/owner/repo/check-runs/${OPEN_ID}`]);
+    expect(fields(p[0]).conclusion).toBe("success");
+    expect(fields(p[1])).toEqual({
+      conclusion: "failure",
+      external_id: `${RUN}.1.${RT}`,
+      "output[title]": `replaced by check ${NEW_ID}`,
+      "output[summary]": `This run attempt's verdict is on App check ${NEW_ID}. Run: ${RUN_URL}`,
+    });
+    expect(r.code).toBe(0);
   });
 
   it("AC10: the POST answers a non-numeric id -> exit 1, nothing completed", () => {
@@ -962,7 +983,8 @@ describe("gate-report.sh: the summary is data (task 4ca AC13)", () => {
     expect(code).not.toMatch(/--input|--raw-field|\bcurl\b|\bwget\b|\beval\b|set -x|\\"\{|'\{"/);
     expect(code).not.toMatch(/(echo|printf)[^\n]*\$(GH_TOKEN|\{GH_TOKEN)/);
     const apiCalls = code.match(/gh api [^\n]*/g) ?? [];
-    expect(apiCalls.length).toBe(5);
+    // Task 4cb: + the runs lookup (GET) and the own-leftover PATCH (AC9, AC12).
+    expect(apiCalls.length).toBe(7);
     for (const c of apiCalls) expect(c).toMatch(/^gh api --method (GET|POST|PATCH) /);
   });
 });
