@@ -1,0 +1,365 @@
+# Task 4cb: rename the Actions judge job to `gate-run`, and clear stuck `pending` App checks (R4)
+
+| Field | Value |
+|-------|-------|
+| State | BACKLOG (brief written 2026-12-04; next: security Design note `specs/4cb/threat-model.md`) |
+| Owner role | devops-cicd (build: `.github/workflows/gate.yml`, `scripts/gate-report.sh`, `scripts/gate-check.sh`, `scripts/bootstrap-check.sh`); qa-test (tests: `tests/integration/**`); security (Design note, gate); orchestrator (bookkeeping in `tasks/**`, live checks) |
+| Branch | `ci/4cb-gate-run-rename` |
+| Worktree | `../wt-4cb-devops-cicd` (build), `../wt-4cb-qa-test` (tests, same branch) |
+| Depends on | 4ca (PR #31, merged as `2ba244c`; live AC27-AC34 passed, see `/mnt/project-files/4ca/live-checks.md`); base `origin/main` at `2ba244c` |
+
+## Request
+
+Phase 3 of `tasks/4ca/TASK_BRIEF.md` ("The transition", "Follow-up 4cb", person's step P7): after AC27-AC34 pass and the
+person has switched the required check's source to the App, rename the old Actions judge job `merge-gate` to
+`gate-run`, so no workflow job reports a `merge-gate` check at all. Branch protection on `main` already requires
+`merge-gate` from the App `automationtest-merge-gate`, **App id 6043332** (4ca live AC28, 2026-12-03 16:11Z), so the
+Actions job no longer needs that name.
+
+Added by the orchestrator, 2026-12-04, from the 4ca gate reports and live checks:
+
+- **Residual R4, seen live** (`specs/4ca/security-gate.md` G3 and section 8; `specs/4ca/review.md` finding 3). In run
+  47185444352, `gate-open` was cancelled (concurrency) after it created App check 144536096001
+  (`external_id` `47185444352.1.pending`) but before it passed the check's id on. Its `gate-report` created a second
+  check and 144536096001 stayed `in_progress` with no run left to finish it. A later real PASS (run 47186139298, judge
+  output `gate-check: PASS`) was then reported as failure `another run is still open` (check 144538584496). Today the
+  only cure is a new push. Both candidate fixes go in, with **all** of security's conditions from security-gate.md
+  section 8.
+- **Review nits 5, 6, 7, 9** (`specs/4ca/review.md`, accepted as 4cb candidates in its re-review).
+- **4ca bookkeeping:** the live record into the repo, 4ca's State row to DONE.
+
+## Goal
+
+After this task, no workflow job posts a check named `merge-gate`; the only `merge-gate` check is the App's, still
+posted by main's `gate.yml`. A run's own leftover or a cancelled run's leftover `pending` App check no longer blocks a
+later correct PASS on the same head, without any App check ever being set to `success` other than by the run that
+judged it. 4ca is closed with its live record in the repo.
+
+## Definitions (as in 4ca, plus)
+
+The 4ca Definitions apply unchanged (App, environment, App check, Actions check, Head, Verdict, Read time, Order key
+`<run_id>.<run_attempt>.<read time or "pending">`, Summary). Added:
+
+- **Judge job:** the job that runs `gate-check.sh`, job id **`gate-run`** after this task (was `merge-gate`).
+- **Own prefix:** `<GITHUB_RUN_ID>.<GITHUB_RUN_ATTEMPT>.` of the run that is reporting.
+- **Leftover own check:** an App check on the Head whose `external_id` starts with the own prefix and whose id is not
+  the check this run completes (cause (c) of R4: the report's GET of its open check failed, so it created a second one).
+- **Finished run** (security-gate.md section 8, condition 2): for an App check of **another** prefix whose `external_id`
+  is `<run_id>.<attempt>.pending`, the run `<run_id>` looked up in this repository with
+  `GET repos/<repo>/actions/runs/<run_id>` has workflow `path` exactly `.github/workflows/gate.yml`, `event` exactly
+  `pull_request_target`, and either `status == completed`, or `run_attempt` (an integer) greater than `<attempt>`.
+  Anything else (lookup error of any kind, 404, 403, a missing or malformed field, another path or event, `status` not
+  `completed` with `run_attempt <= <attempt>`) is **not** finished: the check is treated as `pending`, as today.
+- **Ignored check:** a pending App check of a finished run. The report skips it in the order decision and never
+  changes it (no PATCH of any kind).
+
+## Acceptance criteria
+
+Static checks read `.github/workflows/gate.yml` (qa-test, as in 4ca). Fixture tests run scripts with a stub `gh` on
+`PATH` in the OS temp dir, no network, no token. Live ACs run after merge on throwaway PRs that are never merged,
+recorded in `tasks/4cb/live-checks.md`.
+
+### A. Rename the judge job (static and fixtures)
+
+- [ ] **AC1 (renamed):** Given the new `gate.yml`, Then the job that runs `gate-check.sh` has the id `gate-run` and no
+  `name:` key; no job id and no job `name:` in `gate.yml` is `merge-gate` or `gate` (case-insensitive);
+  `gate-report` has `needs: [gate-open, gate-run]` and reads `needs.gate-run.result` and `needs.gate-run.outputs.*`;
+  the text `needs.merge-gate` appears nowhere. Every step of the judge job is otherwise unchanged except the read-time
+  parsing of AC17 (all 4b/4c/4ca static tests of the judge job pass against `gate-run`).
+- [ ] **AC2 (App side unchanged):** Given the new `gate.yml` and `scripts/gate-report.sh`, Then the App check is still
+  created and completed with the name exactly `merge-gate`; the environment is still `merge-gate`; `GATE_APP_ID`,
+  `GATE_APP_PRIVATE_KEY`, the token action and its pinned SHA `f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc` are unchanged;
+  the trigger (`pull_request_target`, six types), workflow-level `permissions` (`contents: read`,
+  `pull-requests: read`) and the concurrency group (`merge-gate-<PR number>`, `cancel-in-progress: true`) are unchanged.
+- [ ] **AC3 (no workflow job is `merge-gate`):** Given every file under `.github/workflows/`, Then no job id or job
+  `name:` is `merge-gate` (static test over all workflow files). `ci.yml` and `drift.yml` are byte-identical to `2ba244c`
+  (`ci.yml`'s line-3 comment stays: changing ci.yml would trip B1 for this PR).
+- [ ] **AC4 (judged and exempt):** Given main = `gate.yml` and `gate-check.sh` at `2ba244c` and a head whose
+  `gate.yml` is this PR's version, Then no `  FAIL  merge-gate spoofing: .github/workflows/gate.yml` line (4c exempt
+  case (b)), and the same with this PR's `gate-check.sh`. Given this PR's `gate.yml` with a `pull_request`, `push` or
+  `workflow_dispatch` trigger added, Then the 4c AC15 FAIL line under both scripts. Given another workflow file with a
+  job id `merge-gate` or `gate`, Then the S14-A FAIL line as before (the 4c/4ca fixtures pass unchanged). The 4ca
+  fixture `GATE_4CB` (a rename made by the test) is replaced by this PR's real `gate.yml`.
+- [ ] **AC5 (tests follow the rename, nothing weakened):** Given `tests/integration/**`, Then the judge-job constant and
+  every test that named the judge job `merge-gate` use `gate-run`; every other assertion of `gate-app`, `gate-check`,
+  `gate-spoof`, `verify-fixes` and `drift-workflow` tests is unchanged or stricter (code-reviewer compares the diff).
+- [ ] **AC6 (bootstrap-check after the rename):** Given a stub `gh` whose required check `merge-gate` has `app_id`
+  15368, Then the existing FAIL line `  FAIL  required check merge-gate comes from a GitHub App` is printed and its
+  `fix:` line also says that since task 4cb no workflow job posts a `merge-gate` check, so with this source no PR can
+  merge (step P5 of `tasks/4ca/TASK_BRIEF.md`). Every other bootstrap line, its order and its exit code are
+  byte-identical to `2ba244c` (fixture comparison in the 6 scenarios of 4ca AC20).
+- [ ] **AC7 (rollback wording):** Given `scripts/gate-check.sh`'s header, Then the residuals text no longer says a
+  rollback to GitHub Actions (P6) restores the 4c state; it says that since 4cb no Actions job posts `merge-gate`, so
+  re-pinning to GitHub Actions locks `main`, and points to step P6b of `tasks/4cb/TASK_BRIEF.md`. Comments in
+  `gate.yml` that call the judge job `merge-gate` or say it "still produces the GitHub Actions merge-gate check" are
+  updated. (Static header test; the strings the 4c/4ca header tests require are kept.)
+
+### B. R4: a leftover `pending` App check no longer blocks a correct PASS (fixtures on `gate-report.sh`)
+
+- [ ] **AC8 (own prefix skipped, cause (c)):** Given the report's GET of the open job's check fails (or the id is
+  missing), so the report creates and completes a new check, and the Head's list shows this run's open check with
+  `external_id` `<own prefix>pending`, When the verdict is PASS and no other App check blocks, Then the new check is
+  completed `success` (`gate-check: PASS`). Checks of every other prefix keep the 4ca AC12 rules (`pending`, newer or
+  equal key, malformed → `failure`). Fixture: the same list plus one other-prefix `pending` check of a run that is not
+  finished → `failure`, `another run is still open`.
+- [ ] **AC9 (own leftover marked failure):** Given a leftover own check (AC8 situation), Then the report PATCHes it to
+  `conclusion: failure`, title `replaced by check <id of the check this run completes>`, `external_id`
+  `<own prefix><order key time>` (so later runs never read it as `pending`), whatever this run's verdict. It is
+  PATCHed only if the list shows `app.id == GATE_APP_ID`, name `merge-gate` and the Head. A listing or PATCH error here
+  prints a `::warning::` and changes nothing else (this run's own check is still completed with its verdict). Never
+  `success`.
+- [ ] **AC10 (pending check of a finished run ignored, causes (a) and (b)):** Given an other-prefix App check with
+  `external_id` `<run_id>.<attempt>.pending`, Then the report looks the run up as in "Finished run" and treats it as an
+  Ignored check only when every condition holds; then it doesn't count as `pending`, newer or malformed. Fixture
+  reproducing the live case: list = stuck check 144536096001 `47185444352.1.pending` + an older completed failure
+  check; runs lookup for 47185444352 = `path .github/workflows/gate.yml`, `event pull_request_target`,
+  `status completed`, `conclusion cancelled`, `run_attempt 1`; this run's verdict PASS → own check `success`,
+  `gate-check: PASS`, and no call of any kind on 144536096001.
+- [ ] **AC11 (lookup fails closed):** Given each of these runs-lookup answers, Then the check stays `pending` and the
+  verdict is `failure`, title `another run is still open`, exit 0: 404; 403; 500 / network error (stub exits non-zero);
+  empty or non-JSON body; `path` `.github/workflows/gate2.yml`; `path` missing; `event` `pull_request`; `event`
+  `workflow_dispatch`; `status` `in_progress` with `run_attempt` equal to the key's attempt; `status` `queued`;
+  `run_attempt` non-numeric or missing with `status` not `completed`; a run id in `external_id` that is not
+  `^[1-9][0-9]{0,19}$` (malformed rule instead: `another App check can't be ordered`). Given `status in_progress`
+  and `run_attempt` 2 for a key of attempt 1, Then ignored (superseded attempt). Given an ignored check plus another
+  App check with a newer or equal key, Then still `superseded by a newer run`.
+- [ ] **AC12 (ignored checks are never written):** Given any fixture of AC10/AC11, Then the stub records no PATCH,
+  POST or other non-GET call on any check id other than this run's own check(s) (AC9). No path in `gate-report.sh`
+  sets a check other than the run's own to `success` (code-reviewer reads every PATCH).
+- [ ] **AC13 (token and scope for the lookup):** Given the new `gate.yml`, Then only the `gate-report` job gets
+  `actions: read` (its `permissions:` = `contents: read`, `actions: read`, nothing else); `gate-run` and `gate-open`
+  get no `actions` scope; the workflow-level permissions are unchanged (AC2). The runs lookup uses only the report
+  job's `GITHUB_TOKEN`, passed to the script through `env:` (no `${{ }}` in any `run:`, 4ca AC3), only as an explicit
+  `GET` on `repos/<repo>/actions/runs/<numeric id>`; the App token is never used for it and the `GITHUB_TOKEN` is never
+  used for a check-runs call (fixture: the stub records which token each call carried). The App token request is
+  unchanged (`permission-checks: write` only). The lookup exists only in `gate.yml` (`pull_request_target`); no other
+  workflow gains `actions: read` for it. `gate-check.sh` B2 is unchanged (it bans `actions: write`, not read).
+- [ ] **AC14 (security's note and fixtures):** Given `specs/4cb/threat-model.md` (security, Design, before the build),
+  Then it covers the own-prefix skip, the own leftover PATCH, the runs lookup (token, scope, fail-closed cases), what
+  stays residual, and lists the fixtures it requires; qa-test's fixtures cover every one of them (AC8-AC13), and the
+  4ca `gate-app` fixtures (AC5-AC13 of 4ca) pass unchanged except where this brief changes a title (AC18).
+- [ ] **AC15 (R4 text, review nit 5):** Given `scripts/gate-check.sh`'s header, Then R4 is replaced by security's
+  widened wording (security-gate.md section 8, causes (a)-(c)), adds cause (d) "an older run cancelled before its read
+  whose report job starts late gets a failure key later than a newer run's read, so the newer PASS reports `superseded
+  by a newer run`", and says what 4cb cures (causes (b) and (c); (a) once the run has completed) and what is still
+  residual (a `pending` check whose run is still running or can't be looked up; cause (d); cure for both: the next
+  event, or a new push, an empty commit needing no re-label). `gate-report.sh`'s header lists the new GET and the
+  PATCH of AC9 among its API calls.
+
+### C. Review nits (fixtures and static)
+
+- [ ] **AC16 (header parsing reads all its input, nit 6, `gate.yml` read step):** Given the read step's shell taken from
+  `gate.yml`'s own text, run under `bash -e -o pipefail` with a stub `gh` whose response headers are 64 KiB (a
+  `Date:` line after 60 KiB of other headers), Then the step writes the correct `read_time` and exits 0. Given no
+  `Date` header or an unparsable one, Then it prints the existing `::error::could not read the PR's current base branch
+  or GitHub's server time ...` line and exits 1. Given any failure of the header pipeline itself, Then an `::error::`
+  line is printed before the step exits (never a silent exit).
+- [ ] **AC17 (same in `gate-report.sh`):** Given the fallback server-time read (`rate_limit --include`) with 64 KiB of
+  headers, Then the order key is that `Date`; no `Date` → the existing warning and the 1970 fallback, unchanged (4ca
+  G2).
+- [ ] **AC18 (title hint, nit 7):** Given the judge result `failure` (or any non-success) with no valid output (e.g.
+  it failed at "Only PRs into main can pass"), Then the App check title is `gate output missing (judge job:
+  <result>, see the gate-run log)` and the Summary says the reason is in the `gate-run` job's log of the linked run.
+  The other titles of 4ca are unchanged (fixture per title).
+- [ ] **AC19 (reusable workflows, nit 9, documentation):** Given `scripts/gate-check.sh`'s header, Then R2 also says
+  that B4 reads only files under `.github/workflows/` of this repository, so a job that calls a reusable workflow from
+  another repository (`uses: owner/repo/.github/workflows/x.yml@ref`) declaring `environment: merge-gate` is not seen
+  by B4; the control is the environment's main-only branch rule (4ca AC34, live) plus the gate and label for any change
+  on `main`. No B4 code change (Q3).
+
+### D. 4ca bookkeeping (orchestrator, `tasks/**`)
+
+- [ ] **AC20 (live record in the repo):** Given this PR, Then `tasks/4ca/live-checks.md` is the text of
+  `/mnt/project-files/4ca/live-checks.md` (the 2026-12-03 record) **verbatim**, except: (1) obvious typos fixed; (2) in
+  "AC33", the aside "(Same for the unplanned 18:34 pair? no: there gate-open had finished.)" is replaced by the
+  sentence "This did not happen in the unplanned 18:34 pair (AC30): there `gate-open` had finished before the run was
+  cancelled."; (3) the last line "PR #32 closed without merging; branches `chore/9z-live-4ca` and `test/9z-side`
+  deleted." is corrected to the facts: PR #32 closed without merging; the two branches still existed on 2026-12-04
+  (`git ls-remote`: `chore/9z-live-4ca` at `cf14529`, `test/9z-side` at `2ba244c`); the person deletes them (Q4 says
+  when). Any other difference fails the AC (code-reviewer diffs the two files).
+- [ ] **AC21 (4ca closed):** Given this PR, Then the State row of `tasks/4ca/TASK_BRIEF.md` reads
+  `DONE (PR #31, 2ba244c; live AC27-AC34 in live-checks.md)`, `bash scripts/board.sh` shows 4ca as DONE, and 4ca's
+  Handoff has a new `### orchestrator, <date> (closed by 4cb AC21)` entry: AC27-AC34 run on throwaway PR #32 on
+  2026-12-03, all pass, record `tasks/4ca/live-checks.md`; App id 6043332 pinned (AC28); R4 cause (b) seen live in AC33
+  and fixed by 4cb; review finding 4 recorded (a cancelled run's `gate-report` ran and completed its check); PR #32's
+  branches still exist and the person deletes them. Nothing else in 4ca's brief changes.
+
+### E. Gates
+
+- [ ] **AC22 (gates):** security gate PASS and review APPROVE, each in its own commit after the last code change; CI
+  (`verify`, `db-check`, `secrets`) green; the App `merge-gate` check green; the person's `framework-change-approved`
+  label applied after the last push that changed `.github/**` or `scripts/**`. No new npm dependency; `bash -n` on
+  changed scripts; the merge follows the merge rule P9 of 4ca. Tests run on the PC only for touched files, one at a
+  time through `bash scripts/db-lock.sh run -- ...`; the full suite on CI.
+
+### F. Live, after merge (orchestrator with the person; throwaway PRs `chore/9z-...`, never merged)
+
+- [ ] **AC23 (no Actions `merge-gate` any more):** Given a throwaway PR opened after the merge, with valid fake gate
+  files for task `9z`, Then `gh api repos/{o}/{r}/commits/<head>/check-runs?filter=all` lists a check `gate-run` from
+  app 15368, an App check `merge-gate` from app 6043332 (`gate-check: PASS` with the label where needed), and **no**
+  check named `merge-gate` from app 15368; `required_status_checks` still pins `merge-gate` to 6043332 (read back).
+  After deleting one fake gate file (new push), the App check is `failure` and `mergeable_state` is `blocked`.
+- [ ] **AC24 (the cancel race, repeated):** On a throwaway PR that changes a protected path, the person labels and
+  unlabels within about 5 seconds (as 4ca AC33). Record the runs, which one was cancelled, and every App check on the
+  Head with `filter=all` (id, status, conclusion, `external_id`). If a check was left `pending` by a cancelled run, the
+  person relabels: the new run's App check is `success`, `gate-check: PASS`, and the leftover check is unchanged
+  (still `in_progress`, same `external_id`). Up to 5 tries; if no leftover `pending` check appears in 5 tries, record
+  that and AC25 is the proof.
+- [ ] **AC25 (the live 4ca case, if the branch still exists, Q4):** Reopen PR #32 (head `cf14529`, which still carries
+  the stuck check 144536096001 `47185444352.1.pending`); with the label on, the new run's App check on `cf14529` is
+  `success`, `gate-check: PASS` (where 4ca's run 47186139298 got `another run is still open`), and 144536096001 is
+  unchanged. Then close PR #32 again. If the judge doesn't say PASS for another reason (e.g. stale fake gates), record
+  the reason; the AC then needs AC24's proof.
+- [ ] **AC26 (bootstrap after merge):** the person runs `bash scripts/bootstrap-check.sh` on the PC: the AC18/AC19
+  PASS lines of 4ca (`required check merge-gate comes from a GitHub App (app id 6043332)`, environment) and no new FAIL.
+
+## Security rows that apply
+
+From `rules/security-baseline.md` (security confirms in Design). This changes the merge-approval control itself
+(ORCHESTRATOR 3a): a wrong "ignore" decision could let an older or concurrent read's verdict count.
+
+- [ ] Merge-gate bypass (L11 S14, 4ca T5/T6, not a numbered row): AC1-AC4, AC8-AC13, AC23-AC25. The fix may only turn
+  a false `failure` into the correct verdict of the run that judged; it must never let a check of another run be set
+  to `success`, and an unknown run state stays `pending` (fail closed).
+- [ ] Token scope in a privileged job: the new `actions: read` on the report job's `GITHUB_TOKEN` (AC13); the App
+  token's scope unchanged.
+- [ ] Untrusted input into a privileged job: the runs lookup takes the run id from `external_id` (written only by our
+  code, read from the API, regex-checked, AC11); nothing PR-derived is added to the report's log or requests.
+- [ ] Row 13 (secrets): unchanged from 4ca; no new secret, the key is not touched. Abuse tests of 4ca (AC3, AC4, AC9,
+  AC13) still pass.
+- Security writes `specs/4cb/threat-model.md` (AC14) before the build: confirm or tighten the "Finished run"
+  definition, the AC9 PATCH, and the R4 wording of AC15.
+
+## Scope
+
+**Allowed paths** (verify.sh fails the task if anything else changes). `tasks/**` is always allowed (AC20, AC21,
+`tasks/4cb/live-checks.md`).
+
+```
+# devops-cicd (build)
+.github/workflows/gate.yml
+scripts/gate-report.sh
+scripts/gate-check.sh
+scripts/bootstrap-check.sh
+# qa-test (fixture tests, static checks)
+tests/integration/**
+# security (Design)
+specs/4cb/threat-model.md
+```
+
+**Protected-path note:** `.github/**` and `scripts/**` are protected: the person's `framework-change-approved` label after
+the last push that changes them (agents never add it). This PR is judged by main's gate at `2ba244c` (App check), so its
+changed `gate.yml` must stay `pull_request_target`-only (exempt case (b)) and must grant no write scope (B2; `actions:
+read` is allowed). If this PR's own head gets a stuck `pending` App check before merge (main's code doesn't have the
+fix yet), the cure is an empty commit (no re-label needed).
+
+**Out of scope:**
+
+- Changing the App, the key, the environment, the variable, branch protection, labels or the Actions policy (the
+  person's, AGENT_RULES 18a). Agents make no settings or label changes.
+- `ci.yml` (its comment naming `merge-gate` stays, AC3) and `drift.yml`.
+- Completing or deleting ignored checks of other runs (they stay as they are, AC12), and any change to the order key,
+  the 4ca titles other than AC18, or the 1970 fallback (G2).
+- A B4 rule for remote reusable workflows (Q3 default: documentation only, AC19).
+- Dropping gate.yml's S14-A exemption now that it has no reserved job (possible later; not needed).
+- `ORCHESTRATOR.md` 3a and `tasks/lessons.md` L11 wording (Q5).
+- Deleting the PR #32 branches (the person's, Q4).
+
+## Inputs
+
+- `.github/workflows/gate.yml`, `scripts/gate-report.sh` (sections 2 and 4: own check, order loop),
+  `scripts/gate-check.sh` (header residuals R1-R6, B2, exempt gate file), `scripts/bootstrap-check.sh` (`[merge-gate]`)
+  on main `2ba244c`.
+- `tasks/4ca/TASK_BRIEF.md` (Definitions, AC10-AC12, AC14, "Follow-up 4cb", P6, P7, P9, devops-cicd contract for the
+  report's interface and stub format), `specs/4ca/threat-model.md` (T5, T6, R4), `specs/4ca/security-gate.md` (G3,
+  section 8: the R4 wording and the conditions for both fixes), `specs/4ca/review.md` (findings 3, 5, 6, 7, 9),
+  `/mnt/project-files/4ca/live-checks.md` (AC33: runs 47185444352, 47185471156, 47186139298; checks 144536096001,
+  144538584496).
+- Tests: `tests/integration/gate-app.test.ts`, `gate-spoof.test.ts` (`GATE_4CB`, `BASE_4CA`), `gate-check.test.ts`,
+  `gate-yml.ts` (`JUDGE_JOB`), `verify-fixes.test.ts`, `drift-workflow.test.ts`.
+- GitHub docs (devops-cicd, at build time): `GET /repos/{owner}/{repo}/actions/runs/{run_id}` (fields `path`, `event`,
+  `status`, `run_attempt`; the `actions: read` permission it needs for `GITHUB_TOKEN`).
+
+## Destructive change?
+
+- [x] No (a workflow job rename, two scripts' logic and headers, tests, `tasks/**`; no data, no production, no setting).
+  Note: after this merges, re-pinning `merge-gate` to GitHub Actions locks `main` (P6b).
+- [ ] Yes
+
+## Open questions (defaults apply unless the person says otherwise)
+
+- **Q1 (both R4 fixes in this task):** **Default:** yes, both, with all of security's conditions (AC8-AC14).
+  Alternative: only the own-prefix fix (AC8/AC9; no new token scope); then a cancelled `gate-open` (the live case)
+  still blocks the head until a new push.
+- **Q2 (rollback after the rename, P6b):** after 4cb there is no one-setting rollback. **Default:** accept P6b below
+  (fix the App first; as a last resort the person temporarily removes `merge-gate` from the required checks to merge a
+  revert of 4cb, then pins it to GitHub Actions). Alternative: keep phase 2 (don't merge the rename part) longer.
+- **Q3 (remote reusable workflows, nit 9):** **Default:** documentation in R2 only (AC19). Alternative: B4 also FAILs a
+  changed workflow whose job `uses:` a reusable workflow from another repository (small code change, more fixtures).
+- **Q4 (PR #32 branches):** `chore/9z-live-4ca` (`cf14529`) and `test/9z-side` (`2ba244c`) still exist although the
+  4ca record says deleted. **Default:** the person deletes `test/9z-side` now and keeps `chore/9z-live-4ca` until AC25
+  has run (it is the only head with the real stuck check), then deletes it. Alternative: delete both now; AC24 alone is
+  the live proof.
+- **Q5 (ORCHESTRATOR 3a, L11):** 3a still describes `merge-gate` as the check "from `.github/workflows/gate.yml`",
+  which stays true (the App check is posted by gate.yml) but doesn't mention the App pin. **Default:** not in this PR;
+  the orchestrator proposes the 3a/L11 wording to the person after AC23 (ORCHESTRATOR.md is a protected framework file).
+
+## Handoff notes for others
+
+- **security:** write `specs/4cb/threat-model.md` before the build (AC14); re-read this brief and say if the "Finished
+  run" definition or AC9 needs tightening.
+- **devops-cicd:** write a "contract for qa-test" Handoff entry before the build: the env name of the report's
+  `GITHUB_TOKEN`, the exact runs-lookup call and its `--jq` output format for the stub, the PATCH of AC9, the new titles.
+  Keep every 4ca behaviour not named here. `gh api` with explicit `--method`.
+- **qa-test:** fixtures with a stub `gh` that records each call and which token it carried (AC13); the live case of
+  AC10 verbatim; every AC11 case; update `GATE_4CB`/`JUDGE_JOB` (AC4, AC5) without weakening anything.
+- **code-reviewer:** diff `tasks/4ca/live-checks.md` against the project file (AC20); read every PATCH in
+  `gate-report.sh` (AC12).
+- **orchestrator:** AC20/AC21 on this branch (`tasks/**`), then the live ACs after merge with the person, recorded in
+  `tasks/4cb/live-checks.md`. The L11 update planned in 4ca ("after AC34") is still open (Q5).
+- **git-release / whoever merges:** merge rule P9 of 4ca, unchanged (it reads `gate.yml` runs, not the job name).
+
+### The person's steps (plain words)
+
+- **Before the build:** answer Q1-Q5 if you want something other than the defaults. Delete the branch `test/9z-side`
+  when you like; keep `chore/9z-live-4ca` until the orchestrator says AC25 is done (Q4).
+- **The 4cb PR:** add the `framework-change-approved` label after the last push that changes `.github/**` or
+  `scripts/**` (the orchestrator tells you when); re-label after any later such push. If the PR's App check says
+  `another run is still open` while the gate run is green, tell the orchestrator: an empty commit clears it (this PR is
+  still judged by the old code). Merge only by the merge rule P9.
+- **After merge:** label/unlabel on the throwaway PR when the orchestrator asks (AC24, about 5 seconds apart, up to 5
+  times); reopen-and-label PR #32 or let the orchestrator do it (AC25); then delete `chore/9z-live-4ca`. Run
+  `bash scripts/bootstrap-check.sh` once (AC26).
+- **P6b (replaces 4ca's P6 once 4cb is merged).** Switching `merge-gate`'s source back to "GitHub Actions" now **locks
+  `main`**: no workflow job posts an Actions `merge-gate` check any more. If the App is broken: (1) fix it first: App
+  installed on `AutomationTest`, `GATE_APP_ID` and the key secret in the `merge-gate` environment (P3/P4; P8 if the key
+  may be exposed); (2) only if it can't be fixed and a change must land: tell the orchestrator; it prepares a revert PR
+  of 4cb; you temporarily remove `merge-gate` from the required checks (Settings > Branches > `main`), merge only that
+  revert PR once `verify`, `db-check`, `secrets` and its gate run's `gate-run` job are green, then add `merge-gate` back
+  with the source "GitHub Actions" (never "Any source"). That is 4ca's phase-2 rollback state (the S14 spoof risk is
+  open again until P5 is redone). Never leave `merge-gate` off the required checks longer than that one merge.
+
+---
+
+## Handoff (each role appends; never delete earlier entries)
+
+### product-spec, 2026-12-04
+
+- **Changed:** `tasks/4cb/TASK_BRIEF.md` (new).
+- **Verified:** read `roles/product-spec.md`, `ORCHESTRATOR.md`, `templates/TASK_BRIEF.md`, `tasks/4ca/TASK_BRIEF.md`
+  (transition, AC10-AC12, AC14, Follow-up 4cb, P6, P7, P9, Handoffs), `specs/4ca/threat-model.md`,
+  `specs/4ca/security-gate.md` (G3, section 8), `specs/4ca/review.md` (findings 3-9, re-review),
+  `/mnt/project-files/4ca/live-checks.md`, `gate.yml`, `gate-report.sh`, the `gate-check.sh` header, the
+  `bootstrap-check.sh` `[merge-gate]` block and the tests that name the judge job, all at `2ba244c`. Read-only
+  `git ls-remote`: `chore/9z-live-4ca` at `cf14529` and `test/9z-side` at `2ba244c` still exist (the record says
+  deleted; AC20 corrects it).
+- **Left to do:** the person's answers to Q1-Q5 (defaults otherwise); security Design note (AC14); build; tests;
+  AC20/AC21; gates; after merge AC23-AC26.
+- **Next role must know:** 26 ACs (AC1-AC22 in the PR, AC23-AC26 live). The ignore rule must fail closed on every
+  lookup problem (AC11) and never write an ignored check (AC12). The 4cb PR is judged by `2ba244c`'s gate, which still
+  has R4, so a stuck `pending` on this PR's own head needs an empty commit.
+
+## Blocked (fill in only when BLOCKED)
+
+- **Missing:**
+- **Who must provide it:**
