@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (devops-cicd building; drafted by devops-cicd for the orchestrator/product-spec to confirm) |
+| State | DONE (PR #37, squash b34b5f8 on main) |
 | Owner role | devops-cicd (scripts, workflow text; also the test moves, as the orchestrator asked); qa-test (review of the moved tests, AC-A3/AC-A8 abuse tests); the orchestrator (the `ORCHESTRATOR.md` / `roles/*.md` text, the person's files) |
 | Branch | `ci/4ia-genericise` |
 | Worktree | `/home/claude/automationtest` (agent machine) |

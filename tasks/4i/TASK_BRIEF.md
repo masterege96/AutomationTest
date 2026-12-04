@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (slice 4ia building: devops-cicd on `ci/4ia-genericise`, sub-brief `tasks/4ia/TASK_BRIEF.md`) |
+| State | IN_PROGRESS (4ia DONE, PR #37; slice 4ib-1 building: devops-cicd on `feat/4ib-template-export`, sub-brief `tasks/4ib/TASK_BRIEF.md`) |
 | Owner role | devops-cicd (build: export, bootstrap script, template-only files, workflow and script changes); qa-test (tests: `tests/integration/**`); security (design note before the build, then the gate); git-release (first publish to the template repo, with the person); product-spec (sub-briefs 4ia-4ie from this brief) |
 | Branch | one per slice (section "Slices"): `chore/4ia-template-ready`, `feat/4ib-template-export`, `ci/4ic-gate-private-repos`, `chore/4id-template-publish`, `feat/4ie-plugin-and-skills`. This brief itself: `docs/4i-template-packaging` |
 | Worktree | `../wt-4i<x>-<role>` per slice (e.g. `../wt-4ia-devops-cicd`, `../wt-4ia-qa-test`) |
@@ -806,6 +806,59 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   5 new tests (bootstrap-check 160/160). Review round 3 APPROVE (5c34579), security re-gate PASS (cf6c115).
 - **Run 2, head b7353e9:** same command on the person's PC: `bootstrap-check: PASS 42/42 (0 skipped)`, exit 0;
   `[settings]` 7/7 PASS, including `no organization secrets ... (personal account: none)`. Finding 5 is closed.
+
+### devops-cicd, 2026-12-04 (slice 4ib-1: export, and contract for qa-test)
+
+- **Split:** 4ib is over ~400 lines, so 4ib-1 = AC-B1 to B7 (this branch `feat/4ib-template-export`, sub-brief
+  `tasks/4ib/TASK_BRIEF.md`); 4ib-2 = section C, section D + AC-B8, F16; 4ib-3 = AC-B9 to B11. Details in the sub-brief.
+- **Contract for qa-test (4ib-1):**
+  - Command: `node scripts/export-template.mjs <commit> <out-dir>`, run anywhere inside the repo. `<commit>` is
+    resolved with `git rev-parse --verify <commit>^{commit}`; one starting with `-` is refused. `<out-dir>` must not
+    exist or be an empty directory (not a symlink). The export writes only into `<out-dir>` (plus one temp dir for
+    the gitleaks run, removed afterwards). Helper: `node scripts/export-template.mjs --hash` reads one value on stdin
+    and prints `hash <sha256 of the trimmed, lowercased value>` (for the hashed deny entries; the value is not echoed).
+  - Exit codes: 0 PASS; 1 a classification or check failed; 2 usage (wrong arguments, not a git repo, not a commit,
+    `<out-dir>` not empty or not a directory); 3 gitleaks not on `PATH` or it failed to run. On 1 and 3 `<out-dir>`
+    does not exist afterwards; on 2 it is left as it was.
+  - Output lines: problems are `export: FAIL <kind>: <path>[ <detail>]`, all of them, then `export: FAIL (<n>
+    problems); nothing written` (classification stage) or `export: FAIL (<n> problems); <out-dir> removed` (checks
+    stage). Kinds: `unlisted`, `classified twice`, `listed but missing`, `mode <mode>` (any mode but 100644/100755),
+    `unsafe path` (absolute, `..`, `.`, empty segment, `.git` segment, backslash or control character; tree entries
+    and manifest entries), `duplicate output`, `output not allowed` (`specs/**`, `tasks/**` not from a T entry,
+    `.gitleaksignore`), `manifest line <n>`, `substitution` (`expected <n>, found <m>`), `deny-list`,
+    `deny-list in file name`, `shape ref|supabase host|vercel host|e-mail|github owner|session link: <path>:<line>`,
+    `hashed value`, `binary not allowlisted`, `lockfile` (`<package key>` or `not JSON`), `gitleaks: <path>:<line>
+    <rule id>`. A message names a path, line and kind, never the matched value or file content. Success prints
+    `export: <n> files written to <out-dir>`, `export: source commit <sha>`, `export: tree <git tree id>`,
+    `export: PASS`.
+  - Classification: `scripts/template/manifest.txt`, read from `<commit>` (not the checkout). Lines: `version <x.y.z>`;
+    `F <path>` (exported as is); `G <path>` plus one or more `S <path> <count> <from> => <to>` (literal replacement,
+    `<from>` must occur exactly `<count>` times); `T <source> <output>` (template-only file or a second output of a
+    source); `P <glob>` (never exported; `*` within a segment, `**` across). F, G and T name exact paths; globs only in
+    P. A tracked file must match exactly one of F, G, P, or be a T source (a T source may also be F, e.g.
+    `templates/PROJECT_CONTEXT.md`). The export adds `TEMPLATE_VERSION` (`template-version <x.y.z>`, `source-commit
+    <sha>`).
+  - Substitution markers: `{{PROJECT_SLUG}}` in `package.json` and `package-lock.json` `name` (1 and 2 times) and
+    `supabase/config.toml` `project_id`; the root `PROJECT_CONTEXT.md` is `templates/PROJECT_CONTEXT.md` with its
+    `{{NAME}}` placeholders. The bootstrap (4ib-2) fills them.
+  - Checks list: `scripts/template/checks.txt`, read from `<commit>`: `deny <value>` (matched case-insensitively
+    after removing every character but `a-z0-9`, over contents of every file, binaries included, and file paths),
+    `word <token>` (20-letter tokens the shape scan allows), `owner <name>` (allowed `github.com/<owner>`),
+    `hash <sha256>` (compared with every word, host name and e-mail of the tree), `binary <blob id> <path>`.
+    Gitleaks config: `scripts/template/gitleaks.toml` (default rules, no allowlist), run as `gitleaks dir` with
+    `--config` set, `--ignore-gitleaks-allow`, an empty ignore path and a temp working dir, `GITLEAKS_CONFIG*` unset.
+    The export script, `scripts/template/**` and the T sources `templates/template-repo/**` are P (never exported)
+    and under protected paths (AC-B3).
+  - Shapes: `ref` = exactly 20 lowercase letters between non-alphanumerics; `supabase host` = any
+    `<label>.supabase.co|com` except `api.supabase.com`; `vercel host` = any `<label>.vercel.app`; `e-mail` outside
+    `example.com`, `example.test`, `example.invalid`, `test.local`, `email.com` and `noreply@anthropic.com`;
+    `github owner` = `github.com/<owner>` or `github.com:<owner>` not on the `owner` list; `session link` =
+    `claude.ai/code/session`. A file is binary when it holds a NUL byte or is not valid UTF-8; shapes run on text.
+  - Lockfile: every `packages` entry but the root has `resolved` starting `https://registry.npmjs.org/` and an
+    `integrity` (entries `inBundle` skipped; `link` entries fail).
+  - Fixtures: a temp git repo with the manifest, checks and gitleaks config committed (as `gate-check.test.ts` builds
+    repos), and a stub `gitleaks` on `PATH` where the real one isn't installed (CI's `secrets` job installs 8.30.1 with
+    `scripts/ci/install-gitleaks.sh`).
 
 ## Blocked (fill in only when BLOCKED)
 
