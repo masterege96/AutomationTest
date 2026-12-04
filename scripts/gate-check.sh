@@ -100,7 +100,10 @@
 # Residuals (not visible to main's gate). Task 4ca (planned as 4c-app) adds a GitHub App check named
 # merge-gate posted by gate.yml's gate-open/gate-report jobs. The first three are CLOSED only once the
 # person has switched the required check's source to that App (P5 in tasks/4ca/TASK_BRIEF.md); until
-# then, and after a rollback to GitHub Actions (P6), they stay open exactly as in task 4c:
+# then they stay open exactly as in task 4c. Since task 4cb no GitHub Actions job posts a check named
+# merge-gate (the judge job is gate-run), so a rollback to GitHub Actions (4ca's P6) no longer brings
+# back the 4c state: re-pinning merge-gate to GitHub Actions locks main (no PR can merge). The rollback
+# is step P6b of tasks/4cb/TASK_BRIEF.md:
 #   - a green merge-gate produced by ANOTHER base branch's gate.yml: a PR opened against a side
 #     branch (whose gate.yml may always pass), then retargeted to main, then that old run re-run.
 #     The re-run judges with the side branch's copy, so main's checks here never execute.
@@ -138,12 +141,32 @@
 #     (push, schedule, workflow_dispatch on main; pull_request_target is limited to gate.yml by the
 #     repo's Actions policy, task 4ed), anyone holding the private key or a live token (<= 1 h), the
 #     person's account (App settings, environment secret/variable/branch rule) and any agent or tool
-#     using its credentials, repo admins widening the environment's branch rule.
+#     using its credentials, repo admins widening the environment's branch rule. B4 reads only files
+#     under .github/workflows/ of this repository, so a job that calls a reusable workflow from another
+#     repository (uses: owner/repo/.github/workflows/x.yml@ref) declaring environment: merge-gate is not
+#     seen by B4 (task 4cb AC19); the control is the environment's main-only branch rule (4ca AC34, live)
+#     plus the gate and the label for any change on main.
 #   - R3 bootstrap-check.sh (not run in CI) is the only automatic detector of an un-pin.
-#   - R4 the fail-closed order (equal, pending or malformed keys of another App check) can turn a
-#     correct PASS into failure after a race; the next event fixes it. A run whose report job never
-#     completes its check (e.g. the report job can't mint a token) leaves a "pending" App check that
-#     makes every later run on that head fail closed until a new push (a new head).
+#   - R4 (widened by security, specs/4ca/security-gate.md section 8; task 4cb AC15) the fail-closed order
+#     (equal, pending or malformed keys of another App check) can turn a correct PASS into failure after
+#     a race. An App merge-gate check left "pending" that no run will ever complete made every later run
+#     on that head report "another run is still open", fail closed until a new push gave a new head (a
+#     label toggle or "Re-run all jobs" does not clear it). Causes: (a) the report job can't mint a token
+#     or PATCH after the open job posted; (b) the open job is cancelled after its POST but before it
+#     writes check_id, so its report job creates and completes a second check (seen live, 4ca AC33), or
+#     the cancelled run's report steps don't run; (c) the report job's GET of its own open check fails
+#     transiently, so it creates a second check and leaves its own open check pending. Also (d): an
+#     older run cancelled before its read whose report job starts late gets a failure key later than a
+#     newer run's read, so the newer PASS reports "superseded by a newer run".
+#     What task 4cb cures: causes (b) and (c), where the run attempt's verdict is on the head as a
+#     Sibling (a completed App check of the same run id and attempt with a time key; for (c) the other
+#     run's report also completed a second check) and the runs lookup shows that run of main's gate.yml
+#     (pull_request_target) has finished: its pending check is then ignored, never changed. A run's own
+#     leftover (cause (c) in the same run) is skipped and marked failure ("replaced by check <id>").
+#     Still residual (R4' in specs/4cb/threat-model.md): cause (a), a pending check whose run attempt
+#     never completed any App check; a pending check whose run is still running or can't be looked up;
+#     cause (d). All fail closed; the cure for all: the next event, or a new push (an empty commit, which
+#     changes no net code and needs no re-label).
 #   - R5 before the person's switch (P5) nothing in task 4ca protects main (the App check is informational).
 #   - R6 a fork PR from a branch named main under older GitHub environment-rule behaviour; fork
 #     pull_request runs get no secrets, so no key exposure.
