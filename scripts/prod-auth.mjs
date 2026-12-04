@@ -499,7 +499,7 @@ export async function main(deps = {}) {
     if (args.help) {
       out(MSG.usageLine);
       out("Check mode (default) only reads. --apply asks you to type yes. Exit: 0 ok, 1 refused/failed/aborted, 2 usage, 3 pending.");
-      out("Steps: tasks/4f/TASK_BRIEF.md, \"After merge, the person's steps\". Revoke the token after every run.");
+      out("Steps: the README's Phase 0 checklist (production auth settings). Revoke the token after every run.");
       return EXIT.OK;
     }
 
