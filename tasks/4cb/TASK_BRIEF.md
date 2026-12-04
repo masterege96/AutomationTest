@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (security brief re-read OK at 60bc1dc; next: devops-cicd build) |
+| State | IN_REVIEW (security gate PASS 13e3406, review APPROVE f5db796, PR #33; next: person labels and merges, then live AC23-AC26) |
 | Owner role | devops-cicd (build: `.github/workflows/gate.yml`, `scripts/gate-report.sh`, `scripts/gate-check.sh`, `scripts/bootstrap-check.sh`); qa-test (tests: `tests/integration/**`); security (Design note, gate); orchestrator (bookkeeping in `tasks/**`, live checks) |
 | Branch | `ci/4cb-gate-run-rename` |
 | Worktree | `../wt-4cb-devops-cicd` (build), `../wt-4cb-qa-test` (tests, same branch) |
