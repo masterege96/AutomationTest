@@ -446,3 +446,51 @@ the stub log has no non-GET call on any check id except `MY_ID` and the AC9 left
 Every applicable row in section 2 has a control, an owner and a test; F1-F5 are in the brief's Definitions and
 AC8-AC13/AC15 and in devops-cicd's contract for qa-test; F6/F7 are in P6b and AC23-AC25; qa-test's fixtures cover
 section 6 items 1-35; the live records cover 36-38.
+
+## 10. Brief re-read (2026-12-04)
+
+security, fresh context. Read `tasks/4cb/TASK_BRIEF.md` at `c42f37b` (product-spec's fold-in `f51ece3`) against
+sections 5-7 above, and the code the build changes: `scripts/gate-report.sh`, `.github/workflows/gate.yml`,
+`scripts/gate-check.sh` (header R2/R4, B2, S14-A) at `c42f37b` (= `2ba244c` for these files).
+
+**Brief re-read: CHANGES NEEDED** (wording only; no design change, no new finding above Low).
+
+Present and correct: F1 (Definitions "Sibling", "Finished run" 1, "Ignored check"; Goal; AC10 live fixture; AC11a;
+AC15), F2 (Definitions "Pending candidate", "Finished run" 2; AC11b), F3 (AC13a-d), F4 (AC8, AC9), F5 (AC12, but see
+G3), F6 (P6b), F7 (section F, AC23-AC25, Q4, the person's steps), F8 (AC1), F9 (AC24), F10 (security rows, R7).
+Residuals R4', R7, R8 are stated (Goal, AC15, P6b). The fold-in opens no new path to a `success`: every added rule
+can only keep a check `pending` or order a Sibling normally, and no new write is allowed beyond AC9.
+
+Gaps (exact wording for the brief):
+
+- **G1 (F1/F4, the listing's fields; needed for build and stub).** Today's listing `--jq` outputs only id, `app.id`,
+  `external_id`; the Sibling needs `status`, and AC9 needs `name` and `head_sha`. Nothing in the brief says the
+  listing changes. Add to "Sibling" (after "name `merge-gate`"): "`head_sha` equal to the Head," and add to AC9:
+  "The Head's listing keeps its URL (`check_name=merge-gate&filter=all&per_page=100`) and `--paginate`; its `--jq`
+  becomes `.check_runs[] | [(.id|tostring), ((.app.id // \"\")|tostring), (.name // \"\"), (.head_sha // \"\"),
+  (.status // \"\"), (.external_id // \"\")] | @tsv`. A non-empty line without exactly 6 fields counts as malformed
+  (on a success verdict `another App check can't be ordered`; never a Sibling, never a leftover). devops-cicd's
+  contract for qa-test names this format."
+- **G2 (F2, `status` set; needed for build and tests).** "in GitHub's documented set" is not testable. Replace in
+  "Finished run" 2 with: "`status` one of `requested`, `queued`, `in_progress`, `waiting`, `pending`, `completed`
+  (any other value, including an empty or `null` one, is not finished)". Add to AC11b's list: "`status` `foo` with
+  `run_attempt` 2 for a key of attempt 1 (Sibling present)".
+- **G3 (F5, AC12 static test scope; the wording as written fails on today's code).** `gate-report.sh` line 11 has
+  `cancelled` (contains `cancel`) and line 65 builds `RUN_URL` with `actions/runs/` outside any API call; AC15 also
+  makes the header list the new calls. Replace AC12's static sentence with: "Static test (threat model F5), over the
+  non-comment lines of `gate-report.sh` with backslash continuations joined: exactly two `gh api` calls with
+  `--method PATCH` (own check, AC9 leftover) and exactly one with `--method POST` (own check creation, unchanged);
+  every `gh api` call whose path contains `actions/` is `--method GET` on `repos/$REPO/actions/runs/<validated id>`;
+  no `gh api` call's path contains `rerun`, `cancel`, `approve`, `pending_deployments` or `dispatches`; every
+  `gh api` call has an explicit `--method`."
+- **G4 (Low, new, defense in depth for F2).** "Finished run" 2 accepts `status == completed` even when the API's
+  `run_attempt` is lower than the key's attempt (a key that can't belong to that run). Add after "either": "and
+  `run_attempt` >= `<attempt>` in every case (a lower `run_attempt` is not finished);" and to AC11b: "`status`
+  `completed`, `run_attempt` 1 for a key of attempt 2 (Sibling `<id>.2.<time>` present) → `another run is still open`".
+- **G5 (nit, AC13b).** "no `--paginate`" could be read as covering the Head's listing, which needs it. Write: "no
+  `--paginate` and no retries on the runs lookup (the Head's listing keeps `--paginate`)".
+- **G6 (nit, AC11a "malformed time").** Say which value: "a time part that doesn't match `gate-report.sh`'s
+  `TIME_RE` (fixture: `<id>.1.2026-12-03T19:29Z`)". A shape-valid time is compared as a string, as in 4ca.
+
+When G1-G4 are in the brief (G5, G6 recommended), the verdict becomes `Brief re-read: OK`; security re-checks only
+those lines, no new design pass. Nothing here blocks product-spec from editing now; the build should wait for it.
