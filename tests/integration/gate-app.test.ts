@@ -1060,7 +1060,8 @@ describe("gate.yml after the rename (task 4cb AC1-AC3, AC7, AC13, AC13d; TM1-TM3
     expect(jobHead(JOBS["gate-run"] ?? [])).not.toMatch(/^ {4}name:/m);
     const dir = join(ROOT, ".github", "workflows");
     const files = readdirSync(dir).filter((f) => /\.ya?ml$/i.test(f));
-    expect(files.sort()).toEqual(["ci.yml", "drift.yml", "gate.yml"]);
+    // template.yml (task 4i AC-B10) is pilot-only: never exported, so the template holds the three below.
+    expect(files.filter((f) => f !== "template.yml").sort()).toEqual(["ci.yml", "drift.yml", "gate.yml"]);
     for (const f of files) {
       const text = readFileSync(join(dir, f), "utf8").replace(/\r\n/g, "\n");
       const jobs = jobsOf(text);

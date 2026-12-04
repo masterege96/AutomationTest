@@ -54,7 +54,16 @@ const CLI_PKG = join(ROOT, "node_modules", "supabase", "package.json");
 const TIMEOUT = 120_000;
 const realRead = (p: string) => fs.readFileSync(p, "utf8") as string;
 const readLF = (p: string) => realRead(p).replace(/\r\n/g, "\n");
-const AUTH_TEXT = realRead(AUTH_JSON);
+// The template (an exported tree holds TEMPLATE_VERSION; task 4i F16) ships auth.json at a new hosted project's
+// defaults, so expected != target there. FILE_* is the file as committed (static ACs); AUTH_TEXT, which the behaviour
+// ACs inject, is that file with every expected set to its target, as in a project after its first --apply. In this
+// repo every expected already equals its target, so AUTH_TEXT is the file itself.
+const IN_TEMPLATE = fs.existsSync(join(ROOT, "TEMPLATE_VERSION"));
+const FILE_TEXT = realRead(AUTH_JSON);
+const FILE = JSON.parse(FILE_TEXT) as { cli_version: string; managed: Entry[]; not_managed: Record<string, Json>[] };
+const AUTH_TEXT = IN_TEMPLATE
+  ? `${JSON.stringify({ ...FILE, managed: FILE.managed.map((e) => ({ ...e, expected: e.target })) }, null, 2)}\n`
+  : FILE_TEXT;
 const AUTH = JSON.parse(AUTH_TEXT) as { cli_version: string; managed: Entry[]; not_managed: Record<string, Json>[] };
 const SCRIPT_TEXT = readLF(SCRIPT);
 
@@ -398,6 +407,29 @@ const AC2: [string, Json, string, string | null, number, string][] = [
   ["external_phone_enabled", false, "on/off", "auth.sms.enable_signup", 20, "1"],
 ];
 
+// Task 4i F16: the template's auth.json. expected = a new hosted project's defaults; target, unit and CLI path are
+// AC2's; each source cites a Supabase doc page or the pinned CLI's default, never a run of this repo's checklist.
+const TEMPLATE_EXPECTED: Record<string, Json> = {
+  rate_limit_sms_sent: 30, rate_limit_anonymous_users: 30, rate_limit_token_refresh: 150, rate_limit_otp: 30,
+  rate_limit_verify: 30, rate_limit_web3: 30, password_min_length: 6, password_required_characters: "",
+  password_hibp_enabled: false, mailer_autoconfirm: false, security_update_password_require_reauthentication: false,
+  mailer_otp_exp: 3600, mailer_otp_length: 6, external_anonymous_users_enabled: false,
+  security_manual_linking_enabled: false, external_phone_enabled: false,
+};
+function expectTemplateAuth(a: { managed: Entry[]; not_managed: Record<string, Json>[] }) {
+  expect(a.managed.map((e) => e.key)).toEqual(AC2.map((r) => r[0]));
+  for (const [key, value, unit, path] of AC2) {
+    const e = entry(a.managed, key);
+    expect(e.target, key).toStrictEqual(value);
+    expect(e.unit, key).toBe(unit);
+    expect(e.cli_config_path, key).toBe(path);
+    expect(e.expected, key).toStrictEqual(TEMPLATE_EXPECTED[key]);
+    expect(String(e.source), key).toMatch(/supabase\.com\/docs\/|Supabase CLI 3\.2\.0|new project, read \d{4}-\d{2}-\d{2}/);
+    expect(String(e.source), key).not.toMatch(/\brun \d|checklist item/);
+  }
+  for (const nm of a.not_managed) expect(String(nm.checklist ?? ""), String(nm.name)).not.toMatch(/item \d|\bR\d\b|task \d/);
+}
+
 function git(args: string[]): { code: number | null; stdout: string } {
   const r = spawnSync("git", args, { cwd: ROOT, encoding: "utf8", timeout: 30_000 });
   return { code: r.status, stdout: r.stdout ?? "" };
@@ -457,6 +489,18 @@ describe("A. the values file (AC1-AC6)", () => {
     }
   });
 
+  it("F16 (task 4i): the template's auth.json source has a new project's defaults and this repo's targets", () => {
+    const src = join(ROOT, "templates", "template-repo", "supabase", "production", "auth.json");
+    if (IN_TEMPLATE || !fs.existsSync(src)) return;
+    const tpl = JSON.parse(realRead(src)) as typeof FILE;
+    expect(P.validateAuthFile(realRead(src)).error).toBeUndefined();
+    expect(tpl.cli_version).toBe(FILE.cli_version);
+    const strip = (e: Entry) => ({ ...e, expected: null, source: null });
+    expect(tpl.managed.map(strip)).toEqual(FILE.managed.map(strip));
+    expect(tpl.not_managed.map((n) => [n.name, n.keys])).toEqual(FILE.not_managed.map((n) => [n.name, n.keys]));
+    expectTemplateAuth(tpl);
+  });
+
   it("AC1: auth.json is tracked by git", () => {
     expect(git(["ls-files", "--error-unmatch", "supabase/production/auth.json"]).code).toBe(0);
   });
@@ -468,6 +512,7 @@ describe("A. the values file (AC1-AC6)", () => {
   });
 
   it("AC2: the managed list holds exactly the 16 keys of runs 1-3 with expected = target = the value, unit and source", () => {
+    if (IN_TEMPLATE) return expectTemplateAuth(FILE);
     expect(AUTH.managed.map((e) => e.key)).toEqual(AC2.map((r) => r[0]));
     for (const [key, value, unit, path, item, runNo] of AC2) {
       const e = entry(AUTH.managed, key);
@@ -673,7 +718,7 @@ describe("A. the values file (AC1-AC6)", () => {
       expect(nm, String(name)).toBeDefined();
       for (const k of keys) expect(nm!.keys as string[], `${name}: ${k}`).toContain(k);
       expect(String(nm!.reason).length, `${name}: reason`).toBeGreaterThan(10);
-      for (const c of checklist) expect(String(nm!.checklist), `${name}: checklist`).toMatch(c);
+      if (!IN_TEMPLATE) for (const c of checklist) expect(String(nm!.checklist), `${name}: checklist`).toMatch(c);
     }
     const managed = new Set(AUTH.managed.map((e) => e.key));
     for (const nm of AUTH.not_managed) for (const k of nm.keys as string[]) expect(managed.has(k), k).toBe(false);
@@ -1642,7 +1687,7 @@ describe("I. added by security (AC33-AC41)", () => {
     const b = blockOf(r).join("\n");
     const scriptSha = createHash("sha256").update(fs.readFileSync(SCRIPT) as Buffer).digest("hex").slice(0, 12);
     expect(b).toContain(`- prod-auth.mjs sha256: ${scriptSha}`);
-    expect(b).toContain(`- auth.json sha256: ${createHash("sha256").update(AUTH_TEXT).digest("hex").slice(0, 12)}`);
+    expect(b).toContain(`- auth.json sha256: ${createHash("sha256").update(FILE_TEXT).digest("hex").slice(0, 12)}`);
     const injected = await run({ scriptBytes: Buffer.from("qa4f script bytes"), responses: [{}] });
     expect(blockOf(injected)).toContain(`- prod-auth.mjs sha256: ${createHash("sha256").update("qa4f script bytes").digest("hex").slice(0, 12)}`);
     expect(b).not.toContain(ROOT);
@@ -1683,7 +1728,7 @@ describe("I. added by security (AC33-AC41)", () => {
     expect(s.out).not.toContain("REFUSED");
     expect(s.code).toBe(0);
     expect(s.out).toContain(T.noChange);
-    expect(s.out).toContain(`- auth.json sha256: ${createHash("sha256").update(AUTH_TEXT).digest("hex").slice(0, 12)}`);
+    expect(s.out).toContain(`- auth.json sha256: ${createHash("sha256").update(FILE_TEXT).digest("hex").slice(0, 12)}`);
     expect(s.out.trimEnd().split("\n").at(-1)).toBe(T.blockEnd);
     expect(s.filesAfter).toEqual(s.filesBefore);
     expect(leakProblems(s.out, token, [REF, ...SECRET_STRINGS])).toEqual([]);
