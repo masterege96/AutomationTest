@@ -142,3 +142,25 @@ Reviewed `git diff 7527084 8e7b53a`. The result is still PASS.
 - `bootstrap-check.test.ts` re-run alone via `db-lock.sh run`: 155 passed.
 - CI on 8e7b53a: `verify`, `db-check` and `secrets` all succeeded. The earlier verify `[scope]` blocker (finding 0)
   is resolved.
+
+## Re-gate at b7353e9 (org-secrets HTTP 422, found by the person's full-mode run)
+
+Reviewed `git diff f184a59 b7353e9`. The result is still PASS.
+- `scripts/bootstrap-check.sh`: a 422 on `actions/organization-secrets` now runs the same owner lookup as a 404. It
+  PASSes "(personal account: none)" only when the repository's own top-level `owner.type` is exactly `User`. A user
+  account has no organization secrets, so this PASS is correct. It still fails closed:
+  - an organization owner, an unreadable repo answer, missing node, bad JSON, or a User owner that appears only on a
+    parent/source/template object all FAIL `(could not read: HTTP 422)`;
+  - every other code (403, 500, no HTTP code) FAILs as before.
+  This is the only logic change, and nothing new is printed.
+- `tests/integration/bootstrap-check.test.ts` adds five abuse tests. Removed: none.
+  - 422 on a personal repo -> PASS, and the owner lookup is made.
+  - 422 with an organization owner -> FAIL.
+  - 422 with the repo answer unreadable (403) -> FAIL.
+  - 422 on an organization-owned fork of a personal repo -> FAIL (T12).
+  - org-secrets 500 -> FAIL.
+- `bootstrap-check.test.ts` re-run alone via `db-lock.sh run`: 160 passed.
+- CI on b7353e9: `verify`, `db-check` and `secrets` all succeeded.
+- This fix came from the person's own full-mode run on the pilot (41 of 42 passed, the 422 line the only failure). That
+  partly answers open note 1 (the live confirmation of the pilot's settings). devops-cicd should still confirm a
+  42/42 full-mode run at b7353e9 before merge.
