@@ -568,6 +568,44 @@ fix yet), the cure is an empty commit (no re-label needed).
 - **Next role must know:** `bash -n` clean on the three scripts; no new dependency. If this PR's own head gets a stuck
   `pending` App check (main's 2ba244c code still has R4), the cure is an empty commit.
 
+### qa-test, 2026-12-04 (tests for AC1-AC19; threat model section 6 fixtures 1-35, section 10 G1-G6)
+
+- **Changed:** `tests/integration/gate-app.test.ts` (+179 tests: section D), `tests/integration/gate-spoof.test.ts`
+  (+8, AC4 against `2ba244c`), `tests/integration/verify-fixes.test.ts` (+8, AC6 against `2ba244c`). No script, workflow
+  or other file changed.
+- **Stub:** `GET repos/<repo>/actions/runs/<id>` is a real route (answers `runs-<id>.out/.err[/.rc]`; none -> exit 97,
+  a failed lookup); per-id answers (`patch-<id>.err` fails one PATCH); every call records the token it carried (`GH_TOKEN`
+  at call time, mapped to the fake App or workflow token, both random at run time) and whether `RUNS_READ_TOKEN` was in
+  gh's environment. `report()` drops an inherited `RUNS_*` variable. `expect4cb` runs on every 4cb fixture: AC12/F5 (no
+  POST but creation, no PATCH except own and AC9 leftover, never `success` on a leftover), AC13/F3 (workflow token only
+  on `GET actions/runs/<id>` with the AC11b `--jq` and no `--paginate`, App token on every other call), AC13b (one
+  lookup per run id, at most 10), AC13c/TM31 (fixed log words, no raw answer value, no token).
+- **Fixture map** (test names in `gate-app.test.ts` start with `TM<n>` unless noted):
+  1 `TM1` x4 (AC1/AC3 ids and names in all workflow files, needs, F8 judge job, S14-A set) + "AC1 (F8): nothing 4cb adds
+  ... approval"; 2 `TM2` x3 (workflow head, gate-open, gate-run and gate-report line by line against `2ba244c`);
+  3 `TM3`; 4 `gate-spoof.test.ts` describe "gate-check.sh judging this PR's gate.yml against main at 2ba244c (task 4cb
+  AC4)" (6 tests, each under this PR's and `2ba244c`'s gate-check.sh: exempt, 3 triggers, `actions: write`, `write-all`,
+  S14-A `merge-gate`/`gate`/`Gate`, `gate-run` not reserved); 5 `verify-fixes.test.ts` describe "bootstrap-check
+  [merge-gate] after the rename (task 4cb AC6)" (15368 fix text; other fix lines as at `2ba244c`; the 6 scenarios: every
+  line, order and exit code identical except that one fix line); 6 `TM6` x4 + "AC13/AC19: gate-check.sh's code ... is
+  unchanged from 2ba244c"; 7-28 `TM7`-`TM28` (TM21: 49 lookup answers incl. G2 `foo`, plus the G4 case; TM18: 12
+  non-Siblings incl. G6 malformed time and G1 other head; TM22: 6 malformed keys + 2 boundary keys); 29 `TM29` x2;
+  30 `TM30` x2 + "AC13a/AC13b (static)" (G5) + "AC9 (G1): the listing ... 6-field @tsv"; 31 `TM31` + `expect4cb` in
+  every fixture; 32 `TM32` (64 KiB headers, no/bad Date, `awk`/`tr` failing, all under `bash -e -o pipefail`);
+  33 `TM33` x2; 34 `TM34` x9; 35 the four existing suites pass. Not covered here: 36-38 (live, after merge).
+- **Verified (local, one file at a time via `scripts/db-lock.sh`):** gate-app 287/287, gate-spoof 316/316,
+  verify-fixes 231/231; `tsc --noEmit` and eslint clean on the three files. Mutation check (each reverted, script
+  unchanged in git): dropping the Sibling rule fails 16 tests, the answer `.id` check 3, the AC9 app/name/head check 5,
+  the lower-`run_attempt` rule (G4) 2.
+- **Bugs found:** none; every section-6 fixture passes against the build at `f5d3014`.
+- **Notes for code-reviewer:** (1) AC13a's text has `GH_TOKEN="$RUNS_READ_TOKEN" gh api ...`; the script copies the
+  value into `RUNS_TOKEN`, unsets `RUNS_READ_TOKEN` and calls `GH_TOKEN="$RUNS_TOKEN" gh api ...`. Same per-call use,
+  never exported, and gh never sees `RUNS_READ_TOKEN` (fixture-checked); the static test accepts a copy assigned only from
+  `RUNS_READ_TOKEN`. (2) devops-cicd's changes to existing tests (`f3d0c76`) read as forced by the brief: the
+  failure-verdict "no listing" asserts became "no runs lookup" (AC9 lists on every verdict), the AC18 titles, and the
+  gate.yml-copy fixtures now FAIL through B1 + B4 (a copy of 4c's gate.yml still FAILs as reserved job id).
+- **Left to do:** security gate, review, CI; live AC23-AC26 after merge.
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**
