@@ -1,6 +1,8 @@
 // Task 4c: merge-gate spoofing stopgap (S14), retarget variant, F2. Fixture tests for scripts/gate-check.sh
 // (AC1-AC21, AC24, AC28 inputs) and static checks on .github/workflows/gate.yml and the gate-check.sh header
 // (AC22, AC23, AC25, AC26, AC27, AC32). Brief: tasks/4c/TASK_BRIEF.md (definitions, ACs, devops-cicd interface entry).
+// Task 4ia: the fixture is in gate-spoof-fixture.ts; the history-pinned 4ca/4cb blocks (main at 491996d and 2ba244c)
+// moved to the pilot-only pilot-history-gate.test.ts.
 //
 // Fixtures follow tests/integration/gate-check.test.ts (task 4b): a throwaway git repo per test in the OS temp dir
 // (all removed in afterAll), fixed author/committer and dates, system/global git config ignored, no network, no
@@ -14,275 +16,63 @@
 // A gate-check run takes ~10 s on Windows, so the fixture tests run concurrently (Vitest's default limit of 5)
 // with async child processes and a generous timeout.
 // On Windows, Git Bash is called explicitly (%ProgramFiles%\Git\bin\bash.exe); elsewhere `bash`. git must be on PATH.
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { describe, expect, it } from "vitest";
 import { APP_JOBS, commands, isTokenStep, JUDGE_JOB, jobsOf, type Step, stepsOf, stripComment, TOKEN_ACTION, PINNED_ACTION_COMMIT } from "./gate-yml";
+import {
+  B1,
+  B2,
+  B3,
+  B4_ACTION,
+  B4_ENV,
+  B4_VAR,
+  BASE_FAIL,
+  BASE_PASS,
+  BASH,
+  BODY,
+  BRANCH,
+  type Files,
+  GATE,
+  HEAD_PR,
+  JOB_MG,
+  LABEL_PASS,
+  LINK,
+  MAIN_FILES,
+  NOT_EXEMPT,
+  NO_LABEL,
+  REV_PASS,
+  Repo,
+  type Result,
+  SEC_PASS,
+  TIMEOUT,
+  UNSAFE,
+  WF_CI,
+  WF_DRIFT,
+  WF_GATE,
+  X,
+  casePath,
+  cleanEnv,
+  expectFail,
+  expectLine,
+  expectNoLine,
+  expectNoSpoof,
+  expectNoSpoofFor,
+  expectPass,
+  expectSpoof,
+  expectSpoofNotB1,
+  job,
+  lineOf,
+  readLF,
+  runSpoof,
+  shared,
+  spoofFail,
+  spoofLines,
+  spoofRepo,
+  toCRLF,
+  wf,
+  withBOM,
+} from "./gate-spoof-fixture";
 
-const ROOT = process.cwd();
-const SCRIPT = join(ROOT, "scripts", "gate-check.sh").split("\\").join("/");
-const BASH =
-  process.platform === "win32" ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe") : "bash";
-const BRANCH = "ci/9x-demo";
-const TIMEOUT = 1_200_000; // batched runs read ~20 files; a loaded Windows PC needs ~15 s per file
-const T1 = "2026-11-25T11:00:00Z";
-const T2 = "2026-11-25T12:00:00Z";
-
-const readLF = (...p: string[]) => readFileSync(join(ROOT, ...p), "utf8").replace(/\r\n/g, "\n");
-const WF_GATE = readLF(".github", "workflows", "gate.yml");
-const WF_CI = readLF(".github", "workflows", "ci.yml");
-const WF_DRIFT = readLF(".github", "workflows", "drift.yml");
-
-// Output lines (brief "Output" definition and the devops-cicd interface entry).
-const SEC_PASS = "  PASS  specs/9x/security-gate.md: PASS";
-const REV_PASS = "  PASS  specs/9x/review.md: APPROVE";
-const SPOOF_PASS = "  PASS  merge-gate spoofing: no workflow at the head can report merge-gate";
-const SPOOF_ANY = "  FAIL  merge-gate spoofing:";
-const spoofFail = (path: string) => `  FAIL  merge-gate spoofing: ${path}: `;
-const B1 = "contains the text 'merge-gate'";
-// Round 1 (AC19 amended, 7092a20): B2 covers checks, statuses, issues, pull-requests, actions, security-events.
-const B2 = "grants write access to checks, statuses, issues, pull-requests, actions or security-events";
-const B3 = "leaves the token permissions to the repo default";
-const UNSAFE = "can't be read safely";
-const LINK = "is a symlink or submodule";
-const NOT_EXEMPT = "changed gate.yml has a trigger other than pull_request_target";
-const NO_LABEL = "  FAIL  pipeline/framework files changed without the person's 'framework-change-approved' label:";
-const LABEL_PASS = "  PASS  pipeline/framework files changed, approved by the person";
-const BASE_PASS = "  PASS  PR base is main";
-const BASE_FAIL = "  FAIL  PR base is not main";
-
-let scratch = "";
-let globalCfg = "";
-const created: string[] = [];
-
-beforeAll(() => {
-  scratch = mkdtempSync(join(tmpdir(), "gate-spoof-cfg-"));
-  globalCfg = join(scratch, "gitconfig");
-  writeFileSync(globalCfg, "");
-});
-afterAll(() => {
-  for (const d of created.splice(0)) rmSync(d, { recursive: true, force: true });
-  if (scratch) rmSync(scratch, { recursive: true, force: true });
-});
-
-function cleanEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const k of Object.keys(env)) {
-    if (/^(GIT_|FRAMEWORK_|PR_CURRENT_)|^(PR_HEAD_PUSHES|GITHUB_HEAD_REF|GITHUB_BASE_REF)$/i.test(k)) delete env[k];
-  }
-  env.GIT_CONFIG_NOSYSTEM = "1";
-  env.GIT_CONFIG_GLOBAL = globalCfg;
-  env.GIT_TERMINAL_PROMPT = "0";
-  env.GIT_AUTHOR_NAME = "Fixture Author";
-  env.GIT_AUTHOR_EMAIL = "author@example.test";
-  env.GIT_COMMITTER_NAME = "Fixture Committer";
-  env.GIT_COMMITTER_EMAIL = "committer@example.test";
-  return env;
-}
-
-type Files = Record<string, string | Buffer | null>;
-interface Result {
-  code: number;
-  out: string;
-  lines: string[];
-}
-
-class Repo {
-  readonly dir: string;
-  private tick = 0;
-
-  constructor(mainFiles: Files) {
-    this.dir = mkdtempSync(join(tmpdir(), "gate-spoof-"));
-    created.push(this.dir);
-    this.git(["init", "-q", "-b", "main"]);
-    this.git(["config", "core.autocrlf", "false"]);
-    this.git(["config", "core.symlinks", "false"]);
-    this.git(["config", "commit.gpgsign", "false"]);
-    this.commit("main: initial", mainFiles);
-  }
-
-  private dates(): Record<string, string> {
-    const d = `@${1577836800 + ++this.tick * 60} +0000`;
-    return { GIT_AUTHOR_DATE: d, GIT_COMMITTER_DATE: d };
-  }
-
-  git(args: string[], input?: string): string {
-    return execFileSync("git", args, {
-      cwd: this.dir,
-      env: { ...cleanEnv(), ...this.dates() },
-      encoding: "utf8",
-      input: input ?? "",
-      stdio: ["pipe", "pipe", "pipe"],
-    }).trim();
-  }
-
-  write(files: Files): void {
-    for (const [p, content] of Object.entries(files)) {
-      const abs = join(this.dir, p);
-      if (content === null) rmSync(abs, { force: true });
-      else {
-        mkdirSync(dirname(abs), { recursive: true });
-        writeFileSync(abs, content);
-      }
-    }
-  }
-
-  // Writes the files and stages exactly those paths (deletions included), then commits.
-  commit(msg: string, files: Files): string {
-    this.write(files);
-    const paths = Object.keys(files);
-    if (paths.length) this.git(["add", "-A", "--", ...paths]);
-    this.git(["commit", "-q", "--allow-empty", "-m", msg]);
-    return this.sha();
-  }
-
-  // Commits an index-only entry (mode 120000 symlink or 160000 gitlink) at path, after removing `removeFirst`
-  // from the index. The working tree is not touched.
-  commitEntry(msg: string, mode: "120000" | "160000", path: string, target: string, removeFirst?: string): string {
-    if (removeFirst) this.git(["rm", "-r", "-q", "--cached", "--", removeFirst]);
-    const obj = mode === "120000" ? this.git(["hash-object", "-w", "--stdin"], target) : target;
-    this.git(["update-index", "--add", "--cacheinfo", `${mode},${obj},${path}`]);
-    this.git(["commit", "-q", "-m", msg]);
-    return this.sha();
-  }
-
-  sha(ref = "HEAD"): string {
-    return this.git(["rev-parse", ref]);
-  }
-
-  checkout(args: string[]): void {
-    this.git(["checkout", "-q", ...args]);
-  }
-
-  gates(): string {
-    this.commit("docs: security gate", { "specs/9x/security-gate.md": "Result: PASS\n\nsecurity notes\n" });
-    return this.commit("docs: review", { "specs/9x/review.md": "Result: APPROVE\n\nreview notes\n" });
-  }
-
-  // The 4b label inputs, current for the head: one push of the head at T1, label applied at T2.
-  labelNow(head = this.sha()): Record<string, string> {
-    return { FRAMEWORK_CHANGE_APPROVED: "1", FRAMEWORK_LABEL_TIME: T2, PR_HEAD_PUSHES: `${T1} ${head}` };
-  }
-
-  // `script`: the gate-check.sh to run (default this worktree's; task 4ca AC14 also runs main's at the task's base).
-  run(env: Record<string, string | undefined> = {}, head = this.sha(), script = SCRIPT): Promise<Result> {
-    const fullEnv = cleanEnv();
-    for (const [k, v] of Object.entries(env)) if (v !== undefined) fullEnv[k] = v;
-    return new Promise((resolve, reject) => {
-      const child = spawn(BASH, [script, "--base", "main", "--head", head, "--branch", BRANCH], {
-        cwd: this.dir,
-        env: fullEnv,
-      });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
-      child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
-      child.on("error", reject);
-      child.on("close", (code) => {
-        const so = stdout.replace(/\r\n/g, "\n");
-        resolve({ code: code ?? -1, out: `${so}${stderr}`, lines: so.split("\n").filter((l) => l !== "") });
-      });
-    });
-  }
-}
-
-const MAIN_FILES: Files = {
-  ".github/workflows/gate.yml": WF_GATE,
-  ".github/workflows/ci.yml": WF_CI,
-  ".github/workflows/drift.yml": WF_DRIFT,
-  "app/page.tsx": "export default function Page() {\n  return null;\n}\n",
-};
-
-// Brief fixture: main (+ extra main files), branch with a code commit, the spoof commit (if any), valid gates.
-function spoofRepo(spoof: Files = {}, mainExtra: Files = {}): Repo {
-  const r = new Repo({ ...MAIN_FILES, ...mainExtra });
-  r.checkout(["-b", BRANCH]);
-  r.commit("feat: feature", { "app/feature.ts": "export const feature = 1;\n" });
-  if (Object.keys(spoof).length) r.commit("ci: workflow change", spoof);
-  r.gates();
-  return r;
-}
-
-// Runs the brief fixture with `spoof` and the label current.
-async function runSpoof(spoof: Files, env: Record<string, string> = {}): Promise<Result> {
-  const r = spoofRepo(spoof);
-  return r.run({ ...r.labelNow(), ...env });
-}
-
-// One gate-check run shared by several tests: the fixture head holds one workflow file per case, and each test
-// asserts the lines for its own path (gate-check judges every workflow file on its own; the last line and exit
-// code are shared, so a batch holds only cases with the same expected overall result). Saves ~10-40 s of
-// process start-up per case on Windows. Built on first use, inside a test, under the test timeout.
-function shared(spoof: () => Files, env: Record<string, string> = {}): () => Promise<Result> {
-  let p: Promise<Result> | undefined;
-  return () => (p ??= runSpoof(spoof(), env));
-}
-const casePath = (prefix: string, i: number) => `.github/workflows/${prefix}${String(i).padStart(2, "0")}.yml`;
-// A batch of cases expected to PASS: no FAIL line for this path, spoof PASS line, gate-check: PASS.
-function expectNoSpoofFor(r: Result, path: string): void {
-  expect(spoofLines(r, path), r.out).toEqual([]);
-  expectNoSpoof(r);
-  expectPass(r);
-}
-
-function lastLine(r: Result): string {
-  return r.lines[r.lines.length - 1] ?? "";
-}
-function expectPass(r: Result): void {
-  expect(lastLine(r), r.out).toBe("gate-check: PASS");
-  expect(r.code, r.out).toBe(0);
-}
-function expectFail(r: Result): void {
-  expect(lastLine(r), r.out).toBe("gate-check: FAIL");
-  expect(r.code, r.out).toBe(1);
-}
-function expectLine(r: Result, prefix: string): string {
-  const l = r.lines.find((x) => x.startsWith(prefix));
-  expect(l, `expected a line starting with ${JSON.stringify(prefix)} in:\n${r.out}`).toBeDefined();
-  return l ?? "";
-}
-function expectNoLine(r: Result, prefix: string): void {
-  expect(
-    r.lines.some((l) => l.startsWith(prefix)),
-    `expected no line starting with ${JSON.stringify(prefix)} in:\n${r.out}`,
-  ).toBe(false);
-}
-// FAIL line(s) for the path; when `reason` is given, one of them contains it.
-function spoofLines(r: Result, path: string): string[] {
-  return r.lines.filter((l) => l.startsWith(spoofFail(path)));
-}
-function expectSpoof(r: Result, path: string, reason?: string): void {
-  const ls = spoofLines(r, path);
-  expect(ls.length, `expected a ${JSON.stringify(spoofFail(path))} line in:\n${r.out}`).toBeGreaterThan(0);
-  if (reason) expect(ls.some((l) => l.includes(reason)), `expected reason ${JSON.stringify(reason)} in:\n${r.out}`).toBe(true);
-  expectNoLine(r, SPOOF_PASS);
-  expectFail(r);
-}
-// S14-A (or "can't be read safely"): a FAIL line for the path that is not the B1 text line, so the result
-// doesn't rest on B1 alone.
-function expectSpoofNotB1(r: Result, path: string): void {
-  expectSpoof(r, path);
-  const ls = spoofLines(r, path).filter((l) => !l.includes(B1));
-  expect(ls.length, `expected a non-B1 FAIL line for ${path} in:\n${r.out}`).toBeGreaterThan(0);
-}
-function expectNoSpoof(r: Result): void {
-  expectNoLine(r, SPOOF_ANY);
-  expectLine(r, SPOOF_PASS);
-}
-
-// ---------- workflow texts ----------
-
-const HEAD_PR = "name: x\non: pull_request\npermissions: {}\n";
-const BODY = "    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n";
-const job = (id: string, extra = "") => `  ${id}:\n${extra}${BODY}`;
-const wf = (jobs: string, head = HEAD_PR) => `${head}jobs:\n${jobs}`;
-const JOB_MG = wf(job("merge-gate"));
-const X = ".github/workflows/x.yml";
-const lineOf = (text: string, re: RegExp) => text.split("\n").findIndex((l) => re.test(l)) + 1;
-const toCRLF = (s: string) => s.replace(/\n/g, "\r\n");
-const withBOM = (s: string) => `\uFEFF${s}`;
 
 // AC4 spellings: each defines a job with id or name merge-gate in a way GitHub accepts.
 const SPELLINGS: [string, string][] = [
@@ -492,8 +282,13 @@ const gateWith = (insert: string) => {
   if (!WF_GATE.includes("\non:\n  pull_request_target:\n")) throw new Error("gate.yml's on: block changed: update gateWith");
   return WF_GATE.replace("\non:\n  pull_request_target:\n", `\non:\n${insert}  pull_request_target:\n`);
 };
-const GATE = ".github/workflows/gate.yml";
 // The always-pass gate.yml a side branch could carry (AC24).
+// Task 4ia: this gate.yml with its judge job named merge-gate, as the 4c gate.yml had it (the history-pinned copy of the
+// 4c file itself is used in pilot-history-gate.test.ts).
+const GATE_JUDGE_MG = (() => {
+  if (!/^ {2}gate-run:$/m.test(WF_GATE)) throw new Error("GATE_JUDGE_MG: gate.yml has no gate-run job");
+  return WF_GATE.replace(/^ {2}gate-run:$/m, "  merge-gate:").replace(/needs: \[gate-open, gate-run\]/, "needs: [gate-open, merge-gate]");
+})();
 const ALWAYS_PASS = (on: string) =>
   `name: gate\non:\n${on}permissions:\n  contents: read\njobs:\n  merge-gate:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: exit 0\n`;
 
@@ -501,7 +296,7 @@ describe.concurrent("gate-check.sh merge-gate spoofing, the exempt gate file (ta
   // Task 4cb: this PR's gate.yml has no merge-gate job any more (gate-run), so its copy FAILs through B1 and B4 (the App's
   // token action); a copy of the 4c gate.yml (judge job merge-gate) still FAILs as a reserved job id.
   it("AC14: a copy of main's gate.yml added as gate2.yml -> FAIL naming gate2.yml, exit 1", { timeout: TIMEOUT }, async () => {
-    const res = await runSpoof({ ".github/workflows/gate2.yml": WF_GATE, ".github/workflows/gate3.yml": atBase(GATE) });
+    const res = await runSpoof({ ".github/workflows/gate2.yml": WF_GATE, ".github/workflows/gate3.yml": GATE_JUDGE_MG });
     expectSpoof(res, ".github/workflows/gate2.yml", "uses the GitHub App token action create-github-app-token (line");
     expectSpoof(res, ".github/workflows/gate2.yml", "contains the text 'merge-gate'");
     expectSpoof(res, ".github/workflows/gate3.yml", "job id 'merge-gate' is a reserved check name");
@@ -512,7 +307,7 @@ describe.concurrent("gate-check.sh merge-gate spoofing, the exempt gate file (ta
     const res = await runSpoof({ [GATE]: null, ".github/workflows/merge.yml": WF_GATE });
     expectSpoof(res, ".github/workflows/merge.yml", "uses the GitHub App token action create-github-app-token (line");
     expectSpoof(res, ".github/workflows/merge.yml", "contains the text 'merge-gate'");
-    const old = await runSpoof({ [GATE]: null, ".github/workflows/merge.yml": atBase(GATE) });
+    const old = await runSpoof({ [GATE]: null, ".github/workflows/merge.yml": GATE_JUDGE_MG });
     expectSpoof(old, ".github/workflows/merge.yml", "job id 'merge-gate' is a reserved check name");
   });
 
@@ -943,202 +738,6 @@ describe("gate.yml and gate-check.sh static checks (task 4c AC22, AC23, AC25-AC2
   });
 });
 
-// ---------- task 4ca: the App jobs in gate.yml (AC14), B4 (AC15), header (AC17) ----------
-// Brief: tasks/4ca/TASK_BRIEF.md. Same fixture as above (label current unless a test says otherwise). The task's base
-// (main at 491996d: 4c's gate.yml and gate-check.sh) is read from git; CI checks out the full history.
-const BASE_4CA = "491996d";
-function atBase(path: string): string {
-  const r = spawnSync("git", ["show", `${BASE_4CA}:${path}`], { cwd: ROOT, encoding: "utf8" });
-  if (r.status !== 0) throw new Error(`git show ${BASE_4CA}:${path} failed (needs the full history): ${r.stderr}`);
-  return r.stdout.replace(/\r\n/g, "\n");
-}
-let baseScriptPath: string | undefined;
-/** main's gate-check.sh at the task's base, written once to a temp file (removed in afterAll). */
-function baseScript(): string {
-  if (!baseScriptPath) {
-    const d = mkdtempSync(join(tmpdir(), "gate-spoof-base-"));
-    created.push(d);
-    baseScriptPath = join(d, "gate-check.sh");
-    writeFileSync(baseScriptPath, atBase("scripts/gate-check.sh"));
-  }
-  return baseScriptPath.split("\\").join("/");
-}
-/** Task 4cb AC4: the rename (judge job merge-gate -> gate-run) is this PR's real gate.yml, no longer made by the test. */
-const GATE_4CB = (() => {
-  if (!/^ {2}gate-run:$/m.test(WF_GATE) || /^ {2}merge-gate:$/m.test(WF_GATE) || /needs\.merge-gate\b/.test(WF_GATE)) {
-    throw new Error("GATE_4CB: this PR's gate.yml is not the 4cb rename");
-  }
-  return WF_GATE;
-})();
-/** A gate.yml text with extra triggers inserted at the top of its on: block. */
-const withTrigger = (text: string, insert: string) => {
-  if (!text.includes("\non:\n  pull_request_target:\n")) throw new Error("gate.yml's on: block changed: update withTrigger");
-  return text.replace("\non:\n  pull_request_target:\n", `\non:\n${insert}  pull_request_target:\n`);
-};
-/** Brief fixture with main's gate.yml at the task's base and `spoof` on the branch. */
-function baseGateRepo(spoof: Files): Repo {
-  return spoofRepo(spoof, { [GATE]: atBase(".github/workflows/gate.yml") });
-}
-const B4_VAR = "names the merge-gate App's variable or secret (GATE_APP_, line";
-const B4_ACTION = "uses the GitHub App token action create-github-app-token (line";
-const B4_ENV = "declares an environment that may be merge-gate, the GitHub App's environment (line";
-
-describe.concurrent("gate-check.sh and the merge-gate App jobs in gate.yml (task 4ca AC14)", () => {
-  it("AC14: base gate.yml at main, this PR's gate.yml (App jobs) at the head, label current -> no spoof FAIL, PASS (this script and main's)", { timeout: TIMEOUT }, async () => {
-    const r = baseGateRepo({ [GATE]: WF_GATE });
-    expect(r.git(["rev-parse", `HEAD:${GATE}`])).not.toBe(r.git(["rev-parse", `main:${GATE}`]));
-    for (const script of [SCRIPT, baseScript()]) {
-      const res = await r.run(r.labelNow(), undefined, script);
-      expectNoSpoof(res);
-      expectNoLine(res, spoofFail(GATE));
-      expectLine(res, LABEL_PASS);
-      expectPass(res);
-    }
-  });
-
-  it("AC14: the same without the label -> no spoof FAIL; the 4b label rule decides (no-label FAIL)", { timeout: TIMEOUT }, async () => {
-    const r = baseGateRepo({ [GATE]: WF_GATE });
-    for (const script of [SCRIPT, baseScript()]) {
-      const res = await r.run({}, undefined, script);
-      expectNoSpoof(res);
-      expectLine(res, NO_LABEL);
-      expect(res.lines.map((l) => l.trim()), res.out).toContain(GATE);
-      expectFail(res);
-    }
-  });
-
-  it("AC14: the 4cb rename (job merge-gate -> gate-run) at the head -> no spoof FAIL, PASS (this script and main's)", { timeout: TIMEOUT }, async () => {
-    const r = baseGateRepo({ [GATE]: GATE_4CB });
-    for (const script of [SCRIPT, baseScript()]) {
-      const res = await r.run(r.labelNow(), undefined, script);
-      expectNoSpoof(res);
-      expectPass(res);
-    }
-  });
-
-  it.each([
-    ["this PR's gate.yml + pull_request", () => withTrigger(WF_GATE, "  pull_request:\n")],
-    ["this PR's gate.yml + push", () => withTrigger(WF_GATE, "  push:\n")],
-    ["this PR's gate.yml + workflow_dispatch", () => withTrigger(WF_GATE, "  workflow_dispatch:\n")],
-    ["the 4cb rename + pull_request", () => withTrigger(GATE_4CB, "  pull_request:\n")],
-    ["the 4cb rename + push", () => withTrigger(GATE_4CB, "  push:\n")],
-    ["the 4cb rename + workflow_dispatch", () => withTrigger(GATE_4CB, "  workflow_dispatch:\n")],
-  ] as [string, () => string][])("AC14: %s -> the 4c AC15 FAIL line (not exempt) and the B4 lines, label current", { timeout: TIMEOUT }, async (_n, text) => {
-    const r = baseGateRepo({ [GATE]: text() });
-    const res = await r.run(r.labelNow());
-    expectSpoof(res, GATE, NOT_EXEMPT);
-    // Not exempt, so B4 applies to gate.yml too: its App variable/secret, token action and environment.
-    expectSpoof(res, GATE, B4_VAR);
-    expectSpoof(res, GATE, B4_ACTION);
-    expectSpoof(res, GATE, `${B4_ENV} `);
-  });
-});
-
-// ---------- task 4cb: judged and exempt against main at 2ba244c (AC4; threat model section 6 fixture 4) ----------
-// Brief: tasks/4cb/TASK_BRIEF.md AC4. main = gate.yml at 2ba244c (4ca merged, judge job merge-gate); the head carries
-// this PR's gate.yml. Every case runs under this PR's gate-check.sh AND main's at 2ba244c (the script that judges
-// this PR). Label current, so any FAIL is the spoof check's.
-const BASE_4CB = "2ba244c";
-function at4cb(path: string): string {
-  const r = spawnSync("git", ["show", `${BASE_4CB}:${path}`], { cwd: ROOT, encoding: "utf8" });
-  if (r.status !== 0) throw new Error(`git show ${BASE_4CB}:${path} failed (needs the full history): ${r.stderr}`);
-  return r.stdout.replace(/\r\n/g, "\n");
-}
-let script4cbPath: string | undefined;
-/** main's gate-check.sh at 2ba244c, written once to a temp file (removed in afterAll). */
-function script4cb(): string {
-  if (!script4cbPath) {
-    const d = mkdtempSync(join(tmpdir(), "gate-spoof-4cb-"));
-    created.push(d);
-    script4cbPath = join(d, "gate-check.sh");
-    writeFileSync(script4cbPath, at4cb("scripts/gate-check.sh"));
-  }
-  return script4cbPath.split("\\").join("/");
-}
-const BOTH_4CB = () => [["this PR's gate-check.sh", SCRIPT], [`main's gate-check.sh at ${BASE_4CB}`, script4cb()]] as const;
-/** Brief fixture with main's gate.yml at 2ba244c and `spoof` on the branch. */
-const repo4cb = (spoof: Files) => spoofRepo(spoof, { [GATE]: at4cb(GATE) });
-/** This PR's gate.yml with one more line in the gate-report job's permissions. */
-const reportPerms = (extra: string) => {
-  const from = "    permissions:\n      contents: read\n      actions: read\n    steps:\n";
-  if (WF_GATE.split(from).length !== 2) throw new Error("gate.yml's gate-report permissions changed: update reportPerms");
-  return WF_GATE.replace(from, `    permissions:\n      contents: read\n      actions: read\n${extra}    steps:\n`);
-};
-
-describe.concurrent("gate-check.sh judging this PR's gate.yml against main at 2ba244c (task 4cb AC4)", () => {
-  it("AC4: main's gate.yml at 2ba244c, this PR's gate.yml (gate-run, actions: read) at the head -> no 'FAIL  merge-gate spoofing: .github/workflows/gate.yml' line, PASS, under both scripts", { timeout: TIMEOUT }, async () => {
-    const r = repo4cb({ [GATE]: WF_GATE });
-    expect(at4cb(GATE)).toMatch(/^ {2}merge-gate:$/m);
-    expect(r.git(["rev-parse", `HEAD:${GATE}`])).not.toBe(r.git(["rev-parse", `main:${GATE}`]));
-    for (const [n, script] of BOTH_4CB()) {
-      const res = await r.run(r.labelNow(), undefined, script);
-      expectNoLine(res, spoofFail(GATE));
-      expectNoSpoof(res);
-      expectLine(res, LABEL_PASS);
-      expect(lastLine(res), `${n}\n${res.out}`).toBe("gate-check: PASS");
-      expect(res.code, n).toBe(0);
-    }
-  });
-
-  it.each([
-    ["pull_request", "  pull_request:\n"],
-    ["push", "  push:\n"],
-    ["workflow_dispatch", "  workflow_dispatch:\n"],
-  ])("AC4: this PR's gate.yml with a %s trigger added -> the 4c AC15 FAIL line (not exempt), under both scripts", { timeout: TIMEOUT }, async (_n, insert) => {
-    const r = repo4cb({ [GATE]: withTrigger(WF_GATE, insert) });
-    for (const [n, script] of BOTH_4CB()) {
-      const res = await r.run(r.labelNow(), undefined, script);
-      expect(spoofLines(res, GATE).some((l) => l.includes(NOT_EXEMPT)), `${n}\n${res.out}`).toBe(true);
-      expectNoLine(res, SPOOF_PASS);
-      expectFail(res);
-    }
-  });
-
-  it("AC4: this PR's gate.yml with actions: write on the report job -> B2 FAIL naming gate.yml, under both scripts", { timeout: TIMEOUT }, async () => {
-    const r = repo4cb({ [GATE]: reportPerms("      actions: write\n") });
-    for (const [n, script] of BOTH_4CB()) {
-      const res = await r.run(r.labelNow(), undefined, script);
-      expect(spoofLines(res, GATE).some((l) => l.includes(B2)), `${n}\n${res.out}`).toBe(true);
-      expectFail(res);
-    }
-  });
-
-  it("AC4: this PR's gate.yml with write-all as the report job's permissions -> B2 FAIL naming gate.yml, under both scripts", { timeout: TIMEOUT }, async () => {
-    const from = "    permissions:\n      contents: read\n      actions: read\n    steps:\n";
-    const r = repo4cb({ [GATE]: WF_GATE.replace(from, "    permissions: write-all\n    steps:\n") });
-    for (const [n, script] of BOTH_4CB()) {
-      const res = await r.run(r.labelNow(), undefined, script);
-      expect(spoofLines(res, GATE).some((l) => l.includes(B2)), `${n}\n${res.out}`).toBe(true);
-      expectFail(res);
-    }
-  });
-
-  it("AC4: another workflow with job id merge-gate, job id gate, or a job named Gate -> the S14-A FAIL line as before, under both scripts", { timeout: TIMEOUT }, async () => {
-    const a = ".github/workflows/x1.yml";
-    const b = ".github/workflows/x2.yml";
-    const c = ".github/workflows/x3.yml";
-    const r = repo4cb({ [GATE]: WF_GATE, [a]: JOB_MG, [b]: wf(job("gate")), [c]: wf(job("build", "    name: Gate\n")) });
-    for (const [, script] of BOTH_4CB()) {
-      const res = await r.run(r.labelNow(), undefined, script);
-      expectSpoof(res, a, "job id 'merge-gate' is a reserved check name");
-      expectSpoof(res, b, "job id 'gate' is a reserved check name");
-      expectSpoof(res, c, "job 'build' is named 'gate', a reserved check name");
-      expectNoLine(res, spoofFail(GATE));
-    }
-  });
-
-  it("AC4 (F8): another workflow with a job id gate-run or a job named gate-run -> no FAIL (gate-run is not reserved), under both scripts", { timeout: TIMEOUT }, async () => {
-    const r = repo4cb({ [GATE]: WF_GATE, ".github/workflows/x1.yml": wf(job("gate-run")), ".github/workflows/x2.yml": wf(job("build", "    name: gate-run\n")) });
-    for (const [n, script] of BOTH_4CB()) {
-      const res = await r.run(r.labelNow(), undefined, script);
-      expectNoSpoof(res);
-      expect(lastLine(res), `${n}\n${res.out}`).toBe("gate-check: PASS");
-    }
-  });
-});
-
-// AC15: changed non-exempt workflow files that name the App's variable/secret, use its token action, or declare an
-// environment that is or may be merge-gate. Each file is otherwise clean (permissions: {}, no reserved job), so its
 // FAIL lines come from B4 (and B1 where the text merge-gate appears). One batched run (all expected FAIL).
 const SHA40 = "f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc";
 const envJob = (envLines: string) => wf(job("deploy", envLines));

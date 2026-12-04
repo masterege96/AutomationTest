@@ -415,13 +415,13 @@ if [ -f package.json ]; then
     # in a root vitest.config.* (comment lines ignored). PWNT_FIX collects one fix line per place.
     PWNT_FIX=""
     printf '%s' "$TEST_SCRIPT" | grep -q -- '--passWithNoTests' \
-      && PWNT_FIX="Remove --passWithNoTests from package.json#scripts.test (tasks/lessons.md L5)."
+      && PWNT_FIX="Remove --passWithNoTests from package.json#scripts.test: an empty suite must not pass once tests exist (roles/qa-test.md)."
     printf '%s' "$TEST_SCRIPT" | grep -q -- '--pass-with-no-tests' \
-      && PWNT_FIX="$PWNT_FIX${PWNT_FIX:+$'\n'}Remove --pass-with-no-tests from package.json#scripts.test (tasks/lessons.md L5)."
+      && PWNT_FIX="$PWNT_FIX${PWNT_FIX:+$'\n'}Remove --pass-with-no-tests from package.json#scripts.test: an empty suite must not pass once tests exist (roles/qa-test.md)."
     for vc in vitest.config.*; do
       [ -f "$vc" ] || continue
       grep -vE '^[[:space:]]*(//|/\*|\*)' "$vc" 2>/dev/null | grep -qE "passWithNoTests[\"']?[[:space:]]*:[[:space:]]*true" \
-        && PWNT_FIX="$PWNT_FIX${PWNT_FIX:+$'\n'}Remove passWithNoTests: true from $vc (tasks/lessons.md L5)."
+        && PWNT_FIX="$PWNT_FIX${PWNT_FIX:+$'\n'}Remove passWithNoTests: true from $vc: an empty suite must not pass once tests exist (roles/qa-test.md)."
     done
     if [ -n "$PWNT_FIX" ]; then
       TEST_FILES=$(find . \( -name node_modules -o -name .next -o -name .git -o -path ./tests/e2e \) -prune -o \

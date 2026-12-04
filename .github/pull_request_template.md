@@ -1,4 +1,4 @@
-<!-- PR title: Conventional Commit, e.g. "feat: add todo list" -->
+<!-- PR title: Conventional Commit, e.g. "feat: add password reset" -->
 
 ## Task
 
@@ -7,7 +7,7 @@
 
 ## verify.sh
 
-<!-- Paste the last line of `bash scripts/verify.sh` -->
+<!-- Paste the last line of verify.sh from CI's `verify` run on this PR (ORCHESTRATOR.md section 3b: the full suite runs on CI only) -->
 
 ```
 verify.sh: PASS x/x (0 skipped)

@@ -1030,12 +1030,7 @@ describe("gate-report.sh: the summary is data (task 4ca AC13)", () => {
 // gate-report.sh fixture here ends with expect4cb (AC12/F5: no write on another run's check; AC13/F3: the workflow
 // token only on the runs lookup; AC13c/TM31: nothing raw in the log).
 
-const BASE_4CB = "2ba244c";
-function at4cb(path: string): string {
-  const r = spawnSync("git", ["show", `${BASE_4CB}:${path}`], { cwd: ROOT, encoding: "utf8" });
-  if (r.status !== 0) throw new Error(`git show ${BASE_4CB}:${path} failed (needs the full history): ${r.stderr}`);
-  return r.stdout.replace(/\r\n/g, "\n");
-}
+// Task 4ia: the comparisons with main at 2ba244c (the 4cb base) moved to the pilot-only pilot-history-gate.test.ts.
 const REPORT_SH = readFileSync(join(ROOT, "scripts", "gate-report.sh"), "utf8").replace(/\r\n/g, "\n");
 const CHECK_SH = readFileSync(join(ROOT, "scripts", "gate-check.sh"), "utf8").replace(/\r\n/g, "\n");
 /** A script's comment header (the leading # lines), one line of text, whitespace collapsed. */
@@ -1059,9 +1054,6 @@ const logicalLines = (text: string) =>
 const ghApiCalls = () => logicalLines(REPORT_SH).flatMap((l) => (l.includes("gh api") ? [l.slice(l.indexOf("gh api"))] : []));
 
 describe("gate.yml after the rename (task 4cb AC1-AC3, AC7, AC13, AC13d; TM1-TM3, TM29)", () => {
-  const OLD = at4cb(".github/workflows/gate.yml");
-  const OLD_JOBS = jobsOf(OLD);
-  const code = (lines: string[]) => lines.map(stripComment).map((l) => l.replace(/\s+$/, ""));
 
   it("TM1 AC1/AC3: the judge job is gate-run with no name:; no job id or job name: in any workflow file is merge-gate or gate (case-insensitive)", () => {
     expect(Object.keys(JOBS)).toEqual(["gate-run", "gate-open", "gate-report"]);
@@ -1102,59 +1094,6 @@ describe("gate.yml after the rename (task 4cb AC1-AC3, AC7, AC13, AC13d; TM1-TM3
     expect(begin).toHaveLength(1);
     expect([...begin[0].matchAll(/\bR\["([^"]+)"\] = 1/g)].map((m) => m[1])).toEqual(["merge-gate", "gate"]);
     expect(logicalLines(CHECK_SH).join("\n")).not.toContain("gate-run");
-  });
-
-  it("AC1 (F8): nothing 4cb adds to gate.yml or the scripts describes the gate-run check as approval", () => {
-    const d = spawnSync("git", ["diff", "-U0", BASE_4CB, "--", ".github/workflows/gate.yml", "scripts/gate-report.sh", "scripts/gate-check.sh", "scripts/bootstrap-check.sh"], { cwd: ROOT, encoding: "utf8" });
-    expect(d.status, d.stderr).toBe(0);
-    const added = d.stdout
-      .split("\n")
-      .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
-      .map((l) => l.slice(1).replace(/^\s*#\s?/, ""))
-      .join(" ")
-      .replace(/\s+/g, " ");
-    const sentences = added.split(/(?<=[.;:])\s+/).filter((x) => /gate-run/.test(x) && /approv/i.test(x));
-    for (const x of sentences) expect(x, x).toMatch(/not an\s+approval|never .*approval|nothing may read it as one/i);
-  });
-
-  it("TM2 AC1/AC2: compared with 2ba244c, the workflow head (trigger, six types, permissions, concurrency) and gate-open are unchanged", () => {
-    const head = (t: string) => code(t.slice(0, t.indexOf("\njobs:\n")).split("\n")).filter((l) => l.trim() !== "");
-    expect(head(GATE_YML)).toEqual(head(OLD));
-    expect(head(GATE_YML).join("\n")).toContain("types: [opened, synchronize, reopened, labeled, unlabeled, edited]");
-    expect(code(JOBS["gate-open"] ?? [])).toEqual(code(OLD_JOBS["gate-open"] ?? []));
-  });
-
-  it("TM2 AC1: gate-run is the 2ba244c judge job merge-gate, line for line, except the read step's header parsing (AC16)", () => {
-    const cut = (lines: string[]) => {
-      const c = code(lines);
-      const i = c.findIndex((l) => /^\s+if ! base=\$\(gh api --method GET --include "repos\/\$REPO\/pulls\/\$PR"/.test(l));
-      const fi = c.findIndex((l, k) => k > i && /^\s+fi$/.test(l));
-      const j = c.findIndex((l) => /^\s+if \[ -z "\$base" \] \|\| ! \[\[ "\$read_time" =~/.test(l));
-      expect(i > 0 && fi > i && j > fi).toBe(true);
-      return [...c.slice(0, fi + 1), "<header parsing>", ...c.slice(j)];
-    };
-    expect(OLD_JOBS["merge-gate"]).toBeDefined();
-    expect(cut(JOBS["gate-run"] ?? [])).toEqual(cut(OLD_JOBS["merge-gate"] ?? []));
-  });
-
-  it("TM2 AC2/AC13: gate-report is the 2ba244c job except actions: read, needs.gate-run and the RUNS_READ_TOKEN env line (App check, environment, token action and SHA unchanged)", () => {
-    const now = code(JOBS["gate-report"] ?? [])
-      .filter((l) => l !== "      actions: read" && l !== "          RUNS_READ_TOKEN: ${{ github.token }}")
-      .map((l) => l.replace(/gate-run/g, "merge-gate"));
-    expect(now).toEqual(code(OLD_JOBS["gate-report"] ?? []));
-    expect(jobText("gate-report")).toMatch(/^ {4}environment: merge-gate\s*$/m);
-    expect(jobText("gate-report")).toContain(`uses: ${TOKEN_ACTION}@${PINNED_ACTION_COMMIT} `);
-    expect(REPORT_SH).toMatch(/^CHECK_NAME="merge-gate"$/m);
-  });
-
-  it("TM3 AC3: ci.yml and drift.yml are byte-identical to 2ba244c", () => {
-    for (const f of [".github/workflows/ci.yml", ".github/workflows/drift.yml"]) {
-      const base = spawnSync("git", ["rev-parse", `${BASE_4CB}:${f}`], { cwd: ROOT, encoding: "utf8" });
-      const work = spawnSync("git", ["hash-object", f], { cwd: ROOT, encoding: "utf8" });
-      expect(base.status, base.stderr).toBe(0);
-      expect(work.stdout.trim(), f).toBe(base.stdout.trim());
-      expect(readFileSync(join(ROOT, f), "utf8").replace(/\r\n/g, "\n"), f).toBe(at4cb(f));
-    }
   });
 
   it("AC7: gate.yml's comments no longer call the judge job merge-gate or say it still produces the GitHub Actions merge-gate check", () => {
@@ -1242,11 +1181,6 @@ describe("gate-report.sh and gate-check.sh headers, gate-report.sh static calls 
     expect(h).toMatch(/Since task 4cb no GitHub Actions job posts a check named merge-gate/);
     expect(h).toMatch(/re-pinning merge-gate to GitHub Actions locks main/);
     expect(h).toContain("step P6b of tasks/4cb/TASK_BRIEF.md");
-  });
-
-  it("AC13/AC19: gate-check.sh's code (every non-comment line) is unchanged from 2ba244c: B2 still bans write only, no B4 code change, S14-A unchanged", () => {
-    const strip = (t: string) => t.split("\n").filter((l) => !/^\s*#/.test(l));
-    expect(strip(CHECK_SH)).toEqual(strip(at4cb("scripts/gate-check.sh")));
   });
 
   it("TM6 AC15: gate-report.sh's header lists the runs GET (workflow token) and the leftover PATCH (AC9) among its API calls", () => {
@@ -1968,7 +1902,7 @@ describe("gate-report.sh: fallback server time and titles (task 4cb AC17, AC18; 
     expect(f.external_id).toBe(`${RUN}.1.1970-01-01T00:00:00Z`);
     const warn = "::warning::gate-report: no GitHub server time available; this failure gets the lowest order key";
     expect(r.stdout).toContain(warn);
-    expect(at4cb("scripts/gate-report.sh")).toContain(warn.replace("::warning::gate-report: ", ""));
+    // Task 4ia: "unchanged since 2ba244c" is checked in the pilot-only pilot-history-gate.test.ts.
   });
 
   const HINT = "The judge job gave no valid output: the reason is in the gate-run job's log of the linked run.";
@@ -1995,7 +1929,7 @@ describe("gate-report.sh: fallback server time and titles (task 4cb AC17, AC18; 
     const r = report4({ env });
     const f = ownVerdict(r, OPEN_ID, "failure", title, title === "gate-check: FAIL" ? 0 : 1);
     expect(f["output[summary]"]).not.toContain("gate-run");
-    expect(at4cb("scripts/gate-report.sh")).toContain(`"${title}"`.replace(/"gate did not run \(judge job: cancelled\)"/, 'gate did not run (judge job: $RESULT)'));
+    // Task 4ia: "unchanged since 2ba244c" is checked in the pilot-only pilot-history-gate.test.ts.
   });
 });
 

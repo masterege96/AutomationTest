@@ -1,0 +1,813 @@
+# Task 4i: package the framework as the template repository `agent-team-framework`
+
+| Field | Value |
+|-------|-------|
+| State | IN_PROGRESS (slice 4ia building: devops-cicd on `ci/4ia-genericise`, sub-brief `tasks/4ia/TASK_BRIEF.md`) |
+| Owner role | devops-cicd (build: export, bootstrap script, template-only files, workflow and script changes); qa-test (tests: `tests/integration/**`); security (design note before the build, then the gate); git-release (first publish to the template repo, with the person); product-spec (sub-briefs 4ia-4ie from this brief) |
+| Branch | one per slice (section "Slices"): `chore/4ia-template-ready`, `feat/4ib-template-export`, `ci/4ic-gate-private-repos`, `chore/4id-template-publish`, `feat/4ie-plugin-and-skills`. This brief itself: `docs/4i-template-packaging` |
+| Worktree | `../wt-4i<x>-<role>` per slice (e.g. `../wt-4ia-devops-cicd`, `../wt-4ia-qa-test`) |
+| Depends on | 4r (PR #36, main `df7e6f1`); the person's decision `tasks/decisions/2026-12-03-4i-framework-own-repo.md` |
+
+## Request
+
+1. `tasks/4/PLAN.md`, row **4i template packaging**: "New repo layout `agent-team-framework/` (or a `template`
+   branch): framework files only (ORCHESTRATOR, rules, roles, templates, scripts, workflows, tests of the framework),
+   pilot app stripped; `scripts/bootstrap-new-project.sh` copies it into a new repo and fills PROJECT_CONTEXT
+   placeholders; README with the Phase 0 checklist."
+2. `tasks/4/PLAN.md`, **4i additions (the person, 2026-11-26 20:00 UTC)**: Claude Code plugin (`.claude-plugin/` with
+   `marketplace.json` and `plugin.json`) for a one-line install; roles as skills (`name` / `description` frontmatter on
+   each role file, e.g. `/backend-dev`); role self-checks (small scripts next to the roles that use them, e.g. an RLS
+   checker for db-architect); gate limits (a "what this can't catch" note on each gate).
+3. The person's decision, 2026-12-03 14:41 UTC, "I will go with A" (a new separate repo, not a template branch), with
+   the repo name `agent-team-framework` chosen and the repo created on 2026-12-04
+   (`tasks/decisions/2026-12-03-4i-framework-own-repo.md`). Intended use: customers make their own repos from the
+   template and use their own Claude account or API key. The template carries no owner names, keys or project values;
+   the bootstrap script asks for them; the Phase 0 checklist walks a new owner through their own merge-gate GitHub App,
+   environment, secrets and settings.
+4. Step 5 (`tasks/4/PLAN.md`) starts from this template: a fresh project bootstrapped from it (the ERP-style dashboard).
+
+State of the new repo (read-only `gh api repos/masterege96/agent-team-framework`, 2026-12-04): exists, `private: true`,
+`is_template: true`, default branch `main`, empty (size 0). The Claude GitHub App has had access to it since
+2026-12-04 12:11Z. **Agents push nothing there until the person has set the `main` ruleset and the tag ruleset of Q5
+(F13, AC-G5)**. The person decided on 2026-12-04 to make the template repo public (Q1, D6;
+`tasks/decisions/2026-12-04-4i-template-public.md`), so its `main` can be protected without a paid plan; the switch
+to public happens at the 4id step, together with the rulesets. Slices 4ia-4ic don't need the
+new repo.
+
+## Goal
+
+A new owner clicks "Use this template" on `agent-team-framework`, runs `bash scripts/bootstrap-new-project.sh`, answers
+a few questions (no secrets), follows the README's Phase 0 checklist (their own merge-gate App, environments, secrets,
+branch protection, labels) and ends with `bash scripts/bootstrap-check.sh` passing and CI green on their first PR. The
+template is produced from AutomationTest by a repeatable export, so every later framework fix made (and gated) in
+AutomationTest can be re-exported. AutomationTest stays the pilot app and the only place framework changes are made.
+
+## Definitions (used by every AC)
+
+- **Framework file (F):** goes into the template byte-identical to AutomationTest.
+- **Genericise file (G):** belongs to the framework but holds owner names, repo names, App names or ids, Supabase
+  project values, pointers into the pilot's task history, or depends on pilot files or pilot git history. It goes into
+  the template only after it is made generic: preferably **in place in AutomationTest** (so the export copies it
+  byte-identical), otherwise by an explicit, listed substitution at export time.
+- **Pilot file (P):** the to-do app, its tests, the task history (`tasks/**`, `specs/**`), the filled
+  `PROJECT_CONTEXT.md`, `CHANGELOG.md`. Never goes into the template.
+- **Template-only file (T):** exists only in the template (README with the Phase 0 checklist, the template's own
+  CHANGELOG, an empty `tasks/` skeleton, the placeholder page of Q4, the version file). Its source lives in
+  AutomationTest under a protected path (AC-B3) and is excluded from AutomationTest's own app.
+- **Owner values (deny list):** `masterege96`, `AutomationTest`, `AutomationTests`, `automation-test`,
+  `automationtest-merge-gate`, `6043332`, matched case-insensitively, plus any value the person adds. The deny list
+  lives in AutomationTest only and is itself never exported.
+- **Export (security F1):** a command that takes a commit id, resolves it with `git rev-parse --verify <id>^{commit}`,
+  and writes a clean tree built **only from git objects of that commit** (`git ls-tree -r -z` and `git cat-file blob`):
+  never the working tree, the index, untracked or ignored files, `git archive`, checkout filters or attributes. The
+  classification, substitution list, deny list and T sources are read from the same commit. Output contains no `.git`
+  of AutomationTest, no timestamp, host name, user name or absolute path. It contains only F, made-generic G and T
+  files.
+- **Shape scan (F3):** a scan of the exported tree for identifying values by their shape rather than by name (project
+  refs, Supabase and Vercel hosts, e-mail addresses, `github.com/<owner>/` paths, Claude session links), with a
+  reviewed allowlist. **Hashed deny entries (F3):** SHA-256 of values that must not be written in AutomationTest
+  either; the export compares every token of the same shape against them. The allowlists and hashed entries are
+  protected files (AC-B3).
+- **Exported tree:** the output of one export. **Template repo:** `masterege96/agent-team-framework`.
+- **History-pinned test:** a test that reads a fixed AutomationTest commit (`git show 2ba244c:...`, `491996d`,
+  `5c3aa7e`), a pilot task file (`tasks/<id>/...`, a pilot decision file) or asserts what one past task's branch
+  changed. It can't pass in a repo with a fresh history.
+- **User-facing text:** anything a script or workflow prints (`echo`, `bad`/`fail`/`skip` messages, `::error::`
+  lines, fix hints) and every Markdown file outside `tasks/` and `specs/`. Comments in scripts, workflows and tests are
+  not user-facing (see Q6).
+
+## Inventory (AutomationTest at `df7e6f1`, 256 tracked files)
+
+Built by listing `git ls-files` and reading or grepping each file (owner values, task and spec citations, pilot file
+references, fixed commit shas in tests). Counts: **F 45, G 22, P 189.**
+
+### Framework, exported unchanged (F, 45)
+
+| Path | Note |
+|------|------|
+| `.env.example`, `.gitattributes`, `.gitignore`, `.npmrc`, `.nvmrc`, `tsconfig.json`, `eslint.config.mjs`, `vitest.config.ts` | Generic. `vitest.config.ts` holds the 4g lock guard. |
+| `AGENTS.md` | Next.js agent block; goes with the placeholder app (Q4). P if Q4 is "no app". |
+| `.github/workflows/ci.yml`, `.github/workflows/drift.yml` | No project values; secret names only (`SUPABASE_DRIFT_DB_URL`). Comments cite tasks (Q6). |
+| `roles/README.md`, `roles/backend-dev.md`, `roles/code-reviewer.md`, `roles/db-builder.md`, `roles/frontend-dev.md`, `roles/git-release.md`, `roles/product-spec.md` | Generic; ownership map uses the default Next.js layout (`app/`, `lib/`). Lesson ids like `(L14)` are tags, not paths. |
+| `rules/AGENT_RULES.md`, `rules/database-and-deploy.md`, `rules/security-baseline.md` | Generic. |
+| `scripts/board.sh`, `scripts/lessons.sh`, `scripts/db-lock.sh`, `scripts/gate-check.sh`, `scripts/gate-report.sh`, `scripts/prod-auth.mjs`, `scripts/ci/drift-judge.sh`, `scripts/ci/drift-url-check.sh`, `scripts/ci/install-gitleaks.sh` | No owner values in output. Headers cite pilot tasks (Q6); `gate-check.sh`'s header is pinned by tests (e.g. the 4ea decision path, "step P6b of tasks/4cb/TASK_BRIEF.md"), so it is exported as is. `board.sh`/`lessons.sh` exit 2 without a `tasks/` dir (AC-B6). |
+| `supabase/.gitignore`, `supabase/production/drift-role.sql` | Generic; the person runs `drift-role.sql` once in their own project. |
+| `supabase/migrations/20261125104017_init.sql`, `..._default_privileges_baseline.sql`, `..._function_privileges.sql` | Security baseline (least privilege on future objects). Comments cite the pilot incident; content is generic. Merged migrations are never edited (AGENT_RULES 19). |
+| `supabase/templates/magic_link.html`, `supabase/templates/confirmation.html` | Generic "Enter this code to sign in" emails used by `config.toml`. |
+| `supabase/tests/00_bootstrap_test.sql`, `01_default_privileges_test.sql`, `02_function_privileges_test.sql` | Test the baseline migrations and RLS-on-every-table (row 14). |
+| `templates/TASK_BRIEF.md` | Generic. |
+| `tests/integration/auth-config.test.ts`, `drift-workflow.test.ts`, `gate-check.test.ts`, `gate-yml.ts` | Read exported files only, fixtures in temp dirs, no fixed commit. |
+
+### Framework, needs genericising (G, 22)
+
+| Path | What is pilot-specific | Made generic how (default) |
+|------|------------------------|----------------------------|
+| `ORCHESTRATOR.md` | 3a names `automationtest-merge-gate` and app id `6043332` (twice); points to `tasks/lessons.md` L11, `tasks/4r/lessons.md`, `specs/4ca/`, `specs/4cb/`. | In place: "your merge-gate App (its id is the `merge-gate` environment variable `GATE_APP_ID`)"; history pointers moved to a note that names the source repo's history without owner values, or dropped (Q6). |
+| `templates/PROJECT_CONTEXT.md` | Behind the pilot's filled file: no `db-lock.sh` command forms (4r), no test runner / lint rows, no `SUPABASE_DRIFT_DB_URL` or `MAILPIT_URL` rows, no "Done gate (CI only)" / "Phase 0 gate" rows; placeholders are blanks, not machine-fillable. | In place: same structure as the pilot's `PROJECT_CONTEXT.md` with every project value a named placeholder the bootstrap fills (AC-C3); the template's root `PROJECT_CONTEXT.md` is this file. |
+| `.github/workflows/gate.yml` | `::error::` texts say "step P3" (a step of `tasks/4ca/TASK_BRIEF.md`). The PR-head fetch has no credentials and "works because the repo is public": in a **private** repo (the template and most customer repos) the gate stays red forever. | Slice 4ic (security design first). Messages point to the README Phase 0 checklist. |
+| `.github/pull_request_template.md` | Example title "feat: add todo list"; "Paste the last line of `bash scripts/verify.sh`" (since 4r: CI's `verify` run). | In place. |
+| `scripts/bootstrap-check.sh` | Fix hints name the App `automationtest-merge-gate` and "step P3/P5 in tasks/4ca/TASK_BRIEF.md"; the S19 accepted-risk block reads the pilot decision `2026-11-25-4d-...` (absent in the template: then plain FAIL, which is correct). | In place: hints point to the README checklist steps; S19 code may stay (fails closed without the file). |
+| `scripts/verify.sh` | Three fix hints cite `tasks/lessons.md L5` (the archive isn't exported). | In place: hints say what to do without the archive path (or cite `rules/`/`roles/qa-test.md`). |
+| `roles/db-architect.md` | Example `supabase/tests/03_todos_test.sql` (pilot file). | In place: describe the example, or point to a framework test. |
+| `roles/devops-cicd.md` | Rule 6 names pilot tests `tests/e2e/csp.spec.ts`, `tests/e2e/abuse/row1-...spec.ts` and "task 3: sections 6, 3.5, 3.7". | In place: "the project's CSP e2e tests and proxy-bypass suite (listed in `PROJECT_CONTEXT.md`)". `drift-workflow.test.ts` pins only item 5 (`drift.yml`), not rule 6. |
+| `roles/qa-test.md` | "tasks/lessons.md L5". "Done when" text is pinned by `verify-fixes.test.ts` AC24. | In place, keeping AC24's pinned text or moving the pin with it. |
+| `roles/security.md` | "task 3 example: `specs/3/threat-model.md` section 4". | In place. |
+| `package.json`, `package-lock.json` | `"name": "automation-test"`; app dependencies of the pilot (`@supabase/ssr`, `zod`, ...). | Export substitution of `name` to a placeholder the bootstrap fills; dependency set per Q4 (devops-cicd lists it; any removal regenerates the lockfile with the pinned npm). |
+| `next.config.ts` | Baseline security headers (row 11, framework) plus pilot comments and `cacheComponents: false` that exists only for the pilot's nonce CSP in `proxy.ts`. | Template version keeps the headers; CSP stays the project's job (security, per project). |
+| `playwright.config.ts` | Lock guard (framework, 4g) plus the pilot's e2e setup (`MAILPIT_URL` required, comments on task 3 suites). | Keep the guard and the generic web-server setup; `MAILPIT_URL` only if a test needs it. |
+| `supabase/config.toml` | `project_id = "AutomationTest"`; the rest is the baseline auth config (row 9, tested by `auth-config.test.ts`) and the 554xx port block. | Export substitution of `project_id` to a placeholder the bootstrap fills (slug of the project name). |
+| `supabase/production/auth.json` | `expected` values are what the pilot's production held after the 2b checklist runs; `source` fields cite pilot runs. A new project's production starts at Supabase defaults, so `prod-auth.mjs` would refuse. | devops-cicd with security (F16): template `expected` = a new hosted project's defaults, each with `source` = a public doc URL or "new project, read <date>" (no pilot run cited); `target` values, `managed` keys and `ALLOWED_KEYS` in `prod-auth.mjs` byte-identical to AutomationTest; each target that needs a paid Supabase plan is named in the README with its source and date. README: on "REFUSED", record what production shows through a PR with a decision file; never loosen a target or `ALLOWED_KEYS` to make it pass. |
+| `tests/integration/db-lock.test.ts` | Runs the pilot test `tests/integration/cookie-options.test.ts` to prove the Vitest guard (AC23). | In place: use a framework test file or a fixture. |
+| `tests/integration/gate-app.test.ts` | History-pinned: `git show 2ba244c:...` and `git diff 2ba244c -- ...`. | Split: history-pinned parts move to a pilot-only test file (not exported); the rest exported. |
+| `tests/integration/gate-spoof.test.ts` | History-pinned: `491996d`, `2ba244c`. | Same split. |
+| `tests/integration/verify-fixes.test.ts` | Reads the pilot decision `tasks/decisions/2026-11-25-4d-supabase-secrets-accepted-until-step4.md`; history-pinned `491996d`, `2ba244c`; pins `bootstrap-check.sh` hint text naming `tasks/4ca/TASK_BRIEF.md`. | Decision text as an inline fixture; history-pinned parts split out; pinned hint moves with the new text. |
+| `tests/integration/task-scripts.test.ts` | AC5 and AC9 run `board.sh`/`lessons.sh` on the pilot's own `tasks/`; AC10 diffs the archives against `5c3aa7e` (skips without it). | AC5/AC9/AC10 move to the pilot-only file; the fixture tests are exported. |
+| `tests/integration/prod-auth.test.ts` | AC2 pins the pilot's 16 `expected` values; AC1's branch check fails on **any** later branch that adds a migration, DB test or `config.toml` change (also a latent bug in AutomationTest itself, e.g. for step 5 work). | Value pins follow the template's `auth.json`; the branch-diff check moves to the pilot-only file (or is fixed for both). |
+
+### Pilot, stays out (P, 189)
+
+| Path | Count |
+|------|-------|
+| `tasks/**` (briefs, lessons, decisions, `tasks/lessons.md` and `tasks/decisions.md` archives, incidents, `tasks/4/PLAN.md`) | 53 |
+| `specs/**` (threat models, schemas, gate reports, post-deploy) | 67 |
+| App code: `app/**` (9), `components/**` (5), `lib/**` (20, incl. colocated unit tests), `public/**` (5), `types/database.ts`, `proxy.ts` | 41 |
+| `tests/e2e/**` (journeys, abuse tests, support helpers incl. Mailpit/auth helpers) | 20 |
+| `tests/integration/app-code-static.test.ts`, `cookie-options.test.ts`, `csp.test.ts`, `security-headers.test.ts` | 4 |
+| `supabase/migrations/20261125165117_create_todos.sql`, `supabase/tests/03_todos_test.sql` | 2 |
+| `PROJECT_CONTEXT.md` (filled), `CHANGELOG.md` (pilot release history, links to the pilot repo) | 2 |
+
+### Tricky files (why they need care)
+
+- **`gate.yml` on private repos:** the PR-head fetch is unauthenticated. Customers may keep their copies private (the
+  template repo itself becomes public in 4id), so as is the gate can never pass there. Slice 4ic.
+- **History-pinned tests** (`gate-app`, `gate-spoof`, `verify-fixes`, `task-scripts`, `prod-auth` AC1/AC2): fail or
+  throw in a fresh history. They stay valid in AutomationTest, so they are split, not deleted (AGENT_RULES 21).
+- **`db-lock.test.ts`** depends on a pilot test file.
+- **`verify.sh` with no app:** it requires `typecheck`, `lint`, `test`, `build` scripts and FAILs when the build writes
+  no client bundle (L27 fix). With the pilot app stripped and nothing in its place, CI's `verify` is red (Q4).
+- **`verify.sh` scope check and the template repo's own PRs:** CI needs `tasks/<id>/TASK_BRIEF.md` for the branch, and
+  the template has no task history (Q5).
+- **`board.sh` / `lessons.sh`** exit 2 when there is no `tasks/` dir: the template needs a `tasks/` skeleton.
+- **`supabase/production/auth.json`** values are the pilot's production state, not a new project's.
+- **Owner values in history:** AutomationTest's git history holds owner names and pilot work; the template must start
+  from a fresh history.
+
+## How the template is produced (behaviour, not design)
+
+1. **One source of truth.** Framework changes are made, reviewed and gated in AutomationTest only. The template repo is
+   never edited by hand, except the person's settings. Any commit on the template's `main` whose tree doesn't match an
+   AutomationTest export (AC-G4) is an incident: stop publishing, treat customers who copied since then as affected
+   (D5) (F14).
+2. **Classified, fail closed.** Every tracked file of AutomationTest is listed in exactly one class (F, G with its
+   substitution, P, or the source of a T file). An export of a commit with an unlisted tracked file stops with the
+   list of unlisted files and writes nothing, so every new file must be classified in the PR that adds it. The export
+   reads git objects of the named commit only, never the checkout (F1), and refuses symlinks, submodules, `..` or
+   absolute entries and duplicate output paths (F2).
+3. **Repeatable.** Export of the same AutomationTest commit twice gives byte-identical trees. The exported tree has a
+   version file naming the template version and the AutomationTest commit sha it came from (no repo or owner name).
+   The export prints the git tree id of the exported tree (F5).
+4. **Fresh history.** The template repo gets new commits made from exported trees; it never receives AutomationTest's
+   history or objects.
+5. **Checked before it leaves.** After writing the tree, the export checks it: deny list, shape scan and hashed
+   entries 0 hits (all files, file names and binaries included), gitleaks with the export's own config clean, only
+   allowlisted binaries, lockfile `resolved` URLs on the npm registry with `integrity`, no `tasks/**` except the
+   skeleton, no `specs/**`, no P path, no unfilled substitution marker (F3, F4). Any failure: non-zero exit, the
+   output dir is removed.
+6. **Proven in AutomationTest's CI.** A CI job in AutomationTest exports the PR head into a temp dir and runs, in that
+   tree: the export checks, the framework tests (Vitest, the exported `tests/integration/**`), the DB tests, and a
+   non-interactive bootstrap dry run. A red job means the framework change breaks the template.
+7. **Published by a person-approved PR in the template repo** (4id; Q5), whose tree id is checked against a fresh
+   export of an AutomationTest `main` commit before the person merges (provenance, AC-G4). Nothing used for publishing
+   is downloaded from a CI run.
+
+## Acceptance criteria
+
+Given/When/Then; each names an observable result. Sections A-E are the slices (one PR each; section "Slices").
+
+### A. Template-ready in place (slice 4ia; AutomationTest stays green)
+
+- [ ] **AC-A1 (owner values in user-facing text):** Given the F and G files at the 4ia head, When `git grep -i` runs
+  for each deny-list value over them (excluding comments in scripts, workflows and tests per Q6), Then there are 0 hits
+  in user-facing text. Except `package.json`, `package-lock.json`, `supabase/config.toml`, whose values are replaced at
+  export (AC-B4).
+- [ ] **AC-A2 (no dangling pointers in user-facing text):** Given the F and G files, When every repo-relative path
+  cited in user-facing text is listed, Then each one is a framework or template-only path, or a pattern
+  (`tasks/<id>/...`); none is a P path (e.g. no `tasks/4ca/TASK_BRIEF.md`, `tasks/lessons.md L5`,
+  `supabase/tests/03_todos_test.sql`, `tests/e2e/csp.spec.ts`).
+- [ ] **AC-A3 (bootstrap-check hints):** Given branch protection pins `merge-gate` to GitHub Actions (15368), any
+  source, or no `merge-gate`, or the `merge-gate` environment is missing, When `bootstrap-check.sh` runs with a stub
+  `gh`, Then the FAIL line's fix names the README's Phase 0 checklist step and "your merge-gate App", and no App name,
+  app id or pilot task path.
+- [ ] **AC-A4 (tests split, nothing weakened):** Given AutomationTest, When CI runs, Then every test that ran before
+  4ia still runs and passes in AutomationTest (same count or more; history-pinned tests live in pilot-only files), and
+  the framework test files list (AC-B9) contains no history-pinned test.
+- [ ] **AC-A5 (no pilot file needed by framework tests):** Given a checkout with every P path deleted (and `tasks/`
+  reduced to the skeleton), When the framework test files run, Then none fails because a P file or a fixed pilot commit
+  is missing.
+- [ ] **AC-A6 (PROJECT_CONTEXT template):** Given `templates/PROJECT_CONTEXT.md`, Then it has every section and row of
+  the pilot's filled `PROJECT_CONTEXT.md` (Commands in the `db-lock.sh run` form from 4r, "Done gate (GitHub CI only)",
+  "Phase 0 gate", Environment variables incl. `SUPABASE_DRIFT_DB_URL`), and every project value is a named placeholder
+  from one documented list; it contains no deny-list value and no value of the pilot.
+- [ ] **AC-A7 (prod-auth latent bug):** Given a branch that adds a migration (fixture or real), When
+  `prod-auth.test.ts` runs, Then it doesn't fail for that reason.
+- [ ] **AC-A8 (bootstrap-check covers a customer's whole Phase 0; F11):** With a stub `gh`, `bootstrap-check.sh`
+  FAILs when (a) branch protection on `main` has `enforce_admins` off, allows force-pushes or deletions, or lacks any of
+  `verify`, `db-check`, `secrets` with app id 15368; (b) the repo's default workflow token permission is not `read` or
+  Actions may approve pull requests (`GET repos/{o}/{r}/actions/permissions/workflow`); (c) any repository secret or
+  any organization secret visible to the repo (`GET repos/{o}/{r}/actions/organization-secrets`) is named `GATE_APP_*`
+  or `SUPABASE_*`; (d) in full (non-offline) mode, the `merge-gate` environment, its branch policy, `GATE_APP_ID` or
+  the `production` environment can't be read (today these SKIP and the run can still PASS). Each FAIL's fix names the
+  README Phase 0 step. The pilot's own settings pass. This changes bootstrap-check's behaviour in AutomationTest too;
+  the pilot is set up this way per ORCHESTRATOR 3a, so it should stay green; devops-cicd confirms before merge (the
+  S19 accepted-risk handling of the pilot's repo-level `SUPABASE_*` secrets stays as it is while its decision is open).
+
+### B. Export (slice 4ib)
+
+- [ ] **AC-B1 (fail closed on unlisted files):** Given an AutomationTest commit with one tracked file that is in no
+  class, When the export runs, Then it exits non-zero, names that file, and writes no tree. The export also exits
+  non-zero and writes no tree when the commit has a tree entry with mode other than `100644`/`100755` (symlink,
+  submodule), or when a classification, substitution or T entry names an absolute path, a path containing `..`, or an
+  output path already produced by another entry. The output directory must not exist or be empty; on any failure it
+  is removed. Exit codes and messages are in the devops-cicd contract; messages name the path, never a file's content
+  (F2).
+- [ ] **AC-B2 (only F, G, T):** Given a fully classified commit, When the export runs, Then the exported tree's file
+  list equals F + G + T exactly (compared with the classification), and contains no `.git` of AutomationTest.
+  Negative control (F1): an untracked `.env.local`, a file under `supabase/.temp/` and an uncommitted edit to an F file
+  in the checkout are all absent from the exported tree, and a file with `$Format:%an$` is exported verbatim.
+- [ ] **AC-B3 (protected):** Given the export script, its classification list, the deny list and every T source file,
+  Then each sits under a path `scripts/gate-check.sh` treats as protected (today's list, or the list extended in this
+  slice), so a change to any of them needs the person's `framework-change-approved` label. The shape-scan allowlist,
+  the hashed deny entries, the gitleaks config of the export and the binary allowlist are included. Prefer placing the
+  export script and lists under `scripts/` and the T sources under `templates/` (both already protected). If a new root
+  such as `packaging/` is used, the same PR adds it to `PROTECTED_SPEC` in `scripts/gate-check.sh` and a test proves a
+  change there without the label FAILs (F15).
+- [ ] **AC-B4 (substitutions):** Given the exported tree, Then `package.json`/`package-lock.json` `name` and
+  `supabase/config.toml` `project_id` hold the bootstrap placeholders, the root `PROJECT_CONTEXT.md` is
+  `templates/PROJECT_CONTEXT.md`, and no other G file differs from AutomationTest except by a substitution listed in
+  the classification.
+- [ ] **AC-B5 (deny list, shape scan, secrets, binaries, lockfile; F3, F4):** Given the exported tree, When the
+  export's checks run, Then (a) the deny list has 0 hits over contents and file names, case-insensitive, binary files
+  included; (b) the shape scan has 0 hits: `[a-z]{20}` tokens not on its reviewed allowlist,
+  `*.supabase.co`/`*.supabase.com` hosts other than `api.supabase.com` and `<ref>` placeholders, `*.vercel.app`
+  hosts, e-mail addresses outside the example/placeholder domains, `github.com/<owner>/` paths outside its allowlist,
+  `claude.ai/code/session` links; (c) hashed deny entries (SHA-256 of values that must not be published in
+  AutomationTest) match no token of the same shape; (d) `gitleaks` in directory mode over the tree with the export's
+  own config (default rules, no allowlist, any `.gitleaks.toml` in the tree ignored) finds nothing; (e) no non-text
+  file except those on a reviewed allowlist with their blob hash; (f) every `resolved` in the exported
+  `package-lock.json` starts with `https://registry.npmjs.org/` and has an `integrity` field. Negative controls, each
+  making the export exit non-zero: a planted `AutomationTest` in a comment, `Master Ege96` in mixed case in a file
+  name, a planted fake key, a planted 20-letter ref, a planted `x@gmail.com`, a planted `.gitleaks.toml` with an
+  allowlist that would mute the fake key, an unlisted binary, a non-npm `resolved`.
+- [ ] **AC-B6 (tasks skeleton):** Given the exported tree, Then `tasks/` exists with only the skeleton (e.g. a short
+  README, an empty `decisions/`), there is no `specs/` content, and `bash scripts/board.sh` and
+  `bash scripts/lessons.sh` exit 0 there.
+- [ ] **AC-B7 (repeatable):** Given the same AutomationTest commit, When the export runs twice into two dirs, Then the
+  trees are byte-identical (`diff -r` empty), and the version file names the template version and the source commit
+  sha (and nothing else identifying), and the export prints the git tree id of the exported tree, the same on every
+  run (F5).
+- [ ] **AC-B8 (README):** Given the exported tree, Then `README.md` exists with: what the framework is, the stack it
+  assumes, the "Phase 0 checklist" (AC-D1), "Running tests" (CI only, `db-lock.sh` locally, per ORCHESTRATOR 3b), and
+  the open points written for a customer: their own copy's visibility, the paid GitHub plan a **private** copy needs
+  for branch protection and environments (Q2), and the license (Q3); and a "Where to copy from" line: copy only from
+  the canonical template repo; the version file names the source commit, so a copy can be compared with the source
+  (R7; G4).
+- [ ] **AC-B9 (framework tests in the template):** Given the exported tree after `npm ci`, When the framework test
+  files run through `bash scripts/db-lock.sh run -- npx vitest run <files>` and `npx supabase test db`, Then all pass
+  with 0 failures; the files are exactly the exported `tests/integration/**` plus `supabase/tests/**`.
+- [ ] **AC-B10 (CI job in AutomationTest):** Given a PR in AutomationTest, When CI runs, Then a job (name chosen by
+  devops-cicd, within the rules below) runs
+  the export of the PR head and AC-B2, B5, B6, B9 and a non-interactive bootstrap dry run (AC-C) in the exported tree,
+  and is red if any fails. It is triggered by `pull_request` only (never `pull_request_target`, `workflow_run` or
+  `push` of a non-main branch), declares `permissions: contents: read` at the workflow level, declares no
+  `environment:`, references no secret, uploads no artifact, writes the exported tree under `$RUNNER_TEMP`, and its job
+  id and name are none of `verify`, `db-check`, `secrets`, `merge-gate`, `gate`, `gate-run`, `gate-open`,
+  `gate-report` (F6).
+- [ ] **AC-B11 (verify.sh green in the template):** Given the exported tree pushed to a throwaway repo (or the CI job
+  of AC-B10 running `verify.sh` there on a task branch with a brief), Then `verify.sh` ends `PASS` with the placeholder
+  app of Q4 (build writes a client bundle; the bundle scan runs and passes).
+
+### C. `scripts/bootstrap-new-project.sh` (slice 4ib)
+
+- [ ] **AC-C1 (asks, never for secrets):** Given a repo made from the template, When the owner runs
+  `bash scripts/bootstrap-new-project.sh`, Then it asks only for: project name; what it does (2 sentences); GitHub repo
+  `owner/name` (default from `git remote get-url origin`); hosting type (Supabase-hosted / self-hosted Supabase / plain
+  Postgres); production URL or "not decided"; deploy path (Supabase GitHub integration / CI job); optional Supabase
+  project display name and region. It never asks for a key, token, password, connection string, project ref, App id or
+  private key, and its prompt text says so. The `owner/name` default is parsed from `git remote get-url origin` (local
+  only) as GitHub `owner/name`; userinfo is stripped and never printed or written; if the URL holds userinfo the script
+  warns "your git remote URL holds a credential: remove it" without the value. A URL answer must be
+  `https://<host>[/<path>]` with no userinfo, query or fragment (F10).
+- [ ] **AC-C2 (refuses secret-shaped answers):** Given an answer that looks like a secret (patterns at least
+  `verify.sh`'s basic scan plus `ghp_`, `gho_`, `ghs_`, `ghu_`, `github_pat_`, `sb_secret_`, `sbp_`, `sk-ant-`,
+  `sk_live_`, `sk-`, `AKIA`, `-----BEGIN`, `xox[abpr]-`, `AIza`, a JWT `eyJ...`, a URL with userinfo
+  (`scheme://user:pass@`), any `postgres://`/`postgresql://` URL, a 20-lowercase-letter token (Supabase project ref),
+  and any run of 32 or more characters with no space from `[A-Za-z0-9+/=_-]`; F10), When it is entered, Then the script refuses it with a message
+  that names the kind (never echoes the value) and asks again (or exits 1 in non-interactive mode); nothing is written.
+- [ ] **AC-C3 (fills placeholders):** Given valid answers, When the script finishes, Then `PROJECT_CONTEXT.md` has no
+  placeholder left, `package.json`/`package-lock.json` `name` and `supabase/config.toml` `project_id` hold the slug of
+  the project name, and no other file changed (`git status` lists only these, plus removed template-only files of Q5).
+  Free-text answers are written only into `PROJECT_CONTEXT.md`; `package.json`, `package-lock.json` and `config.toml`
+  receive only the slug, which matches `^[a-z][a-z0-9-]{0,38}[a-z0-9]$`. Replacement is a single pass; an answer
+  containing the placeholder syntax is refused. All files are written all-or-nothing (temp file + rename); a failure
+  leaves every file unchanged. A target that is not a regular file inside the repo (symlink, missing) stops the script
+  with exit 1 (F10).
+- [ ] **AC-C4 (stores nothing secret, touches nothing remote):** Given any run, Then the script writes no `.env*`
+  file, reads no `.env*` file, makes no network call (no `gh`, `curl`, `supabase` remote command), and doesn't commit
+  or push. Test (F10): run with a `PATH` whose `gh`, `curl`, `wget`, `npm`, `npx`, `supabase`, `ssh`, `nc` stubs and a
+  `git` wrapper record calls: 0 calls of the stubs, and `git` called only with `remote get-url`, `rev-parse`, `status`
+  or `diff` (no `push`, `fetch`, `pull`, `clone`, `ls-remote`, `commit`). The script sources no repository file and
+  uses no `eval`.
+- [ ] **AC-C5 (no overwrite):** Given a `PROJECT_CONTEXT.md` with no placeholders left, When the script runs again,
+  Then it exits 1 with "already bootstrapped" and changes nothing.
+- [ ] **AC-C6 (non-interactive):** Given every answer as flags or env vars, When run with no TTY, Then it behaves as
+  AC-C3 (used by AC-B10); a missing required answer exits 2 with usage.
+- [ ] **AC-C7 (bad input):** Given an empty name, a name with a newline or a control character, a value with `\r`, a
+  NUL, U+2028/U+2029 or a bidi control character, an `owner/name` not matching GitHub's format, or a value over 200
+  characters, Then it is refused as in AC-C2. Negative control: an answer `{{PROJECT_SLUG}}` (or whatever placeholder
+  syntax is chosen) is refused (F10). Values are written as
+  literal text (no shell or sed interpretation: a name like `$(touch x)` or `a/b&c` ends up verbatim and creates no
+  file).
+- [ ] **AC-C8 (next steps):** Given a successful run, Then the last lines print the README Phase 0 checklist heading
+  and the next command (`bash scripts/bootstrap-check.sh`).
+
+### D. README Phase 0 checklist (slice 4ib; content checked by reading)
+
+- [ ] **AC-D1:** The checklist lists, in order, each step marked **(you)** when only the owner can do it, with where in
+  GitHub/Supabase it is done and how to check it:
+  1. Make the repo from the template under a **personal account** (an organization-owned repo can't approve a
+     protected change yet: D2, AC-E7); visibility; the plan note of Q2. Don't tick "Include all branches".
+  2. Local tools: pinned Node/npm, Docker, `npm ci`; Git Bash on Windows.
+  3. Run `bash scripts/bootstrap-new-project.sh`; review; commit; push `main`.
+  4. **(you)** Create your own merge-gate GitHub App (the 4ca P1 settings, generic: Checks read/write, Metadata read,
+     webhook off, no events, installable only on your account), install it on this repo only. The App is used for
+     nothing else: not the Claude GitHub App, not any App an agent or another tool holds a key for. Its only
+     permission is Checks read/write (+ Metadata read).
+  5. **(you)** Environment `merge-gate`: deployment branches exactly `main`; variable `GATE_APP_ID`; secret
+     `GATE_APP_PRIVATE_KEY` from the key file (non-synced folder, delete the file afterwards, exactly one key).
+     Create the environment and set "Selected branches and tags: main" **before** adding the secret. GitHub creates an
+     environment automatically the first time a workflow names it, with all branches allowed: if `merge-gate` or
+     `production` already exists, fix its branches first. Never store `GATE_APP_PRIVATE_KEY` or any `SUPABASE_*`
+     value as a repository or organization secret. On a free plan with a private repo there are no environments: stop
+     here (Q2).
+  6. **(you)** Your Supabase project; deploy path (GitHub integration or CI job); Environment `production` (main only)
+     with `SUPABASE_DRIFT_DB_URL`; run `supabase/production/drift-role.sql` once in your SQL editor; production auth
+     settings with `node scripts/prod-auth.mjs` (check, then apply).
+  7. **(you)** Branch protection on `main`: PR required, 0 approvals, required checks `verify`, `db-check`, `secrets`
+     (GitHub Actions) and `merge-gate` pinned to **your App by name** (never "Any source"), "Do not allow bypassing"
+     on, force pushes and deletion blocked. Note: the App appears in the source list only after it posted a check, so
+     open one throwaway PR first. And in Settings > Actions > General: Workflow permissions "Read repository
+     contents", "Allow GitHub Actions to create and approve pull requests" off; "Allow forking" off for a private repo.
+  8. **(you)** Labels: `framework-change-approved`, `destructive-approved`, `drift`.
+  9. **(you)** Give your Claude account or Claude Code (GitHub App) access to this repo; your own Claude account or API
+     key is configured in Claude, never in a repo file.
+     Note: if Claude (or any tool) acts with your GitHub identity, it can add `framework-change-approved` as you, and
+     the gate counts it. Only you add that label; don't let an agent do it.
+  10. `bash scripts/bootstrap-check.sh` ends `PASS`; then the first task.
+  Plus the key-compromise runbook (4ca P8, generic) and the merge rule (4ca P9, generic).
+- [ ] **AC-D2:** The README holds no deny-list value, no secret value, and no step that asks to paste a secret into a
+  file, chat, issue or brief.
+
+### E. gate.yml in private repos (slice 4ic; security design note first)
+
+- [ ] **AC-E1:** Given a private repo with the gate set up, When a PR is opened, Then `gate-run` fetches the PR head and
+  judges it (PASS or FAIL by `gate-check.sh`), instead of failing at the fetch.
+- [ ] **AC-E2 (F8):** The fetch uses the `gate-run` job's own `GITHUB_TOKEN` (job permissions unchanged:
+  `contents: read`, `pull-requests: read`); no new secret, variable or environment. Only the step "Fetch PR head"
+  receives it, through `env:` under a name git and gh don't read by themselves; git gets it from a credential helper
+  given with `-c` on that one `git fetch` command, scoped to `$GITHUB_SERVER_URL`, preceded by `-c credential.helper=`;
+  the token never appears in a command-line argument, a file, `.git/config`, base64 form or output. The fetch passes
+  `--no-tags --no-recurse-submodules`; the step sets `GIT_TERMINAL_PROMPT=0` and no `GIT_TRACE*`/`GIT_CURL_VERBOSE`/
+  `set -x`. `persist-credentials: false` stays; no PR code is checked out or run (the existing 4b/4c/4ca/4cb static
+  tests still pass, updated only where the fetch step changes).
+- [ ] **AC-E3 (F8):** The fetch step has one code path for public and private repos: `gate.yml` contains no
+  `repository.private` or `visibility` expression (static test), and a public-repo fixture/static test shows the same
+  command.
+- [ ] **AC-E4:** The `::error::` texts name the README Phase 0 checklist step instead of "step P3".
+- [ ] **AC-E5 (F8):** A step after the fetch, with no token, fails the job if the repo's git config holds any
+  `credential.*` or `http.*extraheader` entry, or `remote.origin.url` contains `@`. Static tests: no step other than
+  the fetch step has `github.token` or `secrets.*` in its `env:` in `gate-run` except the existing "Read label time and
+  push times" step; the `Gate` step has none; `PR` is matched against `^[1-9][0-9]*$` before use. Fixture: a
+  private-style remote requiring auth (local `git http-backend` or a stub) fetches with the helper and leaves no
+  credential in `.git/config`.
+- [ ] **AC-E6 (F8; live, AC-G3 (b)):** In a private throwaway repo, a PR's `gate-run` log shows the fetch succeeding
+  and contains no token, and `gate-check.sh` judges the PR.
+- [ ] **AC-E7 (F9):** For an organization-owned repo, `bootstrap-check.sh` prints a FAIL line "merge-gate label
+  approval needs a personal-account repo (owner is an organization)" until decision D2 is made, and the README's Phase
+  0 step 1 says the same.
+
+### F. Plugin, skills, self-checks, gate limits (slice 4ie; the person's 2026-11-26 additions)
+
+- [ ] **AC-F1 (plugin):** Given the template repo, When a user adds it as a Claude Code plugin marketplace and installs
+  the plugin with one command (documented in the README), Then the roles are available.
+- [ ] **AC-F2 (roles as skills):** Given each `roles/*.md` (except `README.md`), Then it starts with frontmatter `name`
+  (the role name) and `description` (one line: when to use it), and `/backend-dev` (etc.) loads that role in Claude
+  Code. The existing tests that read role files still pass.
+- [ ] **AC-F3 (self-checks):** Given db-architect's self-check (at least the RLS checker), When run against a migration
+  that creates a table in an exposed schema without RLS or without explicit grants, Then it exits non-zero and names
+  the table; on the framework's own migrations it exits 0. Other self-checks: listed in the 4ie sub-brief.
+- [ ] **AC-F4 (gate limits):** Given each gate (verify.sh secret scan, client-bundle scan, destructive scan, SQL lint,
+  gate-check spoof rules, the App check, drift check, bootstrap-check), Then a "What this can't catch" note exists
+  (README section or next to the gate) naming at least one concrete limit each.
+- [ ] **AC-F5 (F15):** The plugin (`.claude-plugin/**`) ships skills only: `plugin.json` / `marketplace.json` declare
+  no hooks, MCP servers or commands that run shell code (static test on the keys). Self-check scripts make no network
+  call and write no file outside a temp dir (stub test as AC-C4). `.claude-plugin/**` is added to gate-check's
+  protected paths in the 4ie PR (with its test) or the files live under an already protected path.
+
+### G. Publish and dry run (slice 4id; git-release with the person; needs the repo public and the rulesets of Q5 first)
+
+- [ ] **AC-G1:** Given the rulesets of AC-G5, When the first export is published, Then the template repo's `main`
+  holds the exported tree of a named AutomationTest commit (version file), with a history that contains no
+  AutomationTest commit (`git log` of the template shows only template commits); deny list and shape scan 0 hits over
+  every commit's tree and message in the template repo; commit messages carry no `Claude-Session` or other session
+  link; the author/committer identity is the publisher's GitHub identity (D3) (F7).
+- [ ] **AC-G2:** Given the template repo, Then its CI (`verify`, `db-check`, `secrets`) is green on the publish PR.
+- [ ] **AC-G3:** (a) Given a **public** throwaway repo made from the template by the person, When the README checklist
+  is followed, Then `bootstrap-check.sh` ends `PASS` and a throwaway PR gets the App `merge-gate` check. (b) Given a
+  **private** throwaway repo made from the template (a free plan is enough), When a PR is opened, Then the `gate-run`
+  job's log shows the PR-head fetch succeeding, contains no token, and shows `gate-check.sh` judging the PR (PASS or
+  FAIL); `gate-open`/`gate-report` and bootstrap-check are not part of (b). Results recorded in
+  `tasks/4id/live-checks.md`.
+- [ ] **AC-G4 (provenance; F5):** Given a release PR in the template repo, Then its head commit's tree id
+  (`git rev-parse HEAD^{tree}`) equals the tree id printed by the export of the AutomationTest commit S named in the
+  version file, where S passes `git merge-base --is-ancestor S origin/main` in a fresh clone of AutomationTest and the
+  export ran from that clone with main's export script. Nothing used for publishing is downloaded from a CI run.
+  git-release records S, the tree id and the ancestor check output in the PR body; the person re-runs the documented
+  one-line check before merging.
+- [ ] **AC-G5 (template repo rulesets; F13):** Given the template repo, Then `gh api repos/<template>/rules/branches/main`
+  (read by git-release) shows the update restriction and required checks, and the Claude GitHub App is not a bypass
+  actor; the tag ruleset is read back the same way. Recorded in `tasks/4id/live-checks.md` before the first publish
+  PR is opened. Before the first publish PR, the repo is shown to be as the person left it: public, no branch other
+  than an empty default (or none), no tags, no environments, no Actions secrets or variables, no deploy keys, no
+  webhooks (`gh api` reads of `repos/<template>`, `/branches`, `/tags`, `/environments`, `/actions/secrets`,
+  `/actions/variables`, `/keys`, `/hooks`; the person reads those git-release can't). Anything else found stops 4id and
+  goes to security (G3).
+
+### H. Bookkeeping
+
+- [ ] **AC-H1:** Each slice PR names its sub-brief (`tasks/4ia/TASK_BRIEF.md` ...), whose ACs are copied from this
+  brief; this brief's State becomes `DONE` only when 4ia-4ie are `DONE`.
+- [ ] **AC-H2:** No file outside the slice's allowed paths changes (verify.sh scope check).
+
+## Security rows that apply
+
+From `rules/security-baseline.md` (security confirms in the design note):
+
+- [ ] **Row 13 (`.env` in Git / secrets):** the template ships no secret and no `.env`; the bootstrap never asks for or
+  writes a secret (AC-C1, C2, C4); the export runs gitleaks and the deny list (AC-B5); the template has a fresh history
+  (AC-G1). Abuse tests: planted key and owner value (AC-B5), secret-shaped answers (AC-C2), stubs record network calls
+  (AC-C4).
+- [ ] **Row 3 (API key in the browser):** the client-bundle scan still runs and passes in the template (AC-B11).
+- [ ] **Row 14 (query your database):** the baseline migrations and RLS-on-every-table test ship (AC-B9).
+- [ ] **Row 9 (guess the login code):** the auth baseline in `config.toml` ships and `auth-config.test.ts` passes;
+  `auth.json` starts from a new project's real state (G table).
+- [ ] **Gate integrity (S14 family, 4ca/4cb):** private-repo fetch credential (AC-E1-E7); the export and its lists are
+  protected paths (AC-B3); the AutomationTest CI job holds no secret (AC-B10); each new owner pins their own App (AC-D1).
+- [ ] **Supply chain to customers:** what the template ships is decided only by reviewed, labelled AutomationTest
+  changes; the template repo isn't edited by hand.
+- Rows 1, 2, 4-8, 10-12: N/A (no app feature; confirmed in `specs/4i/threat-model.md` section 2). Applicable: 3, 9,
+  13, 14, gate integrity, supply chain (findings F1-F16).
+- Row 3 also rests on Q4's default (a): option (b) needs a switch that disables the L27 bundle-scan FAIL, which
+  security would block (F17).
+- Supply chain additionally: export from git objects only (F1, F2), shape scan and hashes (F3), lockfile registry
+  check (F4), provenance (F5, AC-G4), template history check (F7), template rulesets (F13, AC-G5), plugin ships skills
+  only (F15). Customer setup: bootstrap-check covers the whole Phase 0 (F11, AC-A8), org-owned repos FAIL (F9).
+- **Residuals (accepted unless the person decides otherwise; `specs/4i/threat-model.md` section 7):** R1 identifying
+  text in an unexpected form (paraphrase, image, split value) escapes the scans; R2 a label added with the owner's own
+  credentials counts; R3 a git packfile parser bug exploited during the fetch; R4 the template's protection rests on
+  the person's account (2FA assumed); R5 customers who skip bootstrap-check run without a working gate; R6 comment
+  citations point into the public pilot's history; R7 look-alike forks of the public template; R8 private customer
+  copies proven only in parts (AC-G3). **R8 in full:** a private customer copy with a paid plan is never proven end to
+  end by us: the fetch is proven in a private repo (AC-G3 b), the App check in a public one (AC-G3 a).
+
+## Slices (one PR each, in this order; each under ~400 changed lines where possible)
+
+| Slice | What | Owner roles | Needs |
+|-------|------|-------------|-------|
+| **4ia** template-ready in place | Section A | devops-cicd (scripts, workflows text), qa-test (test split), the orchestrator drafts `ORCHESTRATOR.md` / `roles/*.md` text (the person's files) | label |
+| **4ib** export + bootstrap + README | Sections B, C, D | devops-cicd, qa-test | label; security design note |
+| **4ic** gate.yml in private repos | Section E | devops-cicd, qa-test | label; security design note first |
+| **4id** first publish + dry run | Section G | git-release with the person | the person grants the Claude GitHub App access to `agent-team-framework`; the person's settings there (Q5) |
+| **4ie** plugin, skills, self-checks, gate limits | Section F | devops-cicd, qa-test, the orchestrator (role frontmatter text) | label; then a re-export (4id procedure) |
+
+## Scope
+
+**Allowed paths** (umbrella; each sub-brief narrows to its slice). `tasks/**` is always allowed.
+
+```
+# 4ia: in place
+ORCHESTRATOR.md
+roles/**
+templates/**
+scripts/bootstrap-check.sh
+scripts/verify.sh
+.github/pull_request_template.md
+tests/integration/**
+# 4ib: export, bootstrap, template-only sources, CI job
+scripts/**
+# template-only sources (README, CHANGELOG, tasks skeleton, placeholder page): preferably under templates/ (protected);
+# a new root such as packaging/** only if the same PR adds it to PROTECTED_SPEC (AC-B3, F15)
+.github/workflows/ci.yml     # or a new workflow file for the AC-B10 job
+.github/workflows/*.yml
+next.config.ts
+playwright.config.ts
+package.json
+package-lock.json
+# 4ic
+.github/workflows/gate.yml
+# 4ie
+.claude-plugin/**
+# security (Design), every slice
+specs/4i*/threat-model.md
+```
+
+**Out of scope:**
+
+- Step 5 (the second app from the template, the ERP-style dashboard): it starts after 4id.
+- Step 10 (the desktop app / control panel, subscriptions, Stripe or Paddle).
+- Any change to the pilot app (`app/**`, `lib/**`, `components/**`, `proxy.ts`, `tests/e2e/**`), its migrations or its
+  production.
+- Exporting the pilot's history, lessons or decisions (`tasks/**`, `specs/**`) into the template.
+- `rules/AGENT_RULES.md` rule 20 wording (4r out of scope; still the person's call).
+- Labels, branch protection, environments, secrets, App creation, repo visibility and settings: the person's.
+- A license, pricing or a sale (Q3, D4, D5). Switching the template repo to public is the person's step in 4id (Q1).
+- Making AutomationTest consume the template (it stays the source).
+
+## Inputs
+
+- `tasks/4/PLAN.md` (row 4i, "4i additions"); `tasks/decisions/2026-12-03-4i-framework-own-repo.md`.
+- The inventory above (`git ls-files` at `df7e6f1`).
+- `tasks/4ca/TASK_BRIEF.md` "The person's steps" P1-P9 (source of the README checklist, made generic);
+  `specs/4ca/threat-model.md`, `specs/4cb/` (App check, R1-R6).
+- `ORCHESTRATOR.md` 2 (Phase 0), 3a, 3b; `scripts/bootstrap-check.sh` (what Phase 0 checks); `scripts/verify.sh`
+  (scope check, project checks, bundle scan); `.github/workflows/gate.yml` (fetch step comment on public repos).
+- `PROJECT_CONTEXT.md` (structure for the template version), `templates/PROJECT_CONTEXT.md`.
+- `tests/integration/*` (history pins listed in the G table).
+
+## Destructive change?
+
+- [x] No. Nothing in AutomationTest is deleted; pilot files stay. The template repo starts empty.
+- [ ] Yes
+
+## Open questions (defaults apply unless the person says otherwise)
+
+- **Q1 (public or private): Decided, public** (the person, 2026-12-04 12:29 UTC, decision card "How should
+  agent-team-framework get branch protection on main?", answer "Make it public";
+  `tasks/decisions/2026-12-04-4i-template-public.md`). The repo stays private until the 4id step, where the person
+  switches it to public together with the rulesets. Earlier default (superseded): private until a sale decision.
+  Customers' own repos can
+  be either; the README says what private needs (Q2) and 4ic makes the gate work in private repos.
+- **Q2 (GitHub plan, for customers' copies):** branch protection rules and environment deployment-branch rules on **private** repos need a
+  paid GitHub plan (Pro for a personal account, Team for an organization; devops-cicd confirms against GitHub's docs at
+  build time and cites them with the date read). **Default:** the README states the requirement; `bootstrap-check.sh`
+  already FAILs when protection can't be read or is missing, so an unpaid private repo can't pass Phase 0 silently.
+- **Q3 (license):** **Default: no license file** (all rights reserved: a public repo without a license may be viewed
+  and forked on GitHub but grants no other right). The person picks one before any sale; since the repo goes public
+  at 4id, the orchestrator asks again then.
+- **Q4 (app in the template; security F17 keeps the default):** (a) a minimal placeholder Next.js page (one layout and one page, no auth, no DB calls),
+  so `verify.sh`'s build and client-bundle scan run unchanged; or (b) no app at all and a `verify.sh` "framework only"
+  mode. **Default: (a).** (b) adds a switch that turns off the L27 bundle-scan FAIL, which a PR could misuse.
+- **Q5 (how the template repo's `main` is updated):** **Default:** each export is pushed to a branch
+  `release/template-<version>` in the template repo and opened as a PR; required checks there are `verify`, `db-check`,
+  `secrets` only (the merge gate already ran on the source change in AutomationTest); the person merges. For
+  `verify.sh`'s scope check, the template carries one maintenance brief (`tasks/template/TASK_BRIEF.md`, allowed paths
+  = the framework paths) that `bootstrap-new-project.sh` removes in a new project. The template repo's `main` is
+  protected by a ruleset (or branch protection) the person sets before the first publish: restrict updates to the
+  repository admin role only (the Claude GitHub App is never admin and never on a bypass list), require a pull
+  request, required checks `verify`, `db-check`, `secrets` (GitHub Actions), block force pushes and deletion; a tag
+  ruleset restricts creating and updating release tags to the same bypass list. The person merges a release PR only
+  after the provenance check of AC-G4. Disabling the `gate` and `drift` workflows there is done before the repo goes
+  public (it stops outsider PRs and the nightly run from auto-creating unprotected `merge-gate` / `production`
+  environments); it is hygiene, not the control for `main`. If the account's plan can't protect a private repo's `main`, agents get no write access to the template
+  repo and the person pushes the release branch (F13). With D6 decided (public), that fallback isn't expected.
+  Alternative: install a second merge-gate App on the
+  template repo and gate exports there too.
+- **Q6 (task-history citations in comments):** **Default:** comments in scripts, workflows and tests keep their task
+  citations (some are pinned by tests); the README says they refer to the framework's development history, which isn't
+  included. User-facing text has none (AC-A2). Alternative: rewrite every comment (large diff, re-pins many tests).
+- **Q7 (bootstrap: in place or copy):** **Default: in place**, in a repo made with GitHub's "Use this template" (GitHub
+  does the copy). A `--target` mode is not added in 4ib: it would write outside the repo (F10).
+- **Q8 (slicing):** **Default:** five PRs 4ia-4ie in the order above, each with its own sub-brief from this one.
+  Alternative: one large PR (hard to review, against product-spec rule 2).
+- **Q9 (template version numbering):** **Default:** SemVer starting `0.1.0`, a tag per publish in the template repo,
+  and a template CHANGELOG that lists framework changes only (no pilot task ids).
+- **Q10 (AutomationTest CI job required):** **Default:** the AC-B10 job runs on every AutomationTest PR; the person
+  adds it to `main`'s required checks after its first green run (a settings change, the person's).
+
+Decisions from security's design note (`specs/4i/threat-model.md` section 6), each with a default:
+
+- **D1 (what a private template hides):** AutomationTest is public, so the framework's source and history are public
+  whatever the template's visibility; a private template hides only the packaging and who the customers are.
+  **Moot:** the template repo becomes public (Q1, D6, 2026-12-04). (Making AutomationTest
+  private would need the 4ic fetch fix first, or its gate goes red.)
+- **D2 (org-owned customer repos):** today an org-owned repo can never approve a protected change. **Default: (a)
+  0.1.0 is for personal-account repos only** (AC-E7, README step 1). Alternative (b): a later task adds a trusted
+  approver list read by `gate-run` from a repository variable only admins can set (needs its own threat model).
+- **D3 (identity in the template's history):** the template's commits carry the publisher's identity (login / noreply
+  address) and the source sha, which maps to the public pilot. **Default: accept**, with no Claude session links in
+  commit messages there (AC-G1). Alternative: publish with a neutral identity.
+- **D4 (distribution channel):** with the template public (D6), anyone can copy it; security's concern about
+  collaborators seeing PRs, Actions logs and branches applies only if a private channel is used later. **Default:
+  decided later, before any sale.**
+- **D5 (telling customers about security fixes):** how existing copies learn of a framework security fix (release
+  notes with a "security" marker, an e-mail list, a GitHub advisory). **Default: decided later, before any sale**;
+  until then a gate fix reaches only new copies.
+- **D6 (plan for the template repo):** branch protection/rulesets and environments on private repos need a paid
+  GitHub plan (Q2), the template repo included. **Decided (the person, 2026-12-04 12:29 UTC): make the template repo
+  public**, so its `main` gets branch protection and rulesets without a paid plan (the other options were GitHub Pro
+  or decide later). No publish (4id) until the repo is public and the rulesets of Q5 exist.
+
+## Handoff notes for others
+
+- **security (design note done: `specs/4i/threat-model.md`, findings F1-F18 folded into this brief; at the 4ic gate,
+  re-read the diff against section 4 T8). Original request:** `specs/4ib/threat-model.md` and
+  `specs/4ic/threat-model.md` (or one `specs/4i/threat-model.md` covering both). Cover: what can leak into the template
+  (owner values, pilot history, secrets in history, generated files like `.next/`); the deny list and gitleaks as the
+  only automatic stops and their limits; the bootstrap's input handling (secret-shaped answers, injection into
+  `sed`/JSON/TOML writes); the private-repo fetch credential in a `pull_request_target` workflow (scope, which step
+  holds it, fork PRs, what a PR can make the fetch do); the AC-B10 CI job (no secret, runs PR code in AutomationTest
+  like `verify` does); the template repo with no merge gate (Q5) and who can push there; `auth.json` starting values.
+  Add ACs to section E/B if needed.
+- **devops-cicd:** before the build, write a "contract for qa-test" Handoff entry per slice: the export's command
+  line, exit codes and output lines, where the classification and deny list live, the substitution markers, the
+  bootstrap's prompts, flags and env names, messages and exit codes. Confirm Q2 against GitHub's docs (date read). Keep
+  `verify.sh`, `gate-check.sh`, `gate-report.sh` behaviour unchanged apart from the hint texts (4ia) and the fetch step
+  (4ic). The template repo may not be reachable yet: everything in 4ia-4ic works without it.
+- **qa-test:** split history-pinned tests into pilot-only files without dropping any assertion (AC-A4); fixture tests
+  for the export (temp git repos, as `gate-check.test.ts`) and the bootstrap (stubs on `PATH` recording `gh`, `curl`,
+  `git push`, `supabase`); run only touched tests locally through `bash scripts/db-lock.sh run -- npx vitest run
+  <files>`, one job at a time; the full suite is CI's (ORCHESTRATOR 3b).
+- **Orchestrator:** create the sub-briefs 4ia-4ie (or ask product-spec) when each slice starts; before 4id, ask the person
+  for the private-repo settings, the switch to public and the rulesets of "The person's steps" 1 (the Claude GitHub App
+  already has access to `agent-team-framework`, since 2026-12-04 12:11Z), and for the two throwaway repos of AC-G3.
+
+### The person's steps (plain words)
+
+1. The Claude GitHub App already has access to `masterege96/agent-team-framework` (since 2026-12-04 12:11Z); nothing
+   to grant. At the 4id step, before any agent pushes there: first, while it is still private: Actions > disable the
+   `gate` and `drift` workflows; Settings > Actions > General: Workflow permissions "Read repository contents",
+   "Allow GitHub Actions to create and approve pull requests" off, fork pull request workflows "Require approval for
+   all external contributors"; Settings > Environments: none exist (delete any). Then switch the repo to **public**
+   (Q1/D6, decided 2026-12-04), then set the `main` ruleset and the tag ruleset of Q5 (updates restricted to the admin role; the
+   Claude GitHub App has write only, never admin, never a bypass actor). Until the rulesets exist, agents push nothing
+   there. Tell the orchestrator "public, rulesets set"; git-release then reads them back (AC-G5).
+2. In 4id: run the provenance check (AC-G4), then merge the publish PR in `agent-team-framework`.
+3. Before any sale: decide Q3 (license), D4 (distribution channel) and D5 (security-fix notices).
+
+---
+
+## Handoff (each role appends; never delete earlier entries)
+
+### product-spec, 2026-12-04
+
+- **Changed:** `tasks/4i/TASK_BRIEF.md` (new); `tasks/decisions/2026-12-03-4i-framework-own-repo.md` (new, the
+  person's decision); `tasks/4r/TASK_BRIEF.md` (State `DONE (PR #36, df7e6f1)`, orchestrator Handoff entry, as asked).
+- **Verified:** inventory from `git ls-files` at `df7e6f1` (256 files: F 45, G 22, P 189), with `git grep` for the
+  deny-list values, task/spec citations, pilot file references and fixed commit shas in `tests/integration/**`; read
+  `ORCHESTRATOR.md`, `roles/product-spec.md`, `templates/*`, `scripts/verify.sh`, `scripts/bootstrap-check.sh`,
+  `.github/workflows/{ci,gate}.yml`, `supabase/config.toml`, `supabase/production/auth.json`, `package.json`,
+  `tasks/4ca/TASK_BRIEF.md` P1-P9. `board.sh`/`lessons.sh` in an empty dir: exit 2. Read-only
+  `gh api repos/masterege96/agent-team-framework`: private, template, empty. Tests (the only one reading the real
+  `tasks/` tree): `bash scripts/db-lock.sh run -- npx vitest run tests/integration/task-scripts.test.ts`: 39/39 pass.
+- **Left to do:** security design notes (4ib, 4ic); sub-briefs; builds; the person's access grant before 4id.
+- **Next role must know:** the private-repo fetch in `gate.yml` blocks every private customer repo (4ic);
+  `prod-auth.test.ts` AC1 fails on any future branch that adds a migration (AC-A7, also hits step 5 in AutomationTest);
+  `verify.sh` needs an app to build (Q4).
+
+### product-spec, 2026-12-04 (security fold-in, Q1/D6 decided)
+
+- **Changed:** this brief only, plus `tasks/decisions/2026-12-04-4i-template-public.md` (new, as the coordinator asked).
+- **Folded from `specs/4i/threat-model.md`:** F1 Export definition, "How produced" 2, AC-B2 negative control; F2 AC-B1;
+  F3 Shape scan / hashed entries definitions, AC-B5 (a)-(e); F4 AC-B5 (f); F5 AC-B7 tree id, new AC-G4, "How produced"
+  7; F6 AC-B10 trigger/permissions/names (`gate` added); F7 AC-G1 history check; F8 AC-E2, AC-E3 replaced, new AC-E5,
+  AC-E6; F9 new AC-E7, README step 1; F10 AC-C1, C2, C3, C4, C7, Q7; F11 new AC-A8; F12 README steps 1, 4, 5, 7 and the
+  label note; F13 Q5 rulesets, person's step 1, new AC-G5; F14 "How produced" 1; F15 new AC-F5, AC-B3, allowed paths;
+  F16 G table `auth.json` row; F17 Q4 and Security rows; F18 Security rows, plus residuals R1-R6. D1-D6 added after Q10.
+- **Decided:** Q1 and D6: the template repo becomes public (the person, 2026-12-04 12:29 UTC); D1 moot. The person
+  switches it at 4id with the rulesets; agents push nothing there until the rulesets exist.
+- **Verified:** read `specs/4i/threat-model.md` sections 5-9. No test reads this brief's content beyond
+  `task-scripts.test.ts` (State row format unchanged).
+
+### product-spec, 2026-12-04 (security re-read, section 10)
+
+- **Changed:** this brief only. G1 AC-G3 split into (a) public and (b) private throwaway repos, AC-E6 points to (b),
+  R8; G2 private-repo settings first in the person's step 1, Q5 wording, step 2's housekeeping sentence dropped; G3
+  AC-G5 empty-repo check; G4 AC-B8 "Where to copy from" line (R7); G5 R7 and R8 in the residuals, Gate integrity
+  "(AC-E1-E7)". Orchestrator handoff line about the Claude GitHub App access updated (access exists since 12:11Z).
+
+### devops-cicd, 2026-12-04 (slice 4ia: build, and contract for qa-test)
+
+- **Changed (branch `ci/4ia-genericise`, from `docs/4i-template-packaging` at 2e494c1):**
+  `scripts/bootstrap-check.sh` (AC-A3, AC-A8), `scripts/verify.sh` (3 hint lines, AC-A2), `scripts/prod-auth.mjs`
+  (one `--help` line, AC-A2; outside the umbrella's 4ia list, added to the sub-brief's allowed paths: orchestrator to
+  confirm), `ORCHESTRATOR.md` 3a/3b/7/8, `roles/{db-architect,devops-cicd,git-release,qa-test,security}.md`,
+  `templates/PROJECT_CONTEXT.md` (AC-A6), `.github/pull_request_template.md`; tests: see "Test split" below;
+  `tasks/4ia/TASK_BRIEF.md` (new sub-brief, drafted so CI's scope check finds a brief for the branch: product-spec /
+  the orchestrator confirm it). The `ORCHESTRATOR.md` and `roles/*.md` text is a draft for the orchestrator and the
+  person (protected files; the PR needs the label).
+- **Contract for qa-test (4ia):**
+  - Fix lines name `README, Phase 0 checklist step <n>` with the step numbers of AC-D1: 5 = the `merge-gate`
+    environment, `GATE_APP_ID`, where secrets live; 7 = branch protection and Actions settings. The pin's fix:
+    `Settings > Branches > main > Require status checks: merge-gate, source your merge-gate App by name, never 'Any
+    source' (README, Phase 0 checklist step 7)`; the 15368 case appends `. No workflow job posts a merge-gate check, so
+    with this source no PR can merge`. No App name, app id of the pilot, `tasks/...` path or `step P<n>` is printed.
+  - New section `[settings]` right after `[merge-gate]`, read-only `gh api --method GET` calls only:
+    `repos/{owner}/{repo}/branches/main/protection`, `.../actions/permissions/workflow`,
+    `--paginate .../actions/secrets?per_page=100`, `--paginate .../actions/organization-secrets?per_page=100`, and,
+    only after a 404 on the last one, `repos/{owner}/{repo}` (owner type). Lines (PASS names):
+    `main: admins can't bypass the protection`; `main: force pushes and deletion blocked` (FAIL suffix
+    `(now allowed: force pushes[, deletion])`); `main requires verify, db-check, secrets from GitHub Actions` (FAIL
+    suffix `(missing or another source: <list>)`, each needs `app_id` 15368); `Actions: default workflow token is
+    read-only` (`default_workflow_permissions` = `read`); `Actions can't approve pull requests`
+    (`can_approve_pull_request_reviews` = false); `no repository-level GATE_APP_* secrets` (FAIL suffix `(found:
+    <names>)`); `no organization secrets named GATE_APP_* or SUPABASE_*` (PASS suffix `(personal account: none)` on
+    a 404 when the owner type is `User`). Any unreadable answer: FAIL with `(could not read: HTTP <code>)` or `(could
+    not read: gh api failed)`. Offline: one line `SKIP  repository settings (offline mode: CI must run the full
+    check)`; gh missing or not signed in: `SKIP  repository settings (can't read them)` (the [github] FAILs keep the
+    run red). Secret names are printed, never values. Repository-level `SUPABASE_*` stays the [github] S19 line with
+    its accepted-risk handling, unchanged.
+  - AC-A8 (d): in `[merge-gate]`, an unreadable pin (non-404) is `FAIL  required check merge-gate comes from a GitHub
+    App (could not read: ...)`; `GATE_APP_ID` 404 is `... (app id <id>) (GATE_APP_ID missing)` and unreadable is
+    `... (app id <id>) (GATE_APP_ID (could not read: ...))`, fix `Settings > Environments > merge-gate > Environment
+    variables: GATE_APP_ID = your merge-gate App's id (README, Phase 0 checklist step 5)`; an unreadable environment
+    or branch-policy listing FAILs (`... deploys only from main (could not read: ...)` / `(deployment branches (could
+    not read: ...))`). The old `(App id not compared)` PASS and the two SKIPs are gone. Exit codes unchanged (0/1).
+  - Fixture: `tests/integration/bootstrap-fixture.ts` (stub `gh`, new keys `wfPerms`, `orgSecrets`, `repo`; `GOOD` is
+    the README's settings). Tests: `tests/integration/bootstrap-check.test.ts`.
+- **Test split (AC-A4, AC-A5), no assertion dropped; pilot-only files are `tests/integration/pilot-history-*.test.ts`
+  (P class for 4ib):** `verify-fixes.test.ts` -> bootstrap tests to `bootstrap-check.test.ts` (+ fixture module), the
+  491996d/2ba244c comparisons to `pilot-history-bootstrap.test.ts` (they map the old fix texts to 4ia's with an
+  explicit list and drop `[settings]`; summary compared with the section's counts added); the S19 decision text is an
+  inline fixture, the real file checked in the pilot file. `gate-spoof.test.ts` -> fixture to
+  `gate-spoof-fixture.ts`, 4ca AC14 / 4cb AC4 blocks to `pilot-history-gate.test.ts`; two 4c AC14 tests now use this
+  gate.yml with its judge job renamed `merge-gate` (the 4c file itself is tested in the pilot file).
+  `gate-app.test.ts` -> TM2, TM3, AC1 diff, AC13/AC19 and the two "at 2ba244c" lines to `pilot-history-gate.test.ts`.
+  `task-scripts.test.ts` -> AC5, AC9, AC10 to `pilot-history-tasks.test.ts`. `prod-auth.test.ts` -> the branch checks
+  (AC1 second half, AC27, AC28) to `pilot-history-prod-auth.test.ts`, now on task 4f's own change (5e60e33..2fe2656),
+  which fixes AC-A7; a static AC-A7 test guards the file. `db-lock.test.ts` runs `auth-config.test.ts` instead of the
+  pilot's `cookie-options.test.ts`. Test definitions (`vitest list`): before 128+119+86+23+90 = 446, after
+  138+208+23+96 = 465.
+- **Verified (local, one job at a time through `db-lock.sh run`):** bootstrap-check 122/122, pilot-history-bootstrap
+  15/15, verify-fixes 123/123, gate-app 281/281, gate-spoof 299/299, pilot-history-gate 29/29, task-scripts 35/35,
+  pilot-history-tasks 4/4, prod-auth 245/245, pilot-history-prod-auth 4/4, drift-workflow 127/127, db-lock (the one
+  changed test) 1/1. `tsc --noEmit` and eslint on the touched tests clean. Read-only `gh api` of the pilot's
+  `branches/main/protection`: `enforce_admins` on, force pushes and deletion off, verify/db-check/secrets from 15368,
+  so AC-A8 (a) passes on the pilot. The agent's proxy refuses the Actions and environment endpoints, so (b), (c) and
+  the org-secrets answer could not be read: the person confirms (below). CI's verify line: pending the draft PR.
+- **The person must check before merge (bootstrap-check on the PC must stay PASS):** Settings > Actions > General >
+  Workflow permissions "Read repository contents" and "Allow GitHub Actions to create and approve pull requests" off
+  (else 1-2 new FAILs); no repository secret named `GATE_APP_*` (the App key must be only in the `merge-gate`
+  environment); `gh` signed in with a token that can read `actions/permissions/workflow` and
+  `actions/organization-secrets` (a 403 is now a FAIL). The S19 decision says it closes "at the latest before task 4i
+  starts": that is still open (bootstrap-check keeps the RISK lines while it is).
+- **Left to do / not in 4ia:** `rules/AGENT_RULES.md` rule 26 cites `tasks/lessons.md` (P path, AC-A2; `rules/` is
+  the person's); `ORCHESTRATOR.md` section 7 and `roles/db-builder.md` name `tasks/incidents/` (the 4ib skeleton should
+  hold it); gate.yml's "step P3" texts (AC-E4, 4ic); `supabase/production/auth.json` (F16) and `package.json` /
+  `config.toml` values (4ib substitutions); bootstrap-check's S19 block still names the pilot decision path (prints
+  only when that file exists, fails closed without it, as the G table allows). Q2 not confirmed: docs.github.com is
+  not reachable from the agent machine (4ib, README).
+
+### devops-cicd, 2026-12-04 (slice 4ia: qa-test's two bugs fixed)
+
+- **Fixed in `scripts/bootstrap-check.sh`:** (1) T12 fail-open: "personal account" now reads only the repository's
+  own top-level `owner.type` (the `repos/{owner}/{repo}` answer parsed as JSON by node; a `parent`, `source` or
+  `template_repository` owner never counts; no node or bad JSON is "can't read", FAIL). (2) Every unreadable-case
+  FAIL names its README step: production environment, branch policy, `SUPABASE_*` repo-secret lines step 6
+  (`ENV_FIX`, `POL_FIX`, new `SEC_FIX` constant, the S19 secrets listing), `GATE_APP_*` and organization secret
+  listings step 5. Test constants `POL_FIX`, `SEC_FIX` and the AC26 environment fix updated; the pilot-history
+  mapping `TEXT_4IA` lists the new texts.
+- **Verified:** bootstrap-check.test.ts 155/155, pilot-history-bootstrap.test.ts 15/15 (through `db-lock.sh run`).
+
+### devops-cicd, 2026-12-04 (slice 4ia: code review round 1, `specs/4ia/review.md` at 3def58f)
+
+- **Finding 2 (AC-A5):** `verify-fixes.test.ts` AC34 adds `pilot-history-bootstrap.test.ts` to its list only where it
+  exists; checked with the file moved away (AC34 2/2) and present (123/123).
+- **Finding 3 (AC-A3):** the merge-gate environment-missing fix now reads `Settings > Environments > New environment
+  merge-gate (it holds your merge-gate App's id and key); ... (README, Phase 0 checklist step 5) (now: missing)`; the
+  A3 test asserts "your merge-gate App" for every case, and `TEXT_4IA` carries the new text.
+- **Finding 4 and nit 6 (AC-A6):** `templates/PROJECT_CONTEXT.md` Conventions rows and the baseline N/A table are
+  placeholders (`FOLDER_LAYOUT`, `NAMING`, `API_STYLE`, `VALIDATION_LIBRARY`, `ERROR_FORMAT`, `EXAMPLE_FILES`,
+  `BASELINE_NA_ROWS`), in the list; the list names placeholders without braces, so a filled-in file holds no `{{`
+  (23 placeholders used = 23 listed).
+- **Nit 7:** ORCHESTRATOR 3b no longer names task 4h. The "if the project has one" archive clauses stay (task-scripts
+  AC13 needs the "frozen archive" wording); 4ib's README note may drop them.
+- **Nit 8:** the `[github]` branch-protection fix lines name README step 7 (the gh-missing lines name no step: no
+  checklist step installs gh).
+- **Finding 5:** left to the person (the orchestrator collects the full-mode run on the PC).
+- **Verified (through `db-lock.sh run`, one at a time):** bootstrap-check 155/155, pilot-history-bootstrap 15/15,
+  verify-fixes 123/123.
+
+### orchestrator, 2026-12-04 (slice 4ia: finding 5, the pilot's real settings in full mode)
+
+- **Run 1, head f184a59:** `bash scripts/bootstrap-check.sh` on the person's PC (Git Bash, gh signed in, temporary
+  detached worktree of `origin/ci/4ia-genericise`): FAIL 41/42. The only FAIL was `no organization secrets named
+  GATE_APP_* or SUPABASE_* (could not read: HTTP 422)`: GitHub answers the organization-secrets read with 422, not 404,
+  for a personal-account owner. A script bug, not a setting.
+- **Fix:** b7353e9 (devops-cicd): 422 goes through the same owner.type == User check as 404, fail closed otherwise;
+  5 new tests (bootstrap-check 160/160). Review round 3 APPROVE (5c34579), security re-gate PASS (cf6c115).
+- **Run 2, head b7353e9:** same command on the person's PC: `bootstrap-check: PASS 42/42 (0 skipped)`, exit 0;
+  `[settings]` 7/7 PASS, including `no organization secrets ... (personal account: none)`. Finding 5 is closed.
+
+## Blocked (fill in only when BLOCKED)
+
+- **Missing:**
+- **Who must provide it:**

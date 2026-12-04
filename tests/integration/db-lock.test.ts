@@ -1638,7 +1638,8 @@ describe.concurrent("D. runner guards (AC22, AC23, AC31)", { timeout: TEST_TIMEO
   it("AC23/AC22: in this repository, without DB_LOCK_TOKEN, both runners refuse before anything else", async () => {
     const ctx = makeCtx();
     const e = env(ctx, null);
-    const v = spawnSync(NODE, [VITEST_CLI, "run", "tests/integration/cookie-options.test.ts"], { cwd: ROOT, env: e, encoding: "utf8" });
+    // Task 4ia (AC-A5): a framework test file, not the pilot's cookie-options.test.ts (the guard refuses before any file).
+    const v = spawnSync(NODE, [VITEST_CLI, "run", "tests/integration/auth-config.test.ts"], { cwd: ROOT, env: e, encoding: "utf8" });
     expect(v.status).not.toBe(0);
     expect(v.stdout + v.stderr).toContain(VITEST_MSG);
     const p = spawnSync(NODE, [PW_CLI, ...pwArgs], { cwd: ROOT, env: e, encoding: "utf8" });

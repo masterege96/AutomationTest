@@ -7,7 +7,7 @@
 // read Windows paths the same way (brief Handoff, product-spec and devops-cicd). CI (ubuntu) uses `bash`.
 // Fixtures are written with LF; one test checks that CRLF files parse the same.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -219,27 +219,6 @@ describe("scripts/board.sh", { timeout: TEST_TIMEOUT }, () => {
     expect(readdirSync(join(dir, "tasks")).filter((f) => f.startsWith("pwned"))).toEqual([]);
   });
 
-  it("AC5: on this repo, board.md is gone and the briefs carry its states (3c DONE per the orchestrator), exit 0", () => {
-    expect(existsSync(join(ROOT, "tasks", "board.md"))).toBe(false);
-    const r = run("board.sh", ROOT);
-    expect(r.stderr).toBe("");
-    expect(r.code).toBe(0);
-    const out = lines(r.stdout);
-    expect(out.slice(0, 2)).toEqual(HEADER);
-    const rows = new Map(out.slice(2).map((l) => {
-      const c = l.split(" | ");
-      return [c[0].replace(/^\| /, ""), c[2]] as const;
-    }));
-    // board.md at origin/main 5c3aa7e, word for word. DONE is final; the two VERIFYING rows may only move on to DONE.
-    const done = ["0", "1", "2a", "2c", "2d", "2e"];
-    for (const id of done) expect(rows.get(id), `tasks/${id}`).toBe("DONE");
-    expect(["VERIFYING (the person: dashboard items 1-21, item 22 before any real user)", "DONE"]).toContain(rows.get("2b"));
-    expect(["VERIFYING (the person: release checklist R1-R10 in the brief)", "DONE"]).toContain(rows.get("3"));
-    expect(rows.get("3c")).toBe("DONE");
-    expect(rows.has("4a")).toBe(true);
-    // Every row's State starts with a valid word (exit 0 already says so; this names the row if not).
-    for (const [id, state] of rows) expect(STATES, `tasks/${id}: ${state}`).toContain(state.split(/[ (]/)[0]);
-  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -412,28 +391,6 @@ describe("scripts/lessons.sh", { timeout: TEST_TIMEOUT }, () => {
     expect(readdirSync(dir).filter((f) => f.startsWith("pwned"))).toEqual([]);
   });
 
-  it("AC9: on this repo, the archive part is exactly the 14 open lessons (L16, L19, L23 closed by tasks/4a), exit 0", () => {
-    const r = run("lessons.sh", ROOT);
-    expect(r.stderr).toBe("");
-    expect(r.code).toBe(0);
-    const out = lines(r.stdout);
-    const archive = out.filter((l) => / tasks\/lessons\.md: /.test(l)).map((l) => l.split(" ")[0]);
-    // Later tasks may close more archived lessons with their own Closes: lines; those drop out of the expected list.
-    const closesElsewhere = new Set<string>();
-    for (const d of readdirSync(join(ROOT, "tasks"))) {
-      const f = join(ROOT, "tasks", d, "lessons.md");
-      if (d === "4a" || !existsSync(f)) continue;
-      for (const m of readFileSync(f, "utf8").matchAll(/^[ \t]*Closes:(.*)$/gm)) for (const id of m[1].split(",")) closesElsewhere.add(id.trim());
-    }
-    const expected = ["L5", "L11", "L12", "L13", "L14", "L15", "L17", "L20", "L21", "L22", "L24", "L25", "L26", "L27"];
-    expect(archive).toEqual(expected.filter((id) => !closesElsewhere.has(id)));
-    expect(readFileSync(join(ROOT, "tasks", "4a", "lessons.md"), "utf8")).toMatch(/^Closes: L16, L19, L23$/m);
-    // Archive lines come first; per-task lines (4a's own, if any) after them.
-    const firstPerTask = out.findIndex((l) => /^L[^ ]+\.\d+ tasks\/[^/]+\/lessons\.md: /.test(l));
-    if (firstPerTask >= 0) expect(firstPerTask).toBe(archive.length);
-    const total = out.length - 1;
-    expect(out.at(-1)).toBe(`lessons.sh: ${total} open (${archive.length} archive, ${total - archive.length} per-task)`);
-  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -444,33 +401,14 @@ function git(args: string[]): Run {
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
-// The branch base named in AC5. CI checks out with fetch-depth 0 (ci.yml), so it is there; a shallow clone without it
-// skips this test rather than guessing.
-const BASE = "5c3aa7e";
-const hasBase = git(["cat-file", "-e", `${BASE}^{commit}`]).code === 0;
+// Task 4ia: AC5, AC9 (this repo's own tasks/) and AC10 (the archives against 5c3aa7e) moved to the pilot-only
+// pilot-history-tasks.test.ts.
 
 describe("frozen archives and docs (static, git)", { timeout: TEST_TIMEOUT }, () => {
-  it.skipIf(!hasBase).each([
-    ["tasks/lessons.md", "# Lessons", "frozen; new entries go to tasks/<id>/lessons.md"],
-    ["tasks/decisions.md", "# Decisions", "frozen; new entries go to tasks/decisions/"],
-  ])("AC10: %s differs from the base only by one header line under the title", (file, title, phrase) => {
-    const d = git(["diff", "--no-color", "--unified=0", BASE, "--", file]);
-    expect(d.code).toBe(0);
-    const body = d.stdout.split("\n");
-    const added = body.filter((l) => l.startsWith("+") && !l.startsWith("+++"));
-    const removed = body.filter((l) => l.startsWith("-") && !l.startsWith("---"));
-    expect(removed).toEqual([]);
-    expect(added).toHaveLength(1);
-    expect(added[0]).toContain(phrase);
-    const now = readFileSync(join(ROOT, file), "utf8").split(/\r?\n/);
-    expect(now[0]).toBe(title);
-    expect(now[1]).toContain(phrase);
-  });
-
   it("AC13: outside tasks/ and specs/, the archive files are only cited or described as frozen; no tasks/board.md", () => {
     // This file is excluded: it names the paths it checks for.
     // gate-check.sh and its tests are excluded too: they guard the frozen archive as a decision file (task 4b S5), not an instruction to write to it.
-    const g = git(["grep", "-n", "-E", "tasks/(board|lessons|decisions)\\.md", "--", ":!tasks/", ":!specs/", ":(exclude)tests/integration/task-scripts.test.ts",
+    const g = git(["grep", "-n", "-E", "tasks/(board|lessons|decisions)\\.md", "--", ":!tasks/", ":!specs/", ":(exclude)tests/integration/task-scripts.test.ts", ":(exclude)tests/integration/pilot-history-tasks.test.ts",
       ":(exclude)scripts/gate-check.sh", ":(exclude)tests/integration/gate-check.test.ts"]);
     expect(g.code === 0 || g.code === 1, g.stderr).toBe(true);
     const hits = lines(g.stdout);

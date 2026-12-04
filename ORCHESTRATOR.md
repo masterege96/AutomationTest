@@ -68,10 +68,10 @@ word first, optionally followed by a note, e.g. `VERIFYING (the person: ...)`.
 ## 3a. Merge approval
 
 GitHub's required review count on `main` is **0**. Approval is the required
-**`merge-gate`** check. Only the GitHub App's check counts: the App
-`automationtest-merge-gate` (app id 6043332), pinned to `merge-gate` in branch protection
-(task 4ca). `.github/workflows/gate.yml` from `main` posts it. Its job `gate-run` judges
-the PR with `scripts/gate-check.sh` (this job was named `merge-gate` until task 4cb).
+**`merge-gate`** check. Only the GitHub App's check counts: the project's own merge-gate
+App (its app id is the `merge-gate` environment variable `GATE_APP_ID`; the README's Phase 0
+checklist sets it up), pinned to `merge-gate` in branch protection. `.github/workflows/gate.yml`
+from `main` posts it. Its job `gate-run` judges the PR with `scripts/gate-check.sh`.
 Its jobs `gate-open` and `gate-report` post the result as the App check. A check named
 `merge-gate` from any other source does not count: not a GitHub Actions job (app 15368),
 not a commit status, not another app. gate-check also FAILs a PR whose workflows add a
@@ -81,9 +81,7 @@ header; B4 is the App rule).
 gate.yml runs on `pull_request_target`, so the workflow and `scripts/gate-check.sh` come
 from `main`; the PR's commit is only fetched and read with git, never checked out or
 executed. A PR therefore can't edit the gate that judges it. The remaining risks are
-listed as R1-R6 in the header of `scripts/gate-check.sh` (details in `specs/4ca/` and
-`specs/4cb/`; history in `tasks/lessons.md` L11 and
-`tasks/4r/lessons.md`).
+listed as R1-R6 in the header of `scripts/gate-check.sh` (lesson L11).
 It always judges against `main` and fails for any other base. It passes only when, for the task
 named by the branch (`<type>/<id>-<name>`):
 
@@ -95,8 +93,8 @@ named by the branch (`<type>/<id>-<name>`):
   file this PR also changes (then they may be reported stale: fail safe); a conflict
   resolution or any other edit inside a merge commit that changes code does. Code means
   every path except the two gate files and `tasks/**`: `specs/<id>/post-deploy.md` doesn't
-  count as code either, while `tasks/decisions/**` and
-  the frozen archive `tasks/decisions.md` do count as code. A PR that changes only `tasks/**` still
+  count as code either, while `tasks/decisions/**` (and the frozen archive `tasks/decisions.md`,
+  if the project has one) do count as code. A PR that changes only `tasks/**` still
   needs both gate files committed on the branch. Any new code change means both gates
   run again, each in its own commit. If equality can't be shown the gate is stale (fail
   safe); no merge-base with `main` is a FAIL.
@@ -114,11 +112,11 @@ named by the branch (`<type>/<id>-<name>`):
   When the label time or the push times can't be read, the gate fails (fail closed).
 
 Branch protection on `main`: PR required, 0 approvals, required checks `verify`,
-`db-check`, `secrets` (source: GitHub Actions, app 15368) and `merge-gate` (source: the
-App, app id 6043332), and **"Do not allow bypassing the above settings" on** (admins
+`db-check`, `secrets` (source: GitHub Actions, app 15368) and `merge-gate` (source: your
+merge-gate App, the app id in `GATE_APP_ID`), and **"Do not allow bypassing the above settings" on** (admins
 included).
 
-**A PR with merge conflicts gets no CI run** (`tasks/lessons.md` L19, L16). While a
+**A PR with merge conflicts gets no CI run** (lessons L19, L16). While a
 PR is `CONFLICTING`, GitHub starts no `pull_request` workflow runs, so `verify`,
 `db-check` and `secrets` don't run and only `merge-gate` (`pull_request_target`)
 does (gate.yml, which posts the App's `merge-gate` check). A label change on such a PR
@@ -138,9 +136,7 @@ conversation.
 
 ## 3b. Running tests: full suite on CI only
 
-The person decided this on 2026-11-26
-(`tasks/decisions/2026-11-26-4h-full-suite-on-ci-only.md`). It applies to every role
-and to the orchestrator.
+The person decided this. It applies to every role and to the orchestrator.
 
 - The full suite runs only on GitHub CI: `scripts/verify.sh` in the `verify` job, plus
   `db-check` and `secrets`, on a draft PR. Don't run `scripts/verify.sh` on the PC or
@@ -202,8 +198,8 @@ tasks/
   <id>/TASK_BRIEF.md       # from templates/TASK_BRIEF.md; its | State | row is the task's state
   <id>/lessons.md          # this task's lessons (ids L<id>.<n>) and Closes: lines (section 8)
   decisions/<YYYY-MM-DD>-<task-id>-<slug>.md   # one file per decision the person made
-  lessons.md               # frozen archive (L1-L27): cite entries, never add
-  decisions.md             # frozen archive of earlier decisions: cite entries, never add
+  lessons.md               # only if the project has one: frozen archive, cite entries, never add
+  decisions.md             # only if the project has one: frozen archive, cite entries, never add
   incidents/               # drift and secret incidents
 specs/<id>/
   schema.md  threat-model.md  test-plan.md
@@ -213,8 +209,7 @@ specs/<id>/
 Each task writes only its own files, so parallel task branches don't conflict over
 state, lessons or decisions. Read them from the repo root with `bash scripts/board.sh`
 (the board) and `bash scripts/lessons.sh` (open lessons). A decision file has the
-fields Date, Task, Who (the person's own words), Source and a Decision section; see
-`tasks/decisions/2026-11-25-4a-step-4-go-ahead.md`.
+fields Date, Task, Who (the person's own words), Source and a Decision section.
 
 ## 8. Learning loop
 
@@ -226,5 +221,6 @@ starting each new task.
 
 A lesson is closed when its status (the last `( ... )` at the end of the heading)
 starts with `fixed`, `closed` or `info`, or when a line `Closes: <id>[, <id>...]` in
-any `tasks/<id>/lessons.md` names it. Archived lessons in `tasks/lessons.md` are
-closed only with a `Closes:` line in the fixing task's file; the archive isn't edited.
+any `tasks/<id>/lessons.md` names it. Lessons in the frozen archive `tasks/lessons.md` (if
+the project has one) are closed only with a `Closes:` line in the fixing task's file; the
+archive isn't edited.
