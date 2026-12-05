@@ -5,23 +5,23 @@
 import { describe, expect, it } from "vitest";
 import { buildCsp, generateNonce } from "../../lib/server/csp";
 
-// Local API URL from supabase/config.toml ([api] port 55421) and a fixed test nonce (16 zero bytes, base64).
+// Local API URL from supabase/config.toml ([api] port 25421) and a fixed test nonce (16 zero bytes, base64).
 // Test values, not secrets.
-const LOCAL_API = "http://127.0.0.1:55421";
+const LOCAL_API = "http://127.0.0.1:25421";
 const NONCE = "AAAAAAAAAAAAAAAAAAAAAA==";
 
 const PROD_LOCAL =
   "default-src 'self'; script-src 'self' 'nonce-AAAAAAAAAAAAAAAAAAAAAA==' 'strict-dynamic'; style-src 'self' 'unsafe-inline'; " +
-  "img-src 'self' blob: data:; font-src 'self'; connect-src 'self' http://127.0.0.1:55421; object-src 'none'; " +
+  "img-src 'self' blob: data:; font-src 'self'; connect-src 'self' http://127.0.0.1:25421; object-src 'none'; " +
   "base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
 const DEV_LOCAL =
   "default-src 'self'; script-src 'self' 'nonce-AAAAAAAAAAAAAAAAAAAAAA==' 'strict-dynamic' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
-  "img-src 'self' blob: data:; font-src 'self'; connect-src 'self' http://127.0.0.1:55421; object-src 'none'; " +
+  "img-src 'self' blob: data:; font-src 'self'; connect-src 'self' http://127.0.0.1:25421; object-src 'none'; " +
   "base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
 // Same as PROD_LOCAL with connect-src 'self' only (origin omitted together with its leading space).
-const PROD_NO_ORIGIN = PROD_LOCAL.replace(" http://127.0.0.1:55421", "");
+const PROD_NO_ORIGIN = PROD_LOCAL.replace(" http://127.0.0.1:25421", "");
 
 function directives(csp: string): Map<string, string[]> {
   const out = new Map<string, string[]>();
@@ -106,7 +106,7 @@ describe("buildCsp (task 3 nonce CSP, threat model 6.3 / N1)", () => {
     expect(directives(prod("https://abc.supabase.co")).get("connect-src")).toEqual(["'self'", "https://abc.supabase.co"]);
   });
 
-  it.each(["javascript:alert(1)", "ftp://127.0.0.1:55421", "not a url", "data:text/html,x"])(
+  it.each(["javascript:alert(1)", "ftp://127.0.0.1:25421", "not a url", "data:text/html,x"])(
     "N1/H6: supabaseUrl %j fails closed to connect-src 'self'",
     (supabaseUrl) => {
       expect(prod(supabaseUrl)).toBe(PROD_NO_ORIGIN);

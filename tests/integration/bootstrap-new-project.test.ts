@@ -1433,7 +1433,10 @@ describe("AC-F16: the template's supabase/production/auth.json", () => {
     for (const m of tJson().managed) {
       expect(Object.prototype.hasOwnProperty.call(ALLOWED_KEYS, m.key), m.key).toBe(true);
       const s = String(m.source ?? "");
-      expect(s, m.key).toMatch(/https:\/\/supabase\.com\/docs\/\S+.*read \d{4}-\d{2}-\d{2}|new hosted project/);
+      // 4ib-3 writes the doc links without https:// (prod-auth AC1 allows no URL in the file).
+      expect(s, m.key).toMatch(/(?<![\w.-])supabase\.com\/docs\/\S+.*read \d{4}-\d{2}-\d{2}|new hosted project/);
+      // qa-test 4ib-3: no URL scheme at all (prod-auth AC1), and only supabase.com itself, not a look-alike host.
+      expect(s, m.key).not.toMatch(/:\/\/|[\w-]supabase\.com|supabase\.com\.[a-z]/i);
       expect(s, m.key).not.toMatch(/pilot|AutomationTest|automationtest|task 4|PR #|\b4[a-z]\b/i);
     }
     expect(tText()).not.toMatch(/pilot|AutomationTest/i);

@@ -20,9 +20,6 @@ F ORCHESTRATOR.md
 F eslint.config.mjs
 F tsconfig.json
 F vitest.config.ts
-# until 4ib-3 (template versions with the placeholder page of Q4)
-F next.config.ts
-F playwright.config.ts
 F roles/README.md
 F roles/backend-dev.md
 F roles/code-reviewer.md
@@ -86,6 +83,11 @@ S supabase/config.toml 1 project_id = "AutomationTest" => project_id = "{{PROJEC
 T templates/PROJECT_CONTEXT.md PROJECT_CONTEXT.md
 T templates/template-repo/CHANGELOG.md CHANGELOG.md
 T templates/template-repo/README.md README.md
+T templates/template-repo/app/layout.tsx app/layout.tsx
+T templates/template-repo/app/page.tsx app/page.tsx
+T templates/template-repo/next.config.ts next.config.ts
+T templates/template-repo/playwright.config.ts playwright.config.ts
+T templates/template-repo/tests/e2e/home-spec.ts tests/e2e/home.spec.ts
 T templates/template-repo/supabase/production/auth.json supabase/production/auth.json
 T templates/template-repo/tasks/README.md tasks/README.md
 T templates/template-repo/tasks/decisions/README.md tasks/decisions/README.md
@@ -100,6 +102,9 @@ P public/**
 P tests/e2e/**
 P types/database.ts
 P proxy.ts
+P next.config.ts
+P playwright.config.ts
+P .github/workflows/template.yml
 P PROJECT_CONTEXT.md
 P CHANGELOG.md
 P tests/integration/app-code-static.test.ts
@@ -109,6 +114,7 @@ P tests/integration/security-headers.test.ts
 P tests/integration/pilot-history-*.test.ts
 P tests/integration/export-template.test.ts
 P tests/integration/bootstrap-new-project.test.ts
+P tests/integration/template-workflow.test.ts
 P supabase/migrations/20261125165117_create_todos.sql
 P supabase/tests/03_todos_test.sql
 P supabase/production/auth.json

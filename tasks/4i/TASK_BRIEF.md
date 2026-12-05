@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (4ia DONE, PR #37; 4ib-1 DONE, PR #38; slice 4ib-2 in review on `feat/4ib2-bootstrap-readme` (`tasks/4ib2/`); slice 4ib-3 on `feat/4ib3-template-ci` (`tasks/4ib3/`)) |
+| State | IN_PROGRESS (4ia DONE, PR #37; 4ib-1 DONE, PR #38 (2047908); 4ib-2 DONE, PR #39 (f315329); slice 4ib-3 on `feat/4ib3-template-ci` (`tasks/4ib3/`)) |
 | Owner role | devops-cicd (build: export, bootstrap script, template-only files, workflow and script changes); qa-test (tests: `tests/integration/**`); security (design note before the build, then the gate); git-release (first publish to the template repo, with the person); product-spec (sub-briefs 4ia-4ie from this brief) |
 | Branch | one per slice (section "Slices"): `chore/4ia-template-ready`, `feat/4ib-template-export`, `ci/4ic-gate-private-repos`, `chore/4id-template-publish`, `feat/4ie-plugin-and-skills`. This brief itself: `docs/4i-template-packaging` |
 | Worktree | `../wt-4i<x>-<role>` per slice (e.g. `../wt-4ia-devops-cicd`, `../wt-4ia-qa-test`) |
@@ -990,6 +990,51 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
   default. Not exercised: a failure between temp write and rename (needs a non-root fixture; qa-test).
 - **No test file changed in 4ib-2**, so no local test run; the qa-test tests for the bootstrap come next.
 
+### devops-cicd, 2026-12-04 (slice 4ib-3: template CI job, placeholder app; contract for qa-test)
+
+- **Branch** `feat/4ib3-template-ci` from d7065f4 (4ib-2); sub-brief `tasks/4ib3/TASK_BRIEF.md`.
+- **Contract for qa-test (4ib-3):**
+  - Workflow `.github/workflows/template.yml` (pilot-only, P in the manifest): `on: pull_request` (opened,
+    synchronize, reopened), workflow `permissions: contents: read`, one job id and name `template-export`, no
+    `environment:`, no `secrets.`, no artifact step, checkout of the PR head sha with `persist-credentials: false`.
+    Steps: export into `$RUNNER_TEMP/template` (and a second export, `diff -r`); `specs/` absent, `tasks/` holds only
+    the 3 skeleton files, `board.sh` and `lessons.sh` exit 0; `git init` (main) and a commit; bootstrap
+    `--non-interactive` (name "Template check"), no `{{` left, `git status` exactly the 4 targets; branch
+    `chore/tmplchk-verify` with brief `tasks/tmplchk/TASK_BRIEF.md` (allowed path `README.md`); pinned npm, `npm ci`,
+    Chromium, `supabase start`, masked `NEXT_PUBLIC_SUPABASE_URL` / `_ANON_KEY`; `verify.sh --brief
+    tasks/tmplchk/TASK_BRIEF.md` with `CI=true`. verify.sh covers AC-B9 (`npm run test` = Vitest over the exported
+    `tests/integration/**`, `supabase test db`) and AC-B11 (build, bundle scan, `test:e2e`).
+  - Template-only files (T): `app/layout.tsx`, `app/page.tsx` (heading "New project", no auth, no DB, no fonts),
+    `next.config.ts` (the baseline headers of this repo's file, no `cacheComponents`, no pilot comments),
+    `playwright.config.ts` (the lock guard byte-identical to this repo's, no required env vars, same web server),
+    `tests/e2e/home.spec.ts` (source `templates/template-repo/tests/e2e/home-spec.ts`, so this repo's Vitest doesn't
+    collect it): page 200, an `h1`, `X-Frame-Options DENY`, `nosniff`, referrer policy, HSTS. This repo's
+    `next.config.ts` and `playwright.config.ts` become P.
+  - Dependency set: unchanged (`@supabase/ssr`, `@supabase/supabase-js`, `next`, `react`, `react-dom`, `zod`; dev
+    `@playwright/test`, `@types/*`, `eslint`, `eslint-config-next`, `supabase`, `typescript`, `vitest`). Reason: one
+    lockfile for both repos (no second lockfile to keep in step), and a Supabase/Next.js project uses all of them.
+  - `prod-auth.test.ts`: `IN_TEMPLATE` = `TEMPLATE_VERSION` exists. `FILE_TEXT` is the committed `auth.json`;
+    `AUTH_TEXT` (injected into behaviour ACs) is that file with every `expected` set to its `target` in the template,
+    the file itself here. AC2 in the template checks `TEMPLATE_EXPECTED`, targets/units/paths as AC2, sources citing
+    `supabase.com/docs/` or `Supabase CLI 3.2.0` and no checklist run; AC6 skips the pilot checklist pins there;
+    AC39/AC40 hash `FILE_TEXT` (the spawned script reads the file). New test "F16 (task 4i)" checks the T source here.
+    The template `auth.json` sources hold no `https://` (AC1 forbids URLs in the file) and its `not_managed` entries
+    keep a `checklist` key ("README: Production auth settings").
+  - `gate-app.test.ts` TM1: the workflow list ignores `template.yml` (pilot-only); every file's job names still checked.
+- **Built (4ib-3):** `.github/workflows/template.yml`; T sources `templates/template-repo/{app/layout.tsx,
+  app/page.tsx,next.config.ts,playwright.config.ts,tests/e2e/home-spec.ts}`; manifest (this repo's
+  `next.config.ts`, `playwright.config.ts` and `template.yml` are P); template `auth.json` sources without
+  `https://` and with a generic `checklist`; `prod-auth.test.ts` and `gate-app.test.ts` as in the contract. This
+  branch carries 4ib-1 (with qa-test's fixes, 15f4a77) and 4ib-2 by merge commits (no force-push).
+- **Verified locally:** export of the head PASS (real gitleaks 8.30.1). In the exported tree after the bootstrap
+  (`git status` = the 4 targets): `tsc --noEmit` 0, `eslint` 0, `next build` (Node 24.11.0) writes `.next/static`
+  (9 files) for `/` and `/_not-found`. Tests through `db-lock.sh run`, one at a time: `prod-auth.test.ts` here
+  246/246 and in the exported tree 246/246 (before the last source edit: 242/246, the four fixed since: AC1 URL,
+  AC2 source, AC39/AC40 hash), `gate-app.test.ts` 281/281 here and in the exported tree. Not run locally: `home.spec.ts` (no Chromium on the agent
+  machine; the Playwright download is blocked), the job itself and `verify.sh` (CI only, ORCHESTRATOR 3b).
+- **Needs the person:** the new workflow is under `.github/` (protected: label). After its first green run, adding
+  `template-export` to `main`'s required checks is the person's setting (Q10).
+
 ### qa-test, 2026-12-04 (slice 4ib-1: export fixture and abuse tests)
 
 - **Changed:** `tests/integration/export-template.test.ts` (new, 164 tests); `scripts/template/manifest.txt` one line
@@ -1101,27 +1146,6 @@ updated in place (`--hash`, exit 3, kinds, globs, `host`, gitleaks config, owner
 - **Verified:** `export-template.test.ts` 207/207 through `db-lock.sh run` (real gitleaks 8.30.1 on `PATH`). qa-test
   to review the new tests (the last 7 `describe` blocks).
 
-### qa-test, 2026-12-04 (slice 4ib-1: review of the round-1 fix tests)
-
-- **Reviewed** the last 7 `describe` blocks of `tests/integration/export-template.test.ts` and devops-cicd's two
-  entries above at bdfd2b3. Each fix has a negative control; the gaps found are covered by a new block
-  "qa-test controls for the round-1 fixes" (20 tests): hashed mixed-case e-mail against other mixed case; an e-mail
-  and a two-word name with accents planted in NFD; an NFD name in a file name; fullwidth text (needs NFKD, NFD alone
-  misses it); a hashed host as an e-mail domain, as a deep subdomain with a port, and in a directory name; no hit for
-  `xmyproj.example.org`, `db-myproj.example.org`, `myproj.example.net`, `Josef` vs `José`; shapes in directory names
-  (ref at top level and deep, supabase, vercel, e-mail), in a T output path and in an allowlisted binary's path;
-  gitleaks' own fatal exit 1 is exit 3 with the out dir removed (stub; before, only the real-gitleaks test caught
-  it); a leak is still exit 1 with the export's `--exit-code`.
-- **Revert checks (script patched locally, restored, not committed):** fold NFKD -> NFD fails the fullwidth test;
-  no parent domains fails 2 host tests; no path shape scan fails 6; `--exit-code 1` fails the leak test; no mark
-  dropping fails the NFD e-mail test. The real-gitleaks controls (skip list, broken config) fail with the old config
-  where gitleaks is on `PATH` (CI); locally without gitleaks they return early.
-- **Verified:** `bash scripts/db-lock.sh run -- npx vitest run tests/integration/export-template.test.ts` with real
-  gitleaks 8.30.1 on `PATH`: **227/227 passed**. eslint clean. No bug found.
-- **Notes (not bugs under the contract):** a hashed host inside a longer host (`myproj.example.org.evil.com`) and a
-  hashed e-mail with a `+tag` are not matched; hashed values inside UTF-16 files are not matched (the deny list
-  does catch UTF-16). Left for security to judge.
-
 ### qa-test, 2026-12-04 (slice 4ib-2: bootstrap fixture and abuse tests)
 
 - **Changed:** `tests/integration/bootstrap-new-project.test.ts` (new, 427 tests); `scripts/template/manifest.txt` one
@@ -1210,6 +1234,63 @@ updated in place (`--hash`, exit 3, kinds, globs, `host`, gitleaks config, owner
   `P tests/integration/bootstrap-new-project.test.ts` confirmed.
 - **Verified:** `bootstrap-new-project.test.ts` 431/431 through `db-lock.sh run`.
 
+### qa-test, 2026-12-04 (slice 4ib-3: template.yml, placeholder app, template branches)
+
+- **New:** `tests/integration/template-workflow.test.ts` (33 tests; P in the manifest, line added; sub-brief allowed
+  paths gain it). template.yml rules are one function checked on the real file (no problem) and on 21 one-rule
+  mutations (each must be reported): `pull_request` only, workflow `contents: read` and no job permissions, one job
+  `template-export` (no reserved id/name), timeout, no `environment:`, no `secrets.`/token, no artifact or cache action,
+  every action pinned to a 40-hex SHA with a version comment and the same SHA as ci.yml, one checkout of the PR head
+  sha with `persist-credentials: false`, no `${{ }}` in `run:`, no push/`gh`/curl/wget, `rm -rf` and export targets
+  only under `$RUNNER_TEMP`, two exports into two dirs plus `diff -r` of them, every later step in
+  `${{ runner.temp }}/template`, order export -> bootstrap (stdin `/dev/null`) -> verify.sh (`CI=true`), no
+  `continue-on-error`, no step `if:` but `always()` on supabase stop; the job's tasks skeleton list equals the
+  manifest's T outputs under `tasks/`. Template app: `next.config.ts` keeps the pilot's 5 headers with equal values on
+  `/(.*)`, adds none, no pilot settings; `app/layout.tsx`/`app/page.tsx` are the only app T outputs, import only
+  next/react, no supabase, fetch, cookies/headers, env, server actions, fonts, scripts, URLs or forms; the smoke spec
+  checks status, h1 and the 4 headers; `playwright.config.ts` shares the pilot's lock guard byte for byte and, with
+  comments and the REQUIRED block dropped, the same code.
+- **Tightened (devops' test changes):** `gate-app.test.ts` TM1: the workflow list is exact on each side (4 here
+  incl. `template.yml`, 3 in an exported tree), instead of ignoring `template.yml` everywhere. `prod-auth.test.ts`:
+  F16 fails here if the T source is missing (was a silent return); the template branch requires each `not_managed`
+  checklist to be `README: Production auth settings` (AC6's pins are skipped there, so nothing checked it).
+  `bootstrap-new-project.test.ts` (devops' one-line regex): the optional `https://` let any `xsupabase.com/docs/...`
+  pass and still allowed a URL; now the host must start at a boundary and no source may hold `://` or a look-alike
+  `supabase.com` host.
+- **Exported tree (manual, real gitleaks 8.30.1):** export of this commit PASS; in it, `prod-auth.test.ts` 246/246 and
+  `gate-app.test.ts` 281/281. Negative controls there: an `expected` changed -> AC2 fails; a checklist changed to
+  "see the dashboard" -> AC2 fails (passed before this change); `TEMPLATE_VERSION` removed -> 45 fail (the template
+  branch is what makes them pass, they don't skip); an extra workflow -> TM1 fails.
+- **Verified here (db-lock, one at a time):** template-workflow 33/33, gate-app 281/281, prod-auth 246/246,
+  bootstrap-new-project 431/431, export-template 207/207 (manifest changed). eslint clean. No bug in the build.
+- **Notes for security / devops (not failing tests):** (1) the template ships no Content-Security-Policy (the pilot's
+  is in `proxy.ts`, P); baseline row 11 lists a CSP header: security to say whether the placeholder app needs one.
+  (2) template.yml compares the two exports with `diff -r` only (modes and the two printed tree ids aren't compared;
+  AC-B10 doesn't require B7). (3) the export step pipes into `grep` under the default `bash -e` (no pipefail); a
+  failed second export still fails the step (no tree line, then `diff -r`). (4) qa-test's 4ib-1 round-2 commit
+  07d5550 (controls for the round-1 fixes) is on `feat/4ib-template-export` but not merged into this branch yet.
+
+### qa-test, 2026-12-04 (slice 4ib-1: review of the round-1 fix tests)
+
+- **Reviewed** the last 7 `describe` blocks of `tests/integration/export-template.test.ts` and devops-cicd's two
+  entries above at bdfd2b3. Each fix has a negative control; the gaps found are covered by a new block
+  "qa-test controls for the round-1 fixes" (20 tests): hashed mixed-case e-mail against other mixed case; an e-mail
+  and a two-word name with accents planted in NFD; an NFD name in a file name; fullwidth text (needs NFKD, NFD alone
+  misses it); a hashed host as an e-mail domain, as a deep subdomain with a port, and in a directory name; no hit for
+  `xmyproj.example.org`, `db-myproj.example.org`, `myproj.example.net`, `Josef` vs `José`; shapes in directory names
+  (ref at top level and deep, supabase, vercel, e-mail), in a T output path and in an allowlisted binary's path;
+  gitleaks' own fatal exit 1 is exit 3 with the out dir removed (stub; before, only the real-gitleaks test caught
+  it); a leak is still exit 1 with the export's `--exit-code`.
+- **Revert checks (script patched locally, restored, not committed):** fold NFKD -> NFD fails the fullwidth test;
+  no parent domains fails 2 host tests; no path shape scan fails 6; `--exit-code 1` fails the leak test; no mark
+  dropping fails the NFD e-mail test. The real-gitleaks controls (skip list, broken config) fail with the old config
+  where gitleaks is on `PATH` (CI); locally without gitleaks they return early.
+- **Verified:** `bash scripts/db-lock.sh run -- npx vitest run tests/integration/export-template.test.ts` with real
+  gitleaks 8.30.1 on `PATH`: **227/227 passed**. eslint clean. No bug found.
+- **Notes (not bugs under the contract):** a hashed host inside a longer host (`myproj.example.org.evil.com`) and a
+  hashed e-mail with a `+tag` are not matched; hashed values inside UTF-16 files are not matched (the deny list
+  does catch UTF-16). Left for security to judge.
+
 ### devops-cicd, 2026-12-04 (slice 4ib-2: code review round 1, `specs/4ib2/review.md` at 7615f0c)
 
 Finding 1 was fixed by the orchestrator in a06d650. The contract entry above is updated in place.
@@ -1229,6 +1310,49 @@ Finding 1 was fixed by the orchestrator in a06d650. The contract entry above is 
   missing-target refusal; the Q5 removal's result is checked (kept for a later template version that ships the
   brief; the export has no T line for it today); bash gate 4.3; each test's copy is removed after the test.
 - **Verified:** `bootstrap-new-project.test.ts` 436/436 through `db-lock.sh run`; export of the head PASS.
+
+### devops-cicd, 2026-12-04 (slice 4ib-3: main merged after PR #39; local Supabase ports moved)
+
+- **Merged main** (f315329, PR #39) into `feat/4ib3-template-ci` with a merge commit: `specs/4ib2/*` from main; the
+  manifest, the template `auth.json` (doc links without `https://`, `checklist` keys, `mailer_autoconfirm` citing the
+  docs page) and `bootstrap-new-project.test.ts` keep this branch's lines; Handoff entries kept once each;
+  `tasks/4ib2/TASK_BRIEF.md` State DONE (PR #39, f315329).
+- **CI port clash:** `supabase start` failed twice in CI (verify and db-check) with "failed to bind host port for
+  0.0.0.0:55424 ... address already in use" (inbucket). The local ports 55420-55429 sit inside Linux's ephemeral
+  range (32768-60999, `net.ipv4.ip_local_port_range`), which the runner hands out to outgoing connections, so any
+  of them can be taken at random. Moved to **25420-25429** (same last digit per service: API 25421, DB 25422, Studio
+  25423, inbucket 25424, analytics 25427, pooler 25429, shadow 25420), below the range. 54420-54429 (the suggested
+  example) is inside the range too, so it was not used. Changed: `supabase/config.toml` (ports plus a comment saying
+  why), `tests/integration/csp.test.ts`, `tests/integration/security-headers.test.ts`, `lib/server/csp.test.ts`; the
+  template gets the new `config.toml` through its G line. Nothing else pins them (`git grep 5542` outside `specs/`
+  and `tasks/` history: none; `.env.example` holds names only; `PROJECT_CONTEXT.md`, `playwright.config.ts`,
+  `db-lock.sh` and the workflows read no fixed Supabase port). Sub-brief allowed paths gain those 4 files.
+- **Verified** through `db-lock.sh run`, one file at a time: csp 17/17, security-headers 17/17, `lib/server/csp`
+  16/16, auth-config 21/21, export-template 227/227, prod-auth 246/246, bootstrap-new-project 436/436; export of
+  the head PASS. Not run: a local `supabase start`/`stop` (no Docker daemon on the agent machine); CI's verify and
+  db-check are the first real start on the new ports.
+
+### devops-cicd, 2026-12-04 (slice 4ib-3: template-export's first run; code review round 1, `specs/4ib3/review.md` at 22153c2)
+
+- **Finding 1 (blocker, `db-lock.test.ts` in the template):** the first `template-export` run (PR #40, a0809e6) failed
+  2 of 1442 tests, both pinning the pilot's Playwright env-var check, which the template's `playwright.config.ts`
+  doesn't have. `db-lock.test.ts` now keys on `TEMPLATE_VERSION` (as prod-auth and gate-app do). In the template the
+  fixture repo gets a trivial `tests/e2e/qa-guard.spec.ts`; without the lock Playwright refuses with the lock message
+  and never lists it; with the lock the lock message is absent and `playwright test --list` exits 0 listing
+  `Total: 1 test in 1 file`. Static: the guard comes before `defineConfig(` and before every other `process.env`
+  read (both repos), and the template has no `REQUIRED` block; the pilot keeps its `REQUIRED` order assert. Added to
+  the sub-brief's allowed paths.
+- **Finding 2 (F16 decision file, item 2 out of date):** `tasks/decisions/2026-12-04-4ib2-f16-cli-defaults.md` item 2
+  says `mailer_autoconfirm` cites the docs page without a read date. Since 4ib-3 it cites
+  `supabase.com/docs/guides/auth/passwords` with "(read 2026-12-04)", which AC-F16 accepts, so item 2 no longer
+  applies. Item 1 (the 10 keys at the CLI defaults, "not yet read") is unchanged. The decision file is not edited.
+- **Finding 3:** `template.yml`'s export step starts with `set -o pipefail`.
+- **Finding 4 / security's recommendation:** the template README ("Your copy") says the placeholder sends no
+  Content-Security-Policy and that the project's first threat model must add one.
+- **Verified:** here, through `db-lock.sh run`: `db-lock.test.ts` 65/65, `template-workflow.test.ts` 33/33. In a
+  scratch export of the head, made a repository and bootstrapped as `template.yml` does, with node_modules linked:
+  `db-lock.test.ts` 65/65, then the whole exported `tests/integration/**` as one job through `db-lock.sh run`:
+  10 files, **1442/1442 passed** (real gitleaks 8.30.1 on `PATH`, no local Supabase stack running).
 
 ## Blocked (fill in only when BLOCKED)
 

@@ -1623,12 +1623,20 @@ const PW_CLI = join(ROOT, "node_modules", "@playwright", "test", "cli.js");
 const VITEST_MSG = "local test lock not held: run it as  bash scripts/db-lock.sh run -- npx vitest run <files>";
 const PW_MSG = "local test lock not held: run it as  bash scripts/db-lock.sh run -- npx playwright test <files>";
 const PW_ENV_MSG = "Playwright: NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, MAILPIT_URL not set";
+// The template (an exported tree holds TEMPLATE_VERSION; task 4i, slice 4ib-3) ships a playwright.config.ts with the
+// same lock guard but no env-var check: past the guard, `playwright test --list` lists a trivial spec instead of
+// stopping at the pilot's env-var check. Both mark "past the guard"; the guard asserts are the same in both.
+const IN_TEMPLATE = existsSync(join(ROOT, "TEMPLATE_VERSION"));
+const PW_SPEC = "qa-guard.spec.ts";
+const PW_PAST = IN_TEMPLATE ? PW_SPEC : PW_ENV_MSG;
 /** Puts this repo's two runner configs (the files under test), node_modules and a trivial test into `repo`. */
 function guardRepo(repo: string) {
   copyFileSync(join(ROOT, "vitest.config.ts"), join(repo, "vitest.config.ts"));
   copyFileSync(join(ROOT, "playwright.config.ts"), join(repo, "playwright.config.ts"));
   symlinkSync(join(ROOT, "node_modules"), join(repo, "node_modules"), WIN ? "junction" : "dir");
   writeFiles(repo, { "tests/qa.test.ts": 'import { it, expect } from "vitest";\nit("runs", () => expect(1).toBe(1));\n' });
+  if (IN_TEMPLATE)
+    writeFiles(repo, { [`tests/e2e/${PW_SPEC}`]: 'import { test } from "@playwright/test";\ntest("lists", () => {});\n' });
 }
 const NODE = process.execPath;
 const vitestArgs = ["run", "tests/qa.test.ts"];
@@ -1647,6 +1655,7 @@ describe.concurrent("D. runner guards (AC22, AC23, AC31)", { timeout: TEST_TIMEO
     expect(p.stdout + p.stderr).toContain(PW_MSG);
     // checked before the existing env-var check: the env-var message is not reached
     expect(p.stdout + p.stderr).not.toContain("not set. Start the local stack");
+    expect(p.stdout + p.stderr).not.toContain(PW_PAST);
   });
 
   it("AC22/AC23: unset or non-matching token -> refused; with the lock held via `run`, both load as today", async () => {
@@ -1662,21 +1671,25 @@ describe.concurrent("D. runner guards (AC22, AC23, AC31)", { timeout: TEST_TIMEO
       const p = spawnSync(NODE, [PW_CLI, ...pwArgs], { cwd: repo, env: e, encoding: "utf8" });
       expect(p.status).not.toBe(0);
       expect(p.stdout + p.stderr).toContain(PW_MSG);
-      expect(p.stdout + p.stderr).not.toContain(PW_ENV_MSG);
+      expect(p.stdout + p.stderr).not.toContain(PW_PAST);
     }
     // negative control: the matching token passes both guards
     const e = env(ctx, repo, { DB_LOCK_TOKEN: token });
     const v = spawnSync(NODE, [VITEST_CLI, ...vitestArgs], { cwd: repo, env: e, encoding: "utf8" });
     expect(v.status, v.stdout + v.stderr).toBe(0);
     const p = spawnSync(NODE, [PW_CLI, ...pwArgs], { cwd: repo, env: e, encoding: "utf8" });
-    expect(p.stdout + p.stderr).toContain(PW_ENV_MSG); // past the guard, at the existing env-var check
+    expect(p.stdout + p.stderr).toContain(PW_PAST); // past the guard: the pilot's env-var check, or the template's spec list
+    if (IN_TEMPLATE) {
+      expect(p.status, p.stdout + p.stderr).toBe(0); // Playwright got as far as listing the tests
+      expect(p.stdout).toMatch(/Total: 1 test in 1 file/);
+    }
     expect(p.stdout + p.stderr).not.toContain(PW_MSG);
     rmSync(lockDir(repo), { recursive: true });
     // the real way: db-lock.sh run -- <runner>
     const rv = await lockSh(["run", "--", NODE, posix(VITEST_CLI), ...vitestArgs], repo, env(ctx, repo));
     expect(rv.code, rv.stdout + rv.stderr).toBe(0);
     const rp = await lockSh(["run", "--", NODE, posix(PW_CLI), ...pwArgs], repo, env(ctx, repo));
-    expect(rp.stdout + rp.stderr).toContain(PW_ENV_MSG);
+    expect(rp.stdout + rp.stderr).toContain(PW_PAST);
     expect(rp.stdout + rp.stderr).not.toContain(PW_MSG);
     // from a linked worktree (gitdir: file + commondir), the main checkout's lock counts
     const wt = join(dirname(repo), "wt-g");
@@ -2207,8 +2220,16 @@ describe("static checks (AC12, AC24, AC25, AC34, AC38-AC40, AC42, row 14)", () =
       const cp = /from "node:child_process"/.test(src) ? /import \{([^}]*)\} from "node:child_process"/.exec(src)![1] : "";
       for (const fn of cp.split(",").map((s) => s.trim()).filter(Boolean)) expect(["execFileSync", "spawnSync"], name).toContain(fn);
     }
-    // AC22: the guard runs before the Playwright env-var check; the message is the Playwright one
-    expect(PW_SRC.indexOf("if (!localTestLockHeld()) throw")).toBeLessThan(PW_SRC.indexOf("const REQUIRED ="));
+    // AC22: the guard runs before the Playwright env-var check (the template has none) and before the config;
+    // the message is the Playwright one
+    const guardAt = PW_SRC.indexOf("if (!localTestLockHeld()) throw");
+    expect(guardAt).toBeGreaterThan(-1);
+    expect(guardAt).toBeLessThan(PW_SRC.indexOf("export default defineConfig("));
+    // every other env read comes after the guard
+    for (const m of PW_SRC.matchAll(/process\.env(?:\.([A-Za-z_]+)|\[)/g))
+      if (m[1] !== "DB_LOCK_TOKEN") expect(m.index, `process.env.${m[1] ?? "[dynamic]"}`).toBeGreaterThan(guardAt);
+    if (IN_TEMPLATE) expect(PW_SRC).not.toMatch(/^const REQUIRED =/m); // the template has no env-var check
+    else expect(guardAt).toBeLessThan(PW_SRC.indexOf("const REQUIRED ="));
     expect(PW_SRC).toContain(`"${PW_MSG}"`);
     expect(VITEST_SRC).toContain(`"${VITEST_MSG}"`);
   });
