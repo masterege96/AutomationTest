@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (devops-cicd building; drafted by devops-cicd for the orchestrator/product-spec to confirm) |
+| State | DONE (PR #39, merged to main as f315329) |
 | Owner role | devops-cicd (bootstrap script, README, template `auth.json`, manifest entries); qa-test (bootstrap fixture and abuse tests) |
 | Branch | `feat/4ib2-bootstrap-readme` |
 | Worktree | `/home/claude/wt-4ib2` (agent machine) |

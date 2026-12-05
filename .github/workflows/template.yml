@@ -1,0 +1,121 @@
+name: template
+
+# Task 4i AC-B10: exports this PR's head into $RUNNER_TEMP with scripts/export-template.mjs and proves the template
+# there: the export's own checks (AC-B2, B5), the tasks skeleton (B6), a non-interactive bootstrap dry run (section C),
+# then verify.sh on a task branch with a brief (B11), which runs the framework tests (B9: Vitest over the exported
+# tests/integration/**, supabase test db) and builds the placeholder app for the bundle scan. Same trust as `verify`:
+# pull_request only, read-only token, no environment, no secret, no artifact. Nothing here is ever published (F5, F6).
+# This file is pilot-only (never exported: scripts/template/manifest.txt).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: template-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_VERSION: 8.30.1 # same pin as ci.yml
+
+jobs:
+  template-export:
+    name: template-export
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install gitleaks (pinned, checksum verified)
+        run: bash scripts/ci/install-gitleaks.sh "$GITLEAKS_VERSION"
+
+      - name: Export the PR head (AC-B1 to B7 checks run inside the export)
+        run: |
+          set -o pipefail
+          node scripts/export-template.mjs HEAD "$RUNNER_TEMP/template"
+          node scripts/export-template.mjs HEAD "$RUNNER_TEMP/template-again" | grep '^export: tree '
+          diff -r "$RUNNER_TEMP/template" "$RUNNER_TEMP/template-again"
+          rm -rf "$RUNNER_TEMP/template-again"
+
+      - name: Make it a repository (main = the export) and check the tasks skeleton (AC-B6)
+        working-directory: ${{ runner.temp }}/template
+        env:
+          GIT_AUTHOR_NAME: template-check
+          GIT_AUTHOR_EMAIL: template-check@example.com
+          GIT_COMMITTER_NAME: template-check
+          GIT_COMMITTER_EMAIL: template-check@example.com
+        run: |
+          test ! -e specs
+          test "$(find tasks -type f | LC_ALL=C sort | tr '\n' ' ')" = "tasks/README.md tasks/decisions/README.md tasks/incidents/README.md "
+          git init -q -b main && git add -A && git commit -qm "template export"
+          git remote add origin https://github.com/example-owner/example-app.git
+          bash scripts/board.sh
+          bash scripts/lessons.sh
+
+      - name: Bootstrap dry run (non-interactive, section C)
+        working-directory: ${{ runner.temp }}/template
+        env:
+          GIT_AUTHOR_NAME: template-check
+          GIT_AUTHOR_EMAIL: template-check@example.com
+          GIT_COMMITTER_NAME: template-check
+          GIT_COMMITTER_EMAIL: template-check@example.com
+        run: |
+          bash scripts/bootstrap-new-project.sh --non-interactive --name "Template check" \
+            --description "Checks the template in CI." --hosting supabase-hosted --production-url not-decided \
+            --deploy-path github-integration </dev/null
+          if grep -n '{{' PROJECT_CONTEXT.md; then echo "placeholders left"; exit 1; fi
+          test "$(git status --short | LC_ALL=C sort | tr '\n' ' ')" = " M PROJECT_CONTEXT.md  M package-lock.json  M package.json  M supabase/config.toml "
+          git commit -qam "bootstrap" && git update-ref refs/remotes/origin/main HEAD
+          git switch -q -c chore/tmplchk-verify
+          mkdir -p tasks/tmplchk
+          printf '%s\n' '# Task tmplchk: template check' '' '| Field | Value |' '|-------|-------|' \
+            '| State | IN_PROGRESS |' '' '## Scope' '' '**Allowed paths**' '' '```' 'README.md' '```' > tasks/tmplchk/TASK_BRIEF.md
+          git add tasks && git commit -qm "template check brief"
+
+      - name: Use the pinned npm and install (lockfile only)
+        working-directory: ${{ runner.temp }}/template
+        run: |
+          npm install -g "$(node -p "require('./package.json').packageManager")"
+          npm ci
+
+      - name: Install Playwright Chromium (version from the lockfile)
+        working-directory: ${{ runner.temp }}/template
+        run: npx --no-install playwright install --with-deps chromium
+
+      - name: Start the local Supabase stack
+        working-directory: ${{ runner.temp }}/template
+        run: npx --no-install supabase start
+
+      # Values are read at run time, masked, and written only to $GITHUB_ENV (never stored or printed).
+      - name: Export the local stack env for the tests (masked)
+        working-directory: ${{ runner.temp }}/template
+        run: |
+          status_env=$(npx --no-install supabase status -o env) || { echo "supabase status failed"; exit 1; }
+          read_status() { printf '%s\n' "$status_env" | sed -nE "s/^$1=\"?([^\"]*)\"?[[:space:]]*\$/\1/p" | head -n 1; }
+          for pair in NEXT_PUBLIC_SUPABASE_URL=API_URL NEXT_PUBLIC_SUPABASE_ANON_KEY=ANON_KEY; do
+            name="${pair%%=*}"; src="${pair#*=}"
+            value="$(read_status "$src")"
+            if [ -z "$value" ]; then echo "supabase status -o env has no $src"; exit 1; fi
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+
+      - name: verify.sh in the template on a task branch (AC-B9, AC-B11)
+        working-directory: ${{ runner.temp }}/template
+        env:
+          CI: "true"
+        run: GITHUB_HEAD_REF=chore/tmplchk-verify bash scripts/verify.sh --brief tasks/tmplchk/TASK_BRIEF.md
+
+      - name: supabase stop
+        if: always()
+        working-directory: ${{ runner.temp }}/template
+        run: npx --no-install supabase stop --no-backup || true

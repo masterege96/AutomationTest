@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildCsp, generateNonce, supabaseOrigin } from "./csp";
 
 const NONCE = "AAAAAAAAAAAAAAAAAAAAAA==";
-const SB = "http://127.0.0.1:55421";
+const SB = "http://127.0.0.1:25421";
 
 describe("buildCsp", () => {
   it("production string equals threat model 6.3 exactly", () => {
@@ -58,6 +58,6 @@ describe("generateNonce", () => {
 
 describe("supabaseOrigin", () => {
   it("keeps the port and drops the path", () => {
-    expect(supabaseOrigin("http://127.0.0.1:55421/rest/v1")).toBe("http://127.0.0.1:55421");
+    expect(supabaseOrigin("http://127.0.0.1:25421/rest/v1")).toBe("http://127.0.0.1:25421");
   });
 });
