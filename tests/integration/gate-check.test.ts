@@ -871,7 +871,8 @@ describe("gate.yml static checks (task 4b AC23, AC24)", () => {
 
   it("AC23: no checkout of the PR: checkout comes before the fetch, no git checkout/switch/worktree/reset afterwards", () => {
     const iCheckout = all.findIndex((s) => /uses:\s*actions\/checkout@/.test(s.text));
-    const iFetch = all.findIndex((s) => /git fetch[^\n]*refs\/pull\/[^\n]*\/head:refs\/pr\/head/.test(s.text));
+    // Task 4ic: the fetch is `git -c ... -c ... fetch ... "+refs/pull/${PR}/head:refs/pr/head"` over continued lines.
+    const iFetch = all.findIndex((s) => /\bfetch --no-tags[^\n]*refs\/pull\/[^\n]*\/head:refs\/pr\/head/.test(s.text));
     expect(iCheckout).toBeGreaterThanOrEqual(0);
     expect(iFetch).toBeGreaterThan(iCheckout);
     // Task 4ca: every job's steps (the App jobs included), not only the judge's.
@@ -929,7 +930,8 @@ describe("gate.yml static checks (task 4b AC23, AC24)", () => {
 
   // Task 4ca updated this test: the only stored secret in the file is the App key, as the token step's private-key
   // input in the two App jobs (AC3); the judge job has none.
-  it("AC24: GH_TOKEN: github.token only in the read step; no stored secret; the Gate step gets no token", () => {
+  // Task 4ic updated this test: the fetch step also gets the job token, as FETCH_TOKEN (threat model T8).
+  it("AC24: GH_TOKEN: github.token only in the read step (FETCH_TOKEN in the fetch step); no stored secret; the Gate step gets no token", () => {
     const secretLines = YML_LINES.map(stripComment).filter((l) => /secrets\./.test(l));
     expect(secretLines).toEqual(APP_JOBS.map(() => "          private-key: ${{ secrets.GATE_APP_PRIVATE_KEY }}"));
     for (const j of APP_JOBS) {
@@ -938,22 +940,26 @@ describe("gate.yml static checks (task 4b AC23, AC24)", () => {
     expect((JOBS[JUDGE_JOB] ?? []).join("\n")).not.toMatch(/secrets\./);
     expect(GATE_YML).not.toMatch(/GITHUB_TOKEN/);
     const withToken = all.filter((s) => /github\.token/.test(s.text));
-    expect(withToken.map((s) => s.name)).toEqual(["Read label time and push times (GitHub API, read only)"]);
-    expect(withToken[0].text).toMatch(/^\s+GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}\s*$/m);
+    expect(withToken.map((s) => s.name)).toEqual([
+      "Fetch PR head (read only) and pin it to the reported SHA",
+      "Read label time and push times (GitHub API, read only)",
+    ]);
+    expect(withToken[0].text.split("\n").filter((l) => /github\.token/.test(l)).map((l) => l.trim())).toEqual(["FETCH_TOKEN: ${{ github.token }}"]);
+    expect(withToken[1].text).toMatch(/^\s+GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}\s*$/m);
     // Task 4cb AC13a: the only other use is the report step's RUNS_READ_TOKEN (the runs lookup), never GH_TOKEN there.
-    expect((GATE_YML.match(/github\.token/g) ?? []).length).toBe(2);
+    expect((GATE_YML.match(/github\.token/g) ?? []).length).toBe(3);
     const reportUses = steps("gate-report").filter((s) => /github\.token/.test(s.text));
     expect(reportUses.map((s) => s.name)).toEqual(["Report the verdict on the App check"]);
     expect(reportUses[0].text.split("\n").filter((l) => /github\.token/.test(l)).map((l) => l.trim())).toEqual(["RUNS_READ_TOKEN: ${{ github.token }}"]);
     const gate = all.find((s) => /scripts\/gate-check\.sh/.test(s.text));
     expect(commands(gate?.text ?? "").join(" ")).not.toMatch(/GH_TOKEN|token/i);
-    expect(all.indexOf(withToken[0])).toBeLessThan(all.indexOf(gate as Step));
+    expect(all.indexOf(withToken[1])).toBeLessThan(all.indexOf(gate as Step));
   });
 
   // Task 4c (AC26, AC23) updated this test: the read step also GETs the PR's current labels (all pages) and its
   // current base, so it makes 4 gh api calls (label events, activity, current labels, base).
   it("AC24: the read step only reads (gh api GET), from server times (labeled created_at, activity timestamp/after)", () => {
-    const read = all.find((s) => /github\.token/.test(s.text));
+    const read = all.find((s) => /GH_TOKEN:\s*\$\{\{\s*github\.token/.test(s.text)); // task 4ic: the fetch step has FETCH_TOKEN
     expect(read).toBeDefined();
     const cmds = commands(read?.text ?? "").filter((c) => /\bgh\s+api\b/.test(c));
     expect(cmds.length).toBe(4);
@@ -976,7 +982,7 @@ describe("gate.yml static checks (task 4b AC23, AC24)", () => {
   });
 
   it("AC24: fail closed: the read step empties its outputs first, the Gate step passes them unchanged, nothing can skip or soften the gate", () => {
-    const read = all.find((s) => /github\.token/.test(s.text));
+    const read = all.find((s) => /GH_TOKEN:\s*\$\{\{\s*github\.token/.test(s.text)); // task 4ic: the fetch step has FETCH_TOKEN
     expect(read?.text).toMatch(/: > "\$RUNNER_TEMP\/label-time"; : > "\$RUNNER_TEMP\/pushes"/);
     const gate = all.find((s) => /scripts\/gate-check\.sh/.test(s.text));
     expect(gate?.text).toMatch(/FRAMEWORK_LABEL_TIME="\$\(cat "\$RUNNER_TEMP\/label-time"\)"/);

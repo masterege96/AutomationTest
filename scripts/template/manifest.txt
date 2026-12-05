@@ -65,6 +65,7 @@ F tests/integration/db-lock.test.ts
 F tests/integration/drift-workflow.test.ts
 F tests/integration/gate-app.test.ts
 F tests/integration/gate-check.test.ts
+F tests/integration/gate-fetch.test.ts
 F tests/integration/gate-spoof-fixture.ts
 F tests/integration/gate-spoof.test.ts
 F tests/integration/gate-yml.ts

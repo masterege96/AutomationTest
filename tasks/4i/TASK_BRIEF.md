@@ -1354,6 +1354,11 @@ Finding 1 was fixed by the orchestrator in a06d650. The contract entry above is 
   `db-lock.test.ts` 65/65, then the whole exported `tests/integration/**` as one job through `db-lock.sh run`:
   10 files, **1442/1442 passed** (real gitleaks 8.30.1 on `PATH`, no local Supabase stack running).
 
+### devops-cicd, 2026-12-04 (slice 4ic: started)
+
+- Sub-brief, contract and build notes: `tasks/4ic/TASK_BRIEF.md` (branch `ci/4ic-gate-private-repos`). The template
+  README's "works only in a public repo until 4ic" sentence is replaced there ("Your copy > Visibility").
+
 ## Blocked (fill in only when BLOCKED)
 
 - **Missing:**

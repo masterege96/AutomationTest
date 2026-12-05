@@ -576,7 +576,9 @@ const LABEL_AWK = (() => {
 
 describe("gate.yml and gate-check.sh static checks (task 4c AC22, AC23, AC25-AC27, AC32)", () => {
   const all = steps();
-  const read = all.find((s) => /github\.token/.test(s.text));
+  // Task 4ic: the fetch step also has the job token (as FETCH_TOKEN); the read step is the one with GH_TOKEN.
+  const read = all.find((s) => /GH_TOKEN:\s*\$\{\{\s*github\.token/.test(s.text));
+  const fetchStep = all.find((s) => /FETCH_TOKEN:\s*\$\{\{\s*github\.token/.test(s.text));
   const gate = all.find((s) => /scripts\/gate-check\.sh/.test(s.text));
   const apis = commands(read?.text ?? "").filter((c) => /\bgh\s+api\b/.test(c));
 
@@ -661,7 +663,8 @@ describe("gate.yml and gate-check.sh static checks (task 4c AC22, AC23, AC25-AC2
   // Task 4ca updated this test: `secrets.` appears only as the App key input of the token step in the two App jobs
   // (AC3); never in the judge job. GITHUB_TOKEN still appears nowhere.
   it("AC26: the Gate step still gets no token; the token is only in the read step, which runs before Gate", () => {
-    expect(all.filter((s) => /github\.token/.test(s.text)).map((s) => s.name)).toEqual([read?.name]);
+    expect(fetchStep?.name).toBe("Fetch PR head (read only) and pin it to the reported SHA");
+    expect(all.filter((s) => /github\.token/.test(s.text)).map((s) => s.name)).toEqual([fetchStep?.name, read?.name]);
     expect(WF_GATE).not.toMatch(/GITHUB_TOKEN/);
     expect((JOBS[JUDGE_JOB] ?? []).join("\n")).not.toMatch(/secrets\./);
     const secretSteps = Object.keys(JOBS).flatMap((j) => steps(j).map((st) => [j, st] as [string, Step])).filter(([, st]) => /secrets\./.test(st.text));
