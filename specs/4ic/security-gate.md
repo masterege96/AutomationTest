@@ -7,6 +7,37 @@ not read). Reviewed: `git diff f315329...a997d14` (PR #41, branch `ci/4ic-gate-p
 `tasks/4ic/TASK_BRIEF.md`, `specs/4i/threat-model.md` section 4 T8 (items 1-7), T9, F8, F9, residuals R3 and R8, and
 `roles/security.md`. No code, test, workflow, setting, label or secret touched; no GitHub write except this push.
 
+## Re-gate at 49be201 (main merged)
+
+security, 2026-12-05, scope: what merge commit 49be201 (main 4fc2aa6 = PR #40, slice 4ib-3) changed in the 4ic work.
+PR #40's own content was gated and merged on main (`specs/4ib3/security-gate.md`); it is not re-reviewed here except
+where it meets 4ic. Result: **PASS**, no new finding; the table and findings below (at a997d14) still hold.
+
+- **4ic controls unchanged:** blob IDs at 49be201 equal 2d1db9d for `.github/workflows/gate.yml`,
+  `scripts/bootstrap-check.sh`, `scripts/gate-check.sh`, `scripts/gate-report.sh`, `ci.yml`, `drift.yml` and the
+  4ic tests (`gate-fetch`, `bootstrap-check`, `gate-check`, `gate-spoof`, `pilot-history-gate`). `git diff 2d1db9d
+  49be201` touches none of them.
+- **Auto-merged files:** `tests/integration/gate-app.test.ts`: main's change only lets the workflow list include
+  `template.yml` in the pilot (three files in the template, keyed on `TEMPLATE_VERSION`); 4ic's two added lines are
+  intact, and the TM29/token checks still run over every workflow file, `template.yml` included.
+  `templates/template-repo/README.md`: 4ic's "Visibility" bullet (gate fetch works in private repos) and main's
+  "Placeholder app" bullet both present; no stale "public repo until 4ic" text. `tasks/4i/TASK_BRIEF.md`: Handoff
+  entries from both sides kept, no conflict markers in any of the three files.
+- **Where 4ib-3 meets 4ic:** `template.yml` (pilot-only, never exported) has no fetch step and no token use: read-only
+  `contents: read`, `persist-credentials: false`, no secret, no `github.token`; it runs the exported tests, so
+  `gate-fetch.test.ts` now runs in CI inside the template. That test uses only a 127.0.0.1 fixture remote and fake
+  tokens, and strips `GIT_*`, `GH_*`, `GITHUB_TOKEN` and proxy vars from its child env, so it cannot reach or print a
+  real token there. Manifest: 4ic's `F tests/integration/gate-fetch.test.ts` line kept beside main's new T/P lines.
+- **Tests at 49be201** (`db-lock.sh run`, one file at a time, gitleaks 8.30.1 on PATH): gate-fetch 38/38, gate-app
+  281/281, export-template 227/227. `node scripts/export-template.mjs HEAD`: PASS (82 files, tree 37efffa); the
+  export holds `ci.yml`, `drift.yml`, `gate.yml` only, and its `gate.yml`, `bootstrap-check.sh` and
+  `gate-fetch.test.ts` are byte-identical to the pilot's.
+- **CI:** at 49be201 `secrets` success, `gate-open` success, `gate-report` success; `gate-run`/`merge-gate` failure
+  with gate-check reasons only (this gate stale; `framework-change-approved` label older than the merge push: the
+  person re-applies it). gate-run reached gate-check, so the 4ic fetch of the PR head worked on the merged head.
+  `verify`, `db-check`, `template-export` were cancelled at 49be201 by the next push (945bd80, review doc only) and
+  were still in progress there when this was written; their result is not part of this gate.
+
 Changed paths (all inside the brief's allowed paths): `.github/workflows/gate.yml`, `scripts/bootstrap-check.sh`,
 `scripts/template/manifest.txt`, `templates/template-repo/README.md`, `tests/integration/**`, `tasks/4i/**`,
 `tasks/4ic/**`. `scripts/gate-check.sh`, `scripts/gate-report.sh`, `ci.yml`, `drift.yml`, `package.json` and
