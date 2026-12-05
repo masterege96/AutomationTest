@@ -8,6 +8,34 @@ T8 (items 1-7) and T9, `specs/4ic/security-gate.md`, the PR diff.
 
 No blockers. There are five nits. None of them blocks this PR.
 
+## Re-check at 49be201 (main merged)
+
+Scope: only the merge commit 49be201 (parents 2d1db9d and main 4fc2aa6, PR #40, slice 4ib-3; merge base f315329).
+Verdict unchanged: **APPROVE**. No new findings.
+
+- **Merge is clean.** `git diff 2d1db9d 49be201` touches exactly the 23 files main changed since f315329. For each
+  file, the changed lines match main's own diff (f315329..4fc2aa6). In the other direction, the PR's diff against the
+  new main (4fc2aa6..49be201) has the same changed lines as 4ic's own diff (f315329..2d1db9d), file by file. Nothing
+  was dropped or added on either side. No conflict markers are left in the tree.
+- **`tasks/4i/TASK_BRIEF.md` (the one conflict, Handoff).** Both entries are kept, once each: the two 4ib-3 devops
+  entries ("main merged after PR #39", "template-export's first run; code review round 1"), then "slice 4ic: started".
+  That is date and slice order, and the brief's last Handoff entry is 4ic's. `git show --remerge-diff` shows that the
+  resolution only removes the markers and moves the 4ic entry below main's entries; it does not edit either text.
+- **`tests/integration/gate-app.test.ts` (auto-merged).** Both changes are present in separate hunks: 4ib-3's
+  workflow list with `template.yml` outside the template (`inTemplate`, line 1065-1066), and 4ic's `FETCH_TOKEN` line
+  in the token list (line 1141).
+- **`templates/template-repo/README.md` (auto-merged).** It has 4ic's step 1 text (personal account, "owner is an
+  organization", line 24) and 4ic's new "Visibility" text (line 131), and 4ib-3's "Placeholder app" note with
+  "no Content-Security-Policy" (line 139-141).
+- **Scope.** `git diff --name-only 4fc2aa6 49be201` lists 14 paths. All are in `tasks/4ic/TASK_BRIEF.md`'s allowed
+  paths (or `tasks/**`, `specs/4ic/**`). `scripts/template/manifest.txt` still has `F tests/integration/gate-fetch.test.ts`
+  (line 68), and that line is still the PR's only manifest change; main's 4ib-3 manifest lines came in unchanged.
+- **Tests at 49be201** (one file at a time, through `bash scripts/db-lock.sh run -- npx vitest run <file>`):
+  `gate-app.test.ts` 281/281, `template-workflow.test.ts` 33/33, `bootstrap-check.test.ts` 187/187.
+- **CI at 49be201** (when this was written): secrets, gate-open, gate-report success; verify, db-check and
+  template-export still running; merge-gate / gate-run failure, which is expected while this file was stale for the
+  head. CI must be green on the head with this file before merge.
+
 ## Findings
 
 - **nit**: `.github/workflows/gate.yml:76`. The post-fetch check does not see credentials held in included config
