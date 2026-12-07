@@ -463,6 +463,9 @@ const PROTECTED_FILES = [
   "package.json",
   "package-lock.json",
   "supabase/config.toml",
+  // task 4ie (AC-F5): the Claude Code plugin manifests
+  ".claude-plugin/plugin.json",
+  ".claude-plugin/marketplace.json",
 ];
 
 describe("gate-check.sh protected paths (task 4b AC15, AC16: S15)", () => {

@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (4ie-1 started) |
+| State | IN_PROGRESS (4ie-1 merged as PR 45; 4ie-2 in PR) |
 | Owner role | devops-cicd (scripts, workflows, plugin files, README); qa-test (tests under `tests/integration/**`); the orchestrator (role frontmatter text); git-release (template 0.1.1, with the person) |
 | Branch | `fix/4ie-1-followups` (4ie-1), `feat/4ie-2-plugin-skills` (4ie-2), `feat/4ie-3-self-checks` (4ie-3), `chore/4ie-4-template-0.1.1` (4ie-4 record) and `release/template-0.1.1` in `agent-team-framework` |
-| Worktree | `/home/claude/wt-4ie1` (agent machine, 4ie-1) |
+| Worktree | `/home/claude/wt-4ie2` (agent machine, 4ie-2) |
 | Depends on | 4ia, 4ib-1, 4ib-2, 4ib-3, 4ic, 4id (all merged) |
 
 ## Goal
@@ -85,6 +85,7 @@ the 0.1.1 metadata rules. The source of truth is `tasks/4i/TASK_BRIEF.md` sectio
 .claude-plugin/**
 .github/workflows/gate.yml
 .gitignore
+ORCHESTRATOR.md     # protected-path list (4ie-2)
 roles/**
 scripts/**
 templates/**
@@ -135,5 +136,50 @@ No. No migration, no data. Rollback: revert the PR.
   exported); the bootstrap comment names no source-repo file; the owner-type line gets its own fix text; label
   `include.path`; long lines rewrapped. Finding 5 goes to 4ie-4 (the person's export must print `local checks
   read`).
+
+### orchestrator, 2026-12-07 (4ie-1 merged; the second e-mail)
+
+- PR 45 merged as 25720c7. The person never uses the second e-mail (2026-12-07 12:03 UTC, in the thread), so no local
+  hash line is added; `checks.local.txt` stays available. AC-R1's "local checks read" line is therefore not required.
+
+### devops-cicd, 2026-12-07 (slice 4ie-2: plugin and roles)
+
+- The repo root is the plugin `agent-team` and the marketplace `agent-team-framework` (`.claude-plugin/plugin.json`,
+  `.claude-plugin/marketplace.json`, `source: "./"`). `claude plugin validate .` passes, on this tree and on its export.
+- Roles stay flat files: Claude Code's `skills` key takes only folders holding `SKILL.md`, so the roles are listed under
+  `commands` (flat `.md` prompts; Claude Code treats them like skills) and load as `/agent-team:<role>`. Moving them to
+  `roles/<name>/SKILL.md` would break every `roles/<name>.md` reference for no gain. Each role starts with frontmatter
+  `name` and a quoted one-line `description` ("Use ..."), then `# Role: <name>` as before.
+- AC-F5: `tests/integration/plugin.test.ts` (exported) pins the manifests' keys (no hooks, MCP/LSP servers, agents,
+  skills paths, settings), pins `commands` to exactly the role files, refuses any default plugin location at the root
+  (`hooks/`, `.mcp.json`, `.lsp.json`, `agents/`, `skills/`, `commands/`, `bin/`, `settings.json`, `.claude/`, ...),
+  refuses `!` shell injection and tool/hook keys in role files, and ties `plugin.json` `version` to the template
+  version. `.claude-plugin` is in `PROTECTED_SPEC` (gate-check test entries for both manifests) and in
+  `ORCHESTRATOR.md`'s list; the template's maintenance brief allows `.claude-plugin/**`.
+- **Where the build departs from the AC text (for the gate and the person to accept):** AC-F2 says `/backend-dev`;
+  plugin commands are namespaced, so it is `/agent-team:backend-dev` (a bare `/backend-dev` may also resolve when no
+  other command has that name). AC-F5 says "skills only" and threat-model F15 says no hooks/MCP/commands "that run
+  shell code": `plugin.json` uses the `commands` key, for prompt files that run nothing (tested: no `!` injection, no
+  tool, hook, shell or model keys). Nothing else is declared.
+- AC-F1: template README section "Roles in Claude Code (plugin)": `/plugin install agent-team --marketplace
+  <owner>/<repo>`, with the two-step form for older Claude Code.
+- Tests (one file at a time, `db-lock.sh`): `plugin.test.ts` 29 (and 27 + 2 source-only skipped in the export),
+  `export-template.test.ts`, `gate-check.test.ts`, `verify-fixes.test.ts`, `drift-workflow.test.ts`,
+  `template-workflow.test.ts`.
+
+### devops-cicd, 2026-12-07 (slice 4ie-2: gates round 1)
+
+- Security PASS at 64c2c23 (notes 1-3); review CHANGES_REQUESTED (findings 1-8). CI `verify` failed on the scope check
+  (`ORCHESTRATOR.md`, now in the allowed paths: its protected-path list) and on `pilot-history-gate.test.ts` AC13/AC19,
+  which pins `gate-check.sh` code to 2ba244c: it now puts the one `PROTECTED_SPEC` line back before comparing.
+  Fixed too: the departures above written down; db-builder in both manifest descriptions; `.claude/` dropped from the
+  default-location check and the check made case-insensitive (security note 1), with a README sentence on why
+  `.mcp.json`/`hooks/`/`settings.json` at the root fail the test (note 2, review 5); gate-check header comment,
+  install version, `roles/README.md` format note. Security note 3 (no LICENSE for Anthropic's public directory) is
+  the person's license question (D4/D5), not this slice.
+
+- Round 2: security PASS and review APPROVE at dcf1ca2. Review nits 9 (README: "stop publishing your copy as a
+  plugin" doesn't make the test pass; say where such files go instead) and 10 (`ORCHESTRATOR.md:104` wrap) go into
+  4ie-3, so this PR needs no new code push.
 
 ## Blocked (fill in only when BLOCKED)

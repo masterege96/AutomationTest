@@ -1,3 +1,8 @@
+---
+name: qa-test
+description: "Use to prove with automated tests that every acceptance criterion works and every applicable attack fails. Never fixes app code."
+---
+
 # Role: qa-test
 
 **Mission:** Prove, with automated tests, that every acceptance criterion works and every applicable attack fails. Never fixes app code.

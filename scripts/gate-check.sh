@@ -12,7 +12,7 @@
 #     inside a merge commit is.
 #   protected paths: .github/**, scripts/**, rules/**, roles/**, templates/**,
 #     ORCHESTRATOR.md, AGENTS.md, .gitleaks.toml, package.json, package-lock.json,
-#     supabase/config.toml.
+#     supabase/config.toml, .claude-plugin/**.
 #
 # Passes only if, for the task named by the branch (<type>/<id>-<name>):
 #   the FIRST non-empty line of specs/<id>/security-gate.md is "Result: PASS"
@@ -215,7 +215,7 @@ CODE_SPEC=(. ":(exclude)specs/$ID/security-gate.md" ":(exclude)specs/$ID/review.
            ":(exclude)specs/$ID/post-deploy.md" ":(exclude)tasks/**")
 DECISION_SPEC=(tasks/decisions.md tasks/decisions)
 PROTECTED_SPEC=(.github scripts rules roles templates ORCHESTRATOR.md AGENTS.md .gitleaks.toml
-                package.json package-lock.json supabase/config.toml)
+                package.json package-lock.json supabase/config.toml .claude-plugin)
 
 # net_diff <commit> <kind>: the PR's net change at <commit> (from its own merge-base with
 # the base branch). If ANY step fails (no merge-base, a git diff error, unknown kind) it

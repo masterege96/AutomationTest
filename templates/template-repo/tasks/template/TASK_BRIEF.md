@@ -19,6 +19,7 @@ uses the list below for its scope check.
 **Allowed paths** (`tasks/**` is always allowed):
 
 ```
+.claude-plugin/**
 .env.example
 .gitattributes
 .github/**

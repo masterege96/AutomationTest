@@ -1,3 +1,8 @@
+---
+name: devops-cicd
+description: "Use to build or change the CI pipeline, workflows and repository scripts that check every change."
+---
+
 # Role: devops-cicd
 
 **Mission:** Build and maintain the pipeline that checks every change and is the only path to production.

@@ -20,6 +20,8 @@ F ORCHESTRATOR.md
 F eslint.config.mjs
 F tsconfig.json
 F vitest.config.ts
+F .claude-plugin/plugin.json
+F .claude-plugin/marketplace.json
 F roles/README.md
 F roles/backend-dev.md
 F roles/code-reviewer.md
@@ -69,6 +71,7 @@ F tests/integration/gate-fetch.test.ts
 F tests/integration/gate-spoof-fixture.ts
 F tests/integration/gate-spoof.test.ts
 F tests/integration/gate-yml.ts
+F tests/integration/plugin.test.ts
 F tests/integration/prod-auth.test.ts
 F tests/integration/task-scripts.test.ts
 F tests/integration/verify-fixes.test.ts
