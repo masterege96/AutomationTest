@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (4ie-1 PR 45 and 4ie-2 PR 46 merged; 4ie-3 in PR) |
+| State | DONE (4ie-1 PR 45, 4ie-2 PR 46, 4ie-3 PR 47 merged; template 0.1.1 published as agent-team-framework PR 3) |
 | Owner role | devops-cicd (scripts, workflows, plugin files, README); qa-test (tests under `tests/integration/**`); the orchestrator (role frontmatter text); git-release (template 0.1.1, with the person) |
 | Branch | `fix/4ie-1-followups` (4ie-1), `feat/4ie-2-plugin-skills` (4ie-2), `feat/4ie-3-self-checks` (4ie-3), `chore/4ie-4-template-0.1.1` (4ie-4 record) and `release/template-0.1.1` in `agent-team-framework` |
 | Worktree | `/home/claude/wt-4ie3` (agent machine, 4ie-3) |
@@ -28,54 +28,54 @@ the 0.1.1 metadata rules. The source of truth is `tasks/4i/TASK_BRIEF.md` sectio
 
 ### Section F (copied from `tasks/4i/TASK_BRIEF.md`; that brief wins where they differ)
 
-- [ ] **AC-F1 (plugin):** Given the template repo, When a user adds it as a Claude Code plugin marketplace and installs
+- [x] **AC-F1 (plugin):** Given the template repo, When a user adds it as a Claude Code plugin marketplace and installs
   the plugin with one command (documented in the README), Then the roles are available.
-- [ ] **AC-F2 (roles as skills):** Given each `roles/*.md` (except `README.md`), Then it starts with frontmatter `name`
+- [x] **AC-F2 (roles as skills):** Given each `roles/*.md` (except `README.md`), Then it starts with frontmatter `name`
   (the role name) and `description` (one line: when to use it), and `/backend-dev` (etc.) loads that role in Claude
   Code. The existing tests that read role files still pass.
-- [ ] **AC-F3 (self-checks):** Given db-architect's self-check (at least the RLS checker), When run against a migration
+- [x] **AC-F3 (self-checks):** Given db-architect's self-check (at least the RLS checker), When run against a migration
   that creates a table in an exposed schema without RLS or without explicit grants, Then it exits non-zero and names
   the table; on the framework's own migrations it exits 0. Other self-checks: none in this slice (the RLS checker
   only); more can follow as their own tasks.
-- [ ] **AC-F4 (gate limits):** Given each gate (verify.sh secret scan, client-bundle scan, destructive scan, SQL lint,
+- [x] **AC-F4 (gate limits):** Given each gate (verify.sh secret scan, client-bundle scan, destructive scan, SQL lint,
   gate-check spoof rules, the App check, drift check, bootstrap-check), Then a "What this can't catch" note exists
   (README section or next to the gate) naming at least one concrete limit each.
-- [ ] **AC-F5 (F15):** The plugin (`.claude-plugin/**`) ships skills only: `plugin.json` / `marketplace.json` declare
+- [x] **AC-F5 (F15):** The plugin (`.claude-plugin/**`) ships skills only: `plugin.json` / `marketplace.json` declare
   no hooks, MCP servers or commands that run shell code (static test on the keys). Self-check scripts make no network
   call and write no file outside a temp dir (stub test as AC-C4). `.claude-plugin/**` is added to gate-check's
   protected paths in the 4ie PR (with its test) or the files live under an already protected path.
 
 ### Follow-ups (4ie-1)
 
-- [ ] **AC-X1 (4ic follow-up 1):** `gate.yml`'s post-fetch check fails when `git config --local --get-regexp` shows any
+- [x] **AC-X1 (4ic follow-up 1):** `gate.yml`'s post-fetch check fails when `git config --local --get-regexp` shows any
   key matching `^include\.` or `^includeif\.` (case-insensitive), with a fixture test that plants each one.
-- [ ] **AC-X2 (4ic follow-up 2):** `bootstrap-check.sh` says "unexpected owner type" for a readable owner type that is
+- [x] **AC-X2 (4ic follow-up 2):** `bootstrap-check.sh` says "unexpected owner type" for a readable owner type that is
   neither User nor Organization, and keeps "(could not read: gh api failed)" for a failed read; tested.
-- [ ] **AC-X3 (4ic follow-up 3):** the `gate-fetch.test.ts` label names what it plants, not "the shape
+- [x] **AC-X3 (4ic follow-up 3):** the `gate-fetch.test.ts` label names what it plants, not "the shape
   actions/checkout persists".
-- [ ] **AC-X4 (4ic follow-up 5):** the template `CHANGELOG.md` records private-repo support (AC-G3 (b) passed on
+- [x] **AC-X4 (4ic follow-up 5):** the template `CHANGELOG.md` records private-repo support (AC-G3 (b) passed on
   2026-12-07) and the 0.1.1 changes.
-- [ ] **AC-X5 (4ic follow-up 6):** the export also reads an optional, git-ignored local checks file
+- [x] **AC-X5 (4ic follow-up 6):** the export also reads an optional, git-ignored local checks file
   (`scripts/template/checks.local.txt`, same format, missing = no lines); its hash lines are enforced like the
   committed ones, and the file is never exported. The person adds the second e-mail's hash there on their machine.
-- [ ] **AC-X6 (4ic follow-up 7):** the export fails (exit 1, naming the line number) on a `hash` line whose value is
+- [x] **AC-X6 (4ic follow-up 7):** the export fails (exit 1, naming the line number) on a `hash` line whose value is
   not exactly 64 lowercase hex characters, in either checks file; tested.
-- [ ] **AC-X7 (4id security note C):** the stale Q5 comment in `scripts/bootstrap-new-project.sh` matches what the
+- [x] **AC-X7 (4id security note C):** the stale Q5 comment in `scripts/bootstrap-new-project.sh` matches what the
   script does.
-- [ ] **AC-X8 (4id review nits 16, 17; security note B; nit 23):** the Q5 test reads verify.sh's branch rule instead of
+- [x] **AC-X8 (4id review nits 16, 17; security note B; nit 23):** the Q5 test reads verify.sh's branch rule instead of
   a copy; umbrella AC-G5 wording fixed; the template README's step 7 says to ask the org owner when an org policy
   blocks `pull_request_target`; whether AutomationTest needs `allow-gate` is answered in the Handoff.
 
 ### Release (4ie-4)
 
-- [ ] **AC-R1:** template 0.1.1 is published by the 4id procedure (AC-G1, G2, G4 again), plus the 0.1.1 metadata rules
+- [x] **AC-R1:** template 0.1.1 is published by the 4id procedure (AC-G1, G2, G4 again), plus the 0.1.1 metadata rules
   in `tasks/4id/live-checks.md`: the release commit message names neither the source repo nor its owner; squash merge
   with an edited message; the person's GitHub e-mail privacy is on; the release PR's commit metadata is scanned
   before merge. Security note A: the dry run checks that `ci` and `drift` still start under the `allow-gate` policy.
 
 ### Close (after 4ie-4)
 
-- [ ] `tasks/4ie`, `tasks/4id` and `tasks/4i` State `DONE`.
+- [x] `tasks/4ie`, `tasks/4id` and `tasks/4i` State `DONE`.
 
 ## Scope
 
@@ -244,5 +244,24 @@ No. No migration, no data. Rollback: revert the PR.
   schema ... rename` are not followed, only when `public` isn't exposed); README line 175 rewrap (security note 4,
   review 13). Accepted limits stay in the README: SQL built at run time, views, functions, materialized views, foreign
   tables.
+
+### git-release, 2026-12-07 (slice 4ie-4: template 0.1.1)
+
+- S = `b800637df9764b91d4cf5387cd587a924b07ad39` (merge of PR 47). Fresh clones of both repos; `git merge-base
+  --is-ancestor S origin/main` exit 0; export of S with main's script: `tree 34c29d8d4f25703f61a0e38f3cc103558325edf2`,
+  `PASS` (`TEMPLATE_VERSION`: 0.1.1, source-commit S). Tree built in the template clone with a temporary index: equal.
+- Release commit `7d5e4ab` = `git commit-tree <tree> -p origin/main` (parent `cb6576a`), login and noreply identity,
+  message "Template 0.1.1" (no repo, owner or session link). Metadata scan: every author, committer and message line,
+  as words, pairs, triples and addresses, hashed against `checks.txt`'s hash lines: no match; gitleaks over the commit:
+  no leaks. Pushed as `release/template-0.1.1`; agent-team-framework PR 3 with the provenance block; CI `verify`,
+  `db-check`, `secrets` green.
+- The person: e-mail privacy setting checked, provenance check, squash merge with the admin bypass and the title
+  edited to "Template 0.1.1" (13:43 UTC). `main` = `5988b2d`, tree `34c29d8d…` (= export of S), message "Template
+  0.1.1", author e-mail the noreply address, committer GitHub. Its author name is the person's GitHub profile name
+  (GitHub uses it for squash merges; the same as on the 0.1.0 commits the person accepted). To keep it off later
+  releases, change the profile name before the merge.
+- Security note A: pending the person's read of `ci` and `drift` in the public dry-run repo under `allow-gate`.
+- AC-R1's "local checks read" line: not required (no second-e-mail hash line; the person's decision above).
+- Follow-ups (non-blocking, from the 4ie-3 gates): listed in the 4ie-3 entry above; a later task.
 
 ## Blocked (fill in only when BLOCKED)

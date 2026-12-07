@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (4ia DONE, PR #37; 4ib-1 DONE, PR #38 (2047908); 4ib-2 DONE, PR #39 (f315329); 4ib-3 DONE, PR #40 (4fc2aa6); 4ic DONE, PR #41 (6e36623); slice 4id on `chore/4id-template-publish` (`tasks/4id/`)) |
+| State | DONE (4ia PR #37; 4ib-1 #38, 4ib-2 #39, 4ib-3 #40; 4ic #41; 4id #42-44, template 0.1.0; 4ie #45-47, template 0.1.1) |
 | Owner role | devops-cicd (build: export, bootstrap script, template-only files, workflow and script changes); qa-test (tests: `tests/integration/**`); security (design note before the build, then the gate); git-release (first publish to the template repo, with the person); product-spec (sub-briefs 4ia-4ie from this brief) |
 | Branch | one per slice (section "Slices"): `chore/4ia-template-ready`, `feat/4ib-template-export`, `ci/4ic-gate-private-repos`, `chore/4id-template-publish`, `feat/4ie-plugin-and-skills`. This brief itself: `docs/4i-template-packaging` |
 | Worktree | `../wt-4i<x>-<role>` per slice (e.g. `../wt-4ia-devops-cicd`, `../wt-4ia-qa-test`) |
@@ -1400,6 +1400,14 @@ Finding 1 was fixed by the orchestrator in a06d650. The contract entry above is 
      there; new commits use the GitHub noreply address.
   7. Security (4id gate, note 2): the export accepts a malformed `hash` line silently; fail on anything that is not
      64 lowercase hex characters.
+
+### git-release, 2026-12-07 (4i closed)
+
+- All slices merged: 4ia (#37), 4ib-1/2/3 (#38-40), 4ic (#41), 4id (#42-44; template 0.1.0), 4ie (#45-47; template
+  0.1.1 published as agent-team-framework PR 3). Follow-ups 1-7 above are done in 4ie-1 (follow-up 4 accepted as noted;
+  follow-up 6: the person uses no second e-mail, so no local hash line). Records: `tasks/4id/live-checks.md`,
+  `tasks/4ie/TASK_BRIEF.md`. The acceptance criteria were checked per slice in each sub-brief and gate file;
+  their boxes here are left as written.
 
 ## Blocked (fill in only when BLOCKED)
 
