@@ -102,5 +102,8 @@ specs/4id/**
 - Sub-brief written. Q2 confirmed from the API answer (see the 4i Handoff entry of the same date).
 - 4ie follow-ups from the 4ic gates are listed in the 4i Handoff entry of 2026-12-07.
 - Q3 decided: no license for now (decision card, 2026-12-07 07:12 UTC).
+- Hash lines: the person chose (decision cards, 2026-12-07 07:44 and 08:00 UTC) to keep the second e-mail's hash out
+  of this public repo, even though security found that address already public on PR #23's commits; 4ie adds a
+  private check for it (4i Handoff follow-up 6).
 
 ## Blocked (fill in only when BLOCKED)
