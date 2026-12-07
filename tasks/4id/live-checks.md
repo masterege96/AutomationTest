@@ -84,5 +84,6 @@ open item above is closed; AC-G5 is met in full.
   repositories by default. To allow the event trigger, configure an Actions policy." (GitHub changelog 2026-11-02:
   blocked by default from 2026-12-02 unless an Actions event policy allows it.) The person added a repo Actions policy
   `allow-gate`: Active, target "Include by pattern" `.github/workflows/gate.yml`, Restrict events =
-  `pull_request_target` only; the next push ran `gate` normally. AutomationTest is not affected so far (its gate ran green on PR 42/43 after
-  that date). Fixed in the template README's step 7 in this PR; the template needs a 0.1.1 release to carry it (4ie).
+  `pull_request_target` only; the next push ran `gate` normally. AutomationTest is not affected so far (its gate
+  ran green on PR 42/43 after that date). Fixed in the template README's step 7 in this PR; the template needs a
+  0.1.1 release to carry it (4ie).
