@@ -35,11 +35,17 @@ work across the two, and adds the check that keeps them apart.
   - the workflow checks that guard this repo today (merge-gate spoofing S14-A, B1-B4) apply to the app repo's
     workflows too.
 - [ ] AC5: `scripts/leak-check.mjs <app-dir> <base>..<head> [--pr-text <file>]` FAILs when anything about to leave the person's side holds:
-  - a **framework file**: any path under `roles/`, `rules/`, `.claude-plugin/`, `.claude/`, or `ORCHESTRATOR.md`,
-    `AGENTS.md`, `CLAUDE.md`; this repo's exact file paths under `scripts/` and `templates/` (customer apps may have
-    their own `scripts/` or `templates/` folders); or a file whose content hash equals a framework file of this repo
-    (generic project files such as `.nvmrc`, `tsconfig.json` or `package.json` are not framework files);
-  - a **workspace path**: `tasks/`, `specs/`;
+  - a **framework file**, by name: any path under `roles/`, `rules/`, `.claude-plugin/`, or `ORCHESTRATOR.md` at the
+    app's root; by content, whatever its name: a file whose content hash (exact, or after CRLF and trailing-blank
+    normalization) equals a framework file of this repo (`roles/`, `rules/`, `.claude*/`, `scripts/`, `templates/`,
+    `ORCHESTRATOR.md`, `AGENTS.md`, `CLAUDE.md`), or that holds a framework-only phrase (our roles' `# Role: <name>`
+    header, ...). So a customer's own `AGENTS.md`, `CLAUDE.md`, `.claude/`, `scripts/` (e.g. `scripts/verify.sh`) or
+    `templates/` pass, and a copy of ours FAILs. Generic project files (`.nvmrc`, `tsconfig.json`, `package.json`,
+    the `next dev` block in `AGENTS.md`) are not framework files (orchestrator decision, 2026-12-07, round 2);
+  - a **workspace path**: our note names under `tasks/` or `specs/` at the app's root (`TASK_BRIEF.md`,
+    `lessons.md`, `PLAN.md`, `security-gate.md`, `review.md`, `post-deploy.md`, `threat-model.md`,
+    `decisions/*.md`), or any file there that matches by content or phrase as above; an app's own `tasks/` folder
+    passes;
   - a **deny or hash value**: the `deny` and `hash` lines of `scripts/template/checks.txt`, `checks.local.txt` and the
     workspace's own deny list.
   It scans every commit in the range (a file added then deleted stays in history), commit messages, author and
@@ -174,5 +180,38 @@ side of W1.3 is W3.5. The "node missing from PATH" case in W5 is for the shell c
   Paraphrase, base64 and archives are not caught.
 - `npx tsc --noEmit -p .` reports `app/layout.tsx` (LayoutProps, an existing error) and
   `tests/integration/new-workspace.test.ts` (env typing). It reports nothing in the leak-check files.
+
+**Round 2 (after the security gate FAIL and the review), devops-cicd + qa-test, 2026-12-07.** `leak-check.test.ts`
+now has 33 tests and `export-template.test.ts` has 253. eslint is clean.
+- Security finding 1 (High): the content checks (framework hash, normalized hash, phrases, LFS pointer) now run on
+  every blob, whatever its mode. A blob committed both as a symlink and as a file gets the same result. Test: "W3.2/
+  W3.4/W3.7: the same framework blob as symlink `a` and as tools/lock.sh in one commit FAILs; so does an LFS
+  pointer". The legacy `hawser.github.com` LFS prefix is in that test too (finding 6).
+- Security finding 2: a path that isn't valid UTF-8 FAILs ("path not UTF-8") and isn't printed. Test: "W3.9/W3.10:
+  a path that isn't valid UTF-8 (a latin1 name holding a hashed value) FAILs without being printed".
+- Security finding 3: a commit `encoding` outside UTF-8, US-ASCII, ISO-8859-* and Windows-125x FAILs. Test: "W1.5: a
+  commit whose encoding isn't ASCII-compatible (IBM037, UTF-16) FAILs; ISO-8859-1 and UTF-8 don't".
+- Review 3: the role marker is now only our roles' header: `# Role: <name of a roles/*.md file>` alone on its line,
+  or the front matter `name: <role>` followed by `description:`. `roleHeader()` in scan.mjs builds it from the
+  framework's HEAD tree. Test: "W3.13: '# Role: web server' in Ansible YAML and '# Role: admin' in an RBAC doc PASS;
+  our role header FAILs".
+- Review 4 and 11 (orchestrator decision): framework files are found by content wherever the name is generic. AC5
+  above is reworded to match. `roles/`, `rules/`, `.claude-plugin/` and `ORCHESTRATOR.md` stay name-based. Root
+  `AGENTS.md`, `CLAUDE.md`, `.claude/**`, `scripts/` and `templates/` FAIL only on a content hash or a phrase. Under
+  `tasks/` and `specs/`, only our note names FAIL by name. The framework's own `AGENTS.md` is only the `next dev`
+  block, which every Next.js app has, so it is left out of the hashes. Tests: "content-based names: a customer's own
+  CLAUDE.md, AGENTS.md (the next dev block), .claude/, scripts/verify.sh, templates/ and tasks/ folder PASS" and
+  "content-based names: our CLAUDE.md/AGENTS.md/.claude/scripts/templates content and our tasks/specs note names
+  FAIL". The AC5, W1.1, W3.1 and W3.3 tests now use our note names.
+- Review 5: the export is stricter than in 4i, never looser. The comment above `valueHits()` in scan.mjs lists the
+  changes: (a) folded deny values, (b) UTF-16 views and the folded file name, (c) a deny line with no letters or
+  digits now fails, (d) "hashed value" comes before the file name's shape findings. Each is pinned by a test named
+  "6a stricter scan (a)" to "(d)" in export-template.test.ts.
+- Review 9 (nits): the grafts check is a single `lstatSync`. The `.gitattributes` lfs check reuses the first read.
+  A symlink target longer than 4096 bytes FAILs. `--workspace-deny` stays optional; 6a-2 must pass it (W3.12).
+- Earlier limits that no longer hold: the exact-path rule under `scripts/` and `templates/`, and the name-based FAIL
+  on `AGENTS.md`/`CLAUDE.md`. The rest of the list above stands. A new limit: a customer note under `tasks/` or
+  `specs/` with another name, and none of our content, passes.
+
 
 ## Blocked (fill in only when BLOCKED)

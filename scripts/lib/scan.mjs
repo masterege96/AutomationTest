@@ -69,6 +69,12 @@ export const textViews = (buf) => {
 
 // Deny and hash values in one text (a file's bytes plus its path, or a commit message, ...). Returns the kinds hit.
 // Deny values are matched on the a-z0-9 form of the latin1 view and of each folded text view.
+// Task 6a made the export (export-template.mjs) stricter than task 4i's, never looser; each is pinned in
+// export-template.test.ts ("6a stricter scan"): (a) a deny value is also kept folded, so "Zürich" matches "zurich";
+// (b) UTF-16 views of bytes with a BOM or a NUL, and the folded file name, are scanned for deny and hash values;
+// (c) a deny line with no letters or digits fails the checks list (4i pushed an empty value that matched every file);
+// (d) for one file, "hashed value" is reported before the file name's shape findings, so FAIL lines may come in
+// another order than 4i's.
 export const valueHits = (checks, data, path = "") => {
   const hits = [];
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
@@ -99,15 +105,22 @@ export const valueHits = (checks, data, path = "") => {
   return hits;
 };
 
-// Framework-only phrases (task 6a, threat model W3.4 (b)): a partial or edited copy of a role, rule or orchestrator
-// file still holds one of them. Matched on the folded text views, so case and Unicode forms don't matter.
+// Framework-only phrases (task 6a, threat model W3.4 (b)): a partial or edited copy of a rule or orchestrator file
+// still holds one of them. Matched on the folded text views, so case and Unicode forms don't matter. The role header
+// is not here: "# Role: admin" is ordinary text; leak-check adds roleHeader() for the framework's own role names.
 export const MARKERS = [
-  /(?:^|\n)#[ \t]*role:[ \t]/,
   /framework-change-approved/,
   /orchestrator\.md section/,
   /every agent reads this file before doing anything/,
 ];
-export const markerHit = (data) => {
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// A role contract's header: "# Role: <name>" alone on its line, or the front matter "---\nname: <name>\ndescription:".
+export const roleHeader = (names) => {
+  const alt = names.map((n) => reEsc(fold(n))).join("|");
+  return new RegExp(`(?:^|\\n)(?:#[ \\t]*role:[ \\t]*(?:${alt})[ \\t]*\\r?(?:\\n|$)|---\\r?\\nname:[ \\t]*(?:${alt})[ \\t]*\\r?\\ndescription:)`);
+};
+export const markerHit = (data, extra = []) => {
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
-  return textViews(buf).some((v) => { const f = fold(v); return MARKERS.some((re) => re.test(f)); });
+  const res = [...MARKERS, ...extra];
+  return textViews(buf).some((v) => { const f = fold(v); return res.some((re) => re.test(f)); });
 };

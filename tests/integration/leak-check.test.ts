@@ -144,7 +144,7 @@ class App {
   private mktree(node: TreeNode): string {
     const lines: string[] = [];
     for (const [name, sub] of node.dirs) lines.push(`040000 tree ${this.mktree(sub)}\t${name}`);
-    for (const [name, l] of node.leaves) lines.push(`${l.mode} ${l.mode === "160000" ? "commit" : "blob"} ${l.oid}\t${name}`);
+    for (const [name, l] of node.leaves) lines.push(`${l.mode} ${l.mode === "160000" ? "commit" : l.mode === "040000" ? "tree" : "blob"} ${l.oid}\t${name}`);
     return this.git(["mktree", "-z", "--missing"], lines.map((l) => `${l}\0`).join(""));
   }
 
@@ -317,10 +317,9 @@ describe("leak-check: leaks of each kind (AC5, AC6)", () => {
     () => {
       for (const [files, kind] of [
         [{ "roles/security.md": fwFile("roles/security.md") }, "roles/security.md: framework path"],
-        [{ "scripts/gate-check.sh": "#!/bin/sh\necho mine\n" }, "scripts/gate-check.sh: framework path"],
-        [{ "AGENTS.md": "# agents\n" }, "AGENTS.md: framework path"],
-        [{ ".claude/settings.json": "{}\n" }, ".claude/settings.json: framework path"],
-        [{ "tasks/6a/notes.md": "notes\n" }, "tasks/6a/notes.md: workspace path"],
+        [{ "scripts/db-lock.sh": fwFile("scripts/db-lock.sh") }, "scripts/db-lock.sh: framework file content"],
+        [{ "CLAUDE.md": fwFile("ORCHESTRATOR.md") }, "CLAUDE.md: framework file content"],
+        [{ "tasks/6a/TASK_BRIEF.md": "notes\n" }, "tasks/6a/TASK_BRIEF.md: workspace path"],
         [{ "specs/6a/security-gate.md": "Result: PASS\n" }, "specs/6a/security-gate.md: workspace path"],
         [{ "src/config.ts": `export const org = "${DENY}";\n` }, "src/config.ts: deny-list"],
         [{ "src/team.ts": `// owner: ${HASHED}\n` }, "src/team.ts: hashed value"],
@@ -351,9 +350,9 @@ describe("leak-check: W1 untrusted input", () => {
       expect(r.lines.filter((l) => l.includes("leak-check: PASS"))).toEqual([]);
       // A leaking path with a newline is printed escaped, on one line.
       const [app2, base2] = cleanApp();
-      app2.commit({}, { raw: [{ segs: ["tasks", "a\nleak-check: PASS"], mode: "100644", data: "x\n" }] });
+      app2.commit({}, { raw: [{ segs: ["tasks", "a\nleak-check: PASS", "review.md"], mode: "100644", data: "x\n" }] });
       const r2 = check(app2, base2);
-      expectLeak(r2, "tasks/a\\u000aleak-check: PASS: workspace path");
+      expectLeak(r2, "tasks/a\\u000aleak-check: PASS/review.md: workspace path");
       expect(r2.lines).not.toContain("leak-check: PASS");
     },
     TIMEOUT,
@@ -525,7 +524,7 @@ describe("leak-check: W1 untrusted input", () => {
 
   it("W1.10: the script runs no shell and evaluates nothing from the repo", () => {
     const src = readFileSync(SCRIPT, "utf8");
-    expect(src).not.toMatch(/\beval\s*\(|new Function|shell\s*:\s*true|\bexecSync\b|\bspawnSync\b|\bexec\s*\(/);
+    expect(src).not.toMatch(/\beval\s*\(|new Function|shell\s*:\s*true|\bexecSync\b|\bspawnSync\b|(?<!\.)\bexec\s*\(/);
     expect(src).toMatch(/execFileSync\("git", \[\.\.\.SAFE/);
   });
 });
@@ -550,9 +549,9 @@ describe("leak-check: W3 bypasses", () => {
       const [app3, base3] = cleanApp();
       const m1 = app3.commit({ "src/a.ts": "export const a = 1;\n" });
       const s1 = app3.commit({ "src/b.ts": "export const b = 1;\n" }, { parents: [base3], ref: "refs/heads/side" });
-      app3.commit({ "src/a.ts": "export const a = 1;\n", "src/b.ts": "export const b = 1;\n", "specs/x.md": "y\n" },
+      app3.commit({ "src/a.ts": "export const a = 1;\n", "src/b.ts": "export const b = 1;\n", "specs/review.md": "y\n" },
         { parents: [m1, s1], msg: "evil merge" });
-      expectLeak(check(app3, base3), "specs/x.md: workspace path");
+      expectLeak(check(app3, base3), "specs/review.md: workspace path");
 
       const [app4, base4] = cleanApp();
       const other = app4.commit({ "src/z.ts": "z\n" }, { parents: [], ref: "refs/heads/other" });
@@ -580,18 +579,19 @@ describe("leak-check: W3 bypasses", () => {
   );
 
   it(
-    "W3.3: Roles/, Specs/, claude.md., a full-width ORCHESTRATOR.md and SCRIPTS/Gate-Check.sh FAIL",
+    "W3.3: Roles/, Rules /, Specs/../Review.md, TASKS /PLAN.md, orchestrator.md., a full-width ORCHESTRATOR.md FAIL",
     () => {
       for (const [p, kind] of [
         ["Roles/security.md", "framework path"],
         ["ROLES./x.md", "framework path"],
-        ["Specs/6a/x.md", "workspace path"],
-        ["TASKS /x.md", "workspace path"],
-        ["claude.md.", "framework path"],
+        ["Rules /x.md", "framework path"],
+        [".Claude-Plugin/plugin.json", "framework path"],
+        ["Specs/6a/Review.md", "workspace path"],
+        ["TASKS /PLAN.md", "workspace path"],
+        ["tasks/x/Task_Brief.MD.", "workspace path"],
+        ["Tasks/Decisions/2026-01-01-x.md", "workspace path"],
+        ["orchestrator.md.", "framework path"],
         ["\uff2f\uff32\uff23\uff28\uff25\uff33\uff34\uff32\uff21\uff34\uff2f\uff32.md", "framework path"],
-        ["Agents.MD ", "framework path"],
-        ["SCRIPTS/Gate-Check.sh", "framework path"],
-        ["templates/PROJECT_CONTEXT.MD", "framework path"],
       ]) {
         const [app, base] = cleanApp();
         app.commit({}, { raw: [{ segs: p.split("/"), mode: "100644", data: "plain text\n" }] });
@@ -787,6 +787,127 @@ describe("leak-check: W3 bypasses", () => {
       expectLeak(r, "src/a.ts: deny-list", "src/a.ts: hashed value", ": message: hashed value", ": author: hashed value",
         "pr-text: title or body: deny-list", "branch: name: deny-list", "(a path holding a value): hashed value");
       for (const l of fails(r)) expect(l).toMatch(/^leak-check: FAIL (commit [0-9a-f]{12}|branch|pr-text)\b/);
+    },
+    TIMEOUT,
+  );
+});
+
+describe("leak-check: round 2 (security gate finding 1-3, review 3-5)", () => {
+  it(
+    "W3.2/W3.4/W3.7: the same framework blob as symlink `a` and as tools/lock.sh in one commit FAILs; so does an LFS pointer",
+    () => {
+      const [app, base] = cleanApp();
+      const oid = app.blob(fwFile("scripts/db-lock.sh"));
+      app.commit({}, { raw: [{ segs: ["a"], mode: "120000", oid }, { segs: ["tools", "lock.sh"], mode: "100755", oid }] });
+      const r = check(app, base);
+      expectLeak(r, "tools/lock.sh: framework file content", "a: framework file content");
+
+      const [app2, base2] = cleanApp();
+      const lfs = app2.blob(`version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 10\n`);
+      app2.commit({}, { raw: [{ segs: ["a"], mode: "120000", oid: lfs }, { segs: ["docs", "x.md"], mode: "100644", oid: lfs }] });
+      expectLeak(check(app2, base2), "docs/x.md: git lfs pointer");
+
+      const [app3, base3] = cleanApp();
+      app3.commit({ "docs/y.md": `version https://hawser.github.com/spec/v1\noid sha256:${"b".repeat(64)}\nsize 10\n` });
+      expectLeak(check(app3, base3), "docs/y.md: git lfs pointer");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "W3.9/W3.10: a path that isn't valid UTF-8 (a latin1 name holding a hashed value) FAILs without being printed",
+    () => {
+      const [app, base] = cleanApp();
+      // mktree takes names as bytes: the latin1 name goes into a docs/ tree written by hand.
+      const blob = app.blob("clean\n");
+      const docs = app.git(["mktree", "-z"], Buffer.concat([Buffer.from(`100644 blob ${blob}\t`), Buffer.from(`${LATIN}.txt`, "latin1"), Buffer.from([0])]));
+      app.commit({}, { raw: [{ segs: ["docs"], mode: "040000", oid: docs }] });
+      const r = check(app, base);
+      expectLeak(r, "(a path that is not valid UTF-8): path not UTF-8");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "W1.5: a commit whose encoding isn't ASCII-compatible (IBM037, UTF-16) FAILs; ISO-8859-1 and UTF-8 don't",
+    () => {
+      for (const [enc, bad] of [["IBM037", true], ["UTF-16", true], ["ISO-8859-1", false], ["UTF-8", false]] as const) {
+        const [app, base] = cleanApp();
+        const tree = app.git(["rev-parse", "HEAD^{tree}"]);
+        app.rawCommit(Buffer.from(`tree ${tree}\nparent ${base}\nauthor A <a@example.test> 1577836800 +0000\n` +
+          `committer C <c@example.test> 1577836800 +0000\nencoding ${enc}\n\nmessage\n`, "latin1"));
+        const r = check(app, base);
+        if (bad) expectLeak(r, ": encoding: not ASCII-compatible");
+        else expectPass(r);
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "W3.13: '# Role: web server' in Ansible YAML and '# Role: admin' in an RBAC doc PASS; our role header FAILs",
+    () => {
+      const [app, base] = cleanApp();
+      app.commit({
+        "deploy/site.yml": "# Role: web server\n- hosts: web\n  roles:\n    - nginx\n",
+        "docs/rbac.md": "# Role: admin\n\nCan manage users.\n\n# Role: security team\n",
+      });
+      expectPass(check(app, base));
+      const [app2, base2] = cleanApp();
+      app2.commit({ "docs/process.md": "# Our process\n\n# Role: qa-test\n\nWe test.\n" });
+      expectLeak(check(app2, base2), "docs/process.md: framework phrase");
+      const [app3, base3] = cleanApp();
+      app3.commit({ "docs/agent.md": "---\nname: security\ndescription: \"ours\"\n---\n" });
+      expectLeak(check(app3, base3), "docs/agent.md: framework phrase");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "content-based names: a customer's own CLAUDE.md, AGENTS.md (the next dev block), .claude/, scripts/verify.sh, templates/ and tasks/ folder PASS",
+    () => {
+      const [app, base] = cleanApp();
+      app.commit({
+        "CLAUDE.md": "@AGENTS.md\n\nThis shop app uses pnpm.\n",
+        "AGENTS.md": fwFile("AGENTS.md"), // the block `next dev` writes into every Next.js app
+        ".claude/settings.json": `${JSON.stringify({ permissions: { allow: ["Bash(pnpm test)"] } }, null, 2)}\n`,
+        "scripts/verify.sh": "#!/bin/sh\npnpm lint && pnpm test\n",
+        "scripts/gate-check.sh": "#!/bin/sh\necho our own gate\n",
+        "templates/PROJECT_CONTEXT.md": "# Email templates context\n",
+        "tasks/queue.py": "QUEUE = []\n",
+        "tasks/notes.md": "worker notes\n",
+        "specs/test_api.py": "def test_api():\n    assert True\n",
+        "specs/decisions.txt": "use postgres\n",
+      });
+      expectPass(check(app, base));
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "content-based names: our CLAUDE.md/AGENTS.md/.claude/scripts/templates content and our tasks/specs note names FAIL",
+    () => {
+      for (const [files, kind] of [
+        [{ "CLAUDE.md": fwFile("rules/AGENT_RULES.md") }, "CLAUDE.md: framework file content"],
+        [{ "AGENTS.md": `# Agents\n\nSee the ORCHESTRATOR.md section on routing.\n` }, "AGENTS.md: framework phrase"],
+        [{ ".claude/agents/security.md": fwFile("roles/security.md") }, ".claude/agents/security.md: framework file content"],
+        [{ ".claude/commands/go.md": "Ask for the framework-change-approved label.\n" }, ".claude/commands/go.md: framework phrase"],
+        [{ "scripts/verify.sh": fwFile("scripts/verify.sh") }, "scripts/verify.sh: framework file content"],
+        [{ "templates/TASK_BRIEF.md": fwFile("templates/TASK_BRIEF.md") }, "templates/TASK_BRIEF.md: framework file content"],
+        [{ "tasks/lessons.md": "x\n" }, "tasks/lessons.md: workspace path"],
+        [{ "tasks/6a/PLAN.md": "x\n" }, "tasks/6a/PLAN.md: workspace path"],
+        [{ "tasks/decisions/2026-12-07-x.md": "x\n" }, "tasks/decisions/2026-12-07-x.md: workspace path"],
+        [{ "specs/6a/threat-model.md": "x\n" }, "specs/6a/threat-model.md: workspace path"],
+        [{ "specs/6a/post-deploy.md": "x\n" }, "specs/6a/post-deploy.md: workspace path"],
+        [{ "tasks/x/notes.md": fwFile("templates/TASK_BRIEF.md") }, "tasks/x/notes.md: framework file content"],
+        [{ "rules/x.md": "x\n" }, "rules/x.md: framework path"],
+        [{ ".claude-plugin/plugin.json": "{}\n" }, ".claude-plugin/plugin.json: framework path"],
+        [{ "ORCHESTRATOR.md": "x\n" }, "ORCHESTRATOR.md: framework path"],
+      ] as const) {
+        const [app, base] = cleanApp();
+        app.commit(files as Record<string, Content>);
+        expectLeak(check(app, base), kind);
+      }
     },
     TIMEOUT,
   );

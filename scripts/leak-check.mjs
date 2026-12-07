@@ -4,15 +4,18 @@
 //                               [--branch <name>] [--pre-push <file>]
 // FAILs on, in every commit of <base>..<head> (merges included, every added or changed blob, so a file added then
 // deleted still counts):
-//   - a framework path: roles/, rules/, .claude-plugin/, .claude/, ORCHESTRATOR.md, AGENTS.md, CLAUDE.md at the app's
-//     root, or this checkout's exact paths under scripts/ and templates/ (an app's own scripts/seed.ts is fine);
-//   - a framework file's content anywhere: its exact bytes or a normalized form (CRLF, trailing blanks), and the
-//     framework-only phrases of scripts/lib/scan.mjs (MARKERS);
-//   - a workspace path: tasks/, specs/ at the app's root;
+//   - a framework path by name: roles/, rules/, .claude-plugin/, ORCHESTRATOR.md at the app's root;
+//   - a framework file's content anywhere, whatever its name or mode: the exact bytes or a normalized form (CRLF,
+//     trailing blanks) of any file of ours (roles, rules, .claude*, scripts/, templates/, ORCHESTRATOR.md, AGENTS.md,
+//     CLAUDE.md), and the framework-only phrases (scan.mjs MARKERS plus our roles' `# Role: <name>` header). So a
+//     customer's own CLAUDE.md, .claude/settings.json or scripts/verify.sh passes, and a copy of ours FAILs;
+//   - a workspace path: our note names under tasks/ or specs/ at the root (TASK_BRIEF.md, lessons.md, PLAN.md, the
+//     gate files, threat-model.md, decisions/*.md); an app's own tasks/queue.py passes;
 //   - a deny or hash value (scripts/template/checks.txt from this checkout's HEAD, the git-ignored checks.local.txt,
 //     the workspace's own list from --workspace-deny), in blobs, paths, raw commit objects (message, author,
 //     committer, every header), the branch name and the PR title and body (--pr-text);
-//   - a submodule, a Git LFS pointer or lfs filter, a symlink leaving the tree, an unsafe path.
+//   - a submodule, a Git LFS pointer or lfs filter, a symlink leaving the tree, an unsafe or non-UTF-8 path, a commit
+//     encoding that isn't ASCII-compatible.
 // Path rules are compared on a folded path (case, Unicode forms, trailing dots and spaces). Metadata gets the value
 // and phrase checks only (the word "specs" in a message is not a leak).
 // --branch defaults to the app's checked-out branch (a detached HEAD needs --branch). --pre-push takes the lines git
@@ -23,19 +26,31 @@
 // exact (or whitespace-normalized) copies only; paraphrase, base64 and archives are not caught.
 // Exit: 0 PASS, 1 leak, 2 usage, 3 can't scan (a limit, a git error, a missing or broken checks list).
 import { execFileSync } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { isUtf8 } from "node:buffer";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MAX_BLOB = 50 << 20, MAX_TOTAL = 1 << 30, MAX_COMMITS = 10_000, MAX_TEXT = 1 << 20, MIN_HASHED = 32;
 const CHECKS = "scripts/template/checks.txt", CHECKS_LOCAL = "scripts/template/checks.local.txt";
-const FW_DIRS = new Set(["roles", "rules", ".claude-plugin", ".claude"]);
-const FW_ROOT_FILES = new Set(["orchestrator.md", "agents.md", "claude.md"]);
+// Framework files, by name: only names no customer app would use for its own files. Generic names (AGENTS.md,
+// CLAUDE.md, .claude/, scripts/, templates/) are framework files by content only: hash or marker (task 6a, round 2).
+const FW_DIRS = new Set(["roles", "rules", ".claude-plugin"]);
+const FW_ROOT_FILES = new Set(["orchestrator.md"]);
+// Where the framework's own files live in its tree: their contents are hashed.
+const FW_SOURCES = (p) => /^(roles|rules|\.claude-plugin|\.claude|scripts|templates)\//.test(p) || ["ORCHESTRATOR.md", "AGENTS.md", "CLAUDE.md"].includes(p);
+// Workspace paths: our note names under tasks/ or specs/ at the root (an app's own tasks/ folder is fine).
 const WS_DIRS = new Set(["tasks", "specs"]);
+const WS_NAMES = new Set(["task_brief.md", "lessons.md", "security-gate.md", "review.md", "post-deploy.md", "threat-model.md", "plan.md"]);
+// Commit encodings whose bytes keep ASCII letters as ASCII (so the latin1 and UTF-8 views see every value).
+const ENCODINGS = /^(utf-?8|us-?ascii|ascii|iso[-_]?8859-\d{1,2}|latin-?[1-9]|(windows|cp)-?125\d)$/i;
+const LFS_PREFIXES = ["version https://git-lfs.github.com/spec/", "version https://hawser.github.com/spec/"];
 const HEADERS = new Set(["author", "committer", "encoding", "gpgsig", "gpgsig-sha256", "mergetag"]);
-// Generic project files never count as framework content, whatever folder of ours holds a copy (W3.13).
+// Generic project files never count as framework content, whatever folder of ours holds a copy (W3.13); nor does a
+// file that is only the block `next dev` writes into AGENTS.md (every Next.js app has the same one).
 const GENERIC = new Set([".nvmrc", ".node-version", "package.json", "package-lock.json", "tsconfig.json", ".gitignore",
   ".gitkeep", ".gitattributes", ".editorconfig", ".npmrc", ".prettierrc", "license"]);
+const GENERIC_TEXT = /^<!-- BEGIN:nextjs-agent-rules -->[\s\S]*<!-- END:nextjs-agent-rules -->$/;
 
 const esc0 = (s) => String(s).replace(/[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
   (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`); // as scan.mjs esc(), usable before it loads
@@ -108,7 +123,7 @@ const notes = [];
 
 try {
   const scan = await import("./lib/scan.mjs");
-  const { emptyChecks, esc, fold, markerHit, parseChecks, sha256, valueHits } = scan;
+  const { emptyChecks, esc, fold, markerHit, parseChecks, roleHeader, sha256, valueHits } = scan;
 
   // --- the app repo and range (W1.2, W3.1) ---
   const app = resolve(appArg);
@@ -123,7 +138,7 @@ try {
   if (anc === 1) usage("base is not an ancestor of head");
   if (anc !== 0) cant("merge-base failed");
   const common = resolve(app, git(app, ["rev-parse", "--git-common-dir"]).toString().trim());
-  if (existsSync(join(common, "info", "grafts")) || lstatSync(join(common, "info", "grafts"), { throwIfNoEntry: false }))
+  if (lstatSync(join(common, "info", "grafts"), { throwIfNoEntry: false }))
     cant("info/grafts present (history may be rewritten)");
 
   // --- the branch (W1.6) ---
@@ -186,26 +201,32 @@ try {
 
   // --- path rules (W3.3) ---
   const foldPath = (p) => fold(p).split("/").map((s) => s.replace(/[. ]+$/, "")).join("/");
-  const fwExact = new Set();
   const isFwPath = (fp) => {
     const segs = fp.split("/");
-    return (segs.length > 1 && FW_DIRS.has(segs[0])) || (segs.length === 1 && FW_ROOT_FILES.has(segs[0])) || fwExact.has(fp);
+    return (segs.length > 1 && FW_DIRS.has(segs[0])) || (segs.length === 1 && FW_ROOT_FILES.has(segs[0]));
   };
-  for (const p of fwTree.keys()) if (p.startsWith("scripts/") || p.startsWith("templates/")) fwExact.add(foldPath(p));
+  const isWsPath = (fp) => {
+    const segs = fp.split("/"), name = segs.at(-1);
+    return segs.length > 1 && WS_DIRS.has(segs[0]) && (WS_NAMES.has(name) || (segs.at(-2) === "decisions" && name.endsWith(".md")));
+  };
   const normalized = (buf) => Buffer.from(buf.toString("latin1").replace(/\r\n?/g, "\n").replace(/[ \t\f\v]+$/gm, "").replace(/\n+$/, ""), "latin1");
   const fwHashes = new Set();
   for (const [p, e] of fwTree) {
-    if (!isFwPath(foldPath(p)) || GENERIC.has(posix.basename(p).toLowerCase())) continue;
+    if (!FW_SOURCES(p) || GENERIC.has(posix.basename(p).toLowerCase())) continue;
     const data = fwBlobs.get(e.oid), n = normalized(data);
-    if (n.length < MIN_HASHED) continue;
+    if (n.length < MIN_HASHED || GENERIC_TEXT.test(n.toString("latin1"))) continue;
     fwHashes.add(sha256(data)).add(sha256(n));
   }
+  // The role header of the framework's own roles (`# Role: security`), not any "# Role: ..." line.
+  const roleNames = [...fwTree.keys()].map((p) => /^roles\/([a-z0-9-]+)\.md$/.exec(p)?.[1]).filter((n) => n && n !== "readme");
+  const extraMarkers = roleNames.length ? [roleHeader(roleNames)] : [];
+  const phrase = (data) => markerHit(data, extraMarkers);
   const pathKinds = (p) => {
     const raw = p.split("/");
     if (raw.some((s) => { const f = fold(s).replace(/[. ]+$/, ""); return s === "" || f === "" || f === ".git"; })) return ["unsafe path"];
-    const fp = foldPath(p), first = fp.split("/")[0], kinds = [];
+    const fp = foldPath(p), kinds = [];
     if (isFwPath(fp)) kinds.push("framework path");
-    if (fp.includes("/") && WS_DIRS.has(first)) kinds.push("workspace path");
+    if (isWsPath(fp)) kinds.push("workspace path");
     return kinds;
   };
 
@@ -222,7 +243,7 @@ try {
   const entries = []; // { short, path, mode, oid }
   const fieldText = (field, data, where) => {
     for (const k of valueHits(checks, data)) fail(`${where}: ${field}: ${k}`);
-    if (markerHit(data)) fail(`${where}: ${field}: framework phrase`);
+    if (phrase(data)) fail(`${where}: ${field}: framework phrase`);
   };
   for (const sha of revs) {
     const short = sha.slice(0, 12);
@@ -239,6 +260,8 @@ try {
       if (!fields.has(last)) fields.set(last, []);
       fields.get(last).push(sp < 0 ? "" : line.slice(sp + 1));
     }
+    // W1.5: an encoding that isn't ASCII-compatible (EBCDIC, UTF-16, ...) would hide a value from both views.
+    for (const v of fields.get("encoding") ?? []) if (!ENCODINGS.test(v.trim())) fail(`commit ${short}: encoding: not ASCII-compatible`);
     for (const [f, v] of fields) if (f !== "tree" && f !== "parent") fieldText(HEADERS.has(f) ? f : "other header", Buffer.from(v.join("\n"), "latin1"), `commit ${short}`);
     fieldText("message", msg, `commit ${short}`);
     // Every added or changed entry against each parent (-m), the root against the empty tree.
@@ -250,9 +273,11 @@ try {
       const meta = parts[i].toString("latin1");
       if (!meta.startsWith(":")) continue;
       const [, newMode, , newOid, status] = meta.slice(1).split(" ");
-      const path = parts[++i]?.toString("utf8") ?? "";
+      const pathBytes = parts[++i] ?? Buffer.alloc(0);
       if (status === "D") continue;
-      entries.push({ short, path, mode: newMode, oid: newOid });
+      // A path that isn't valid UTF-8 would be decoded lossily (and a value in it missed): it FAILs, unprinted.
+      if (!isUtf8(pathBytes)) { fail(`commit ${short} (a path that is not valid UTF-8): path not UTF-8`); continue; }
+      entries.push({ short, path: pathBytes.toString("utf8"), mode: newMode, oid: newOid });
     }
   }
 
@@ -275,18 +300,19 @@ try {
   for (const s of sizes.values()) total += s;
   if (total > MAX_TOTAL) cant(`more than ${MAX_TOTAL} bytes of blobs in the range`);
 
-  const blobKinds = new Map(); // oid -> kinds from content only
-  const contentKinds = (oid, mode) => {
+  // Content checks run on every blob whatever its mode (a symlink's target text included), so the result can be cached
+  // per blob: the same blob as a symlink and as a file gets the same kinds.
+  const blobKinds = new Map(); // oid -> { kinds, data (symlinks only), lfsFilter }
+  const contentKinds = (oid) => {
     if (blobKinds.has(oid)) return blobKinds.get(oid);
     const data = git(app, ["cat-file", "blob", oid], { max: MAX_BLOB + 1 });
     if (data.length !== sizes.get(oid)) cant(`blob read short: ${oid.slice(0, 12)}`);
     const kinds = [...valueHits(checks, data)];
-    if (markerHit(data)) kinds.push("framework phrase");
-    if (mode !== "120000") {
-      if (fwHashes.has(sha256(data)) || fwHashes.has(sha256(normalized(data)))) kinds.push("framework file content");
-      if (data.subarray(0, 64).toString("latin1").startsWith("version https://git-lfs.github.com/spec/")) kinds.push("git lfs pointer");
-    }
-    const r = { kinds, data: mode === "120000" || data.length < 1 << 16 ? data : null };
+    if (phrase(data)) kinds.push("framework phrase");
+    if (fwHashes.has(sha256(data)) || fwHashes.has(sha256(normalized(data)))) kinds.push("framework file content");
+    const head64 = data.subarray(0, 64).toString("latin1");
+    if (LFS_PREFIXES.some((p) => head64.startsWith(p))) kinds.push("git lfs pointer");
+    const r = { kinds, data: data.length <= 4096 ? data : null, lfsFilter: /filter\s*=\s*lfs/i.test(data.toString("latin1")) };
     blobKinds.set(oid, r);
     return r;
   };
@@ -300,17 +326,16 @@ try {
     for (const k of pathKinds(e.path)) fail(`${where}: ${k}`);
     if (e.mode === "160000") { fail(`${where}: submodule (can't be scanned)`); continue; }
     if (!["100644", "100755", "120000"].includes(e.mode)) { fail(`${where}: mode ${e.mode}`); continue; }
-    const { kinds, data } = contentKinds(e.oid, e.mode);
+    const { kinds, data, lfsFilter } = contentKinds(e.oid);
     for (const k of kinds) fail(`${where}: ${k}`);
-    if (e.mode === "120000") { // W3.5: never followed; the target must stay inside the tree
+    if (e.mode === "120000" && !data) fail(`${where}: symlink target longer than 4096 bytes`);
+    else if (e.mode === "120000") { // W3.5: never followed; the target must stay inside the tree
       const target = data.toString("utf8");
       const joined = posix.normalize(posix.join(posix.dirname(e.path), target));
       if (target.startsWith("/") || joined === ".." || joined.startsWith("../")) fail(`${where}: symlink out of the tree`);
     }
-    if (posix.basename(e.path).toLowerCase() === ".gitattributes" && e.mode !== "120000") {
-      const text = git(app, ["cat-file", "blob", e.oid], { max: MAX_BLOB + 1 }).toString("latin1");
-      if (/filter\s*=\s*lfs/i.test(text)) fail(`${where}: lfs filter in .gitattributes`);
-    }
+    if (posix.basename(e.path).toLowerCase() === ".gitattributes" && e.mode !== "120000" && lfsFilter)
+      fail(`${where}: lfs filter in .gitattributes`);
   }
 
   // --- the branch (W1.6) and the PR text (W1.7) ---
