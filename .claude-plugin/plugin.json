@@ -1,7 +1,7 @@
 {
   "name": "agent-team",
   "version": "0.1.0",
-  "description": "The agent team framework's roles (product-spec, db-architect, backend-dev, frontend-dev, qa-test, security, devops-cicd, code-reviewer, git-release), each loaded with /agent-team:<role>.",
+  "description": "The agent team framework's roles (product-spec, db-architect, db-builder, backend-dev, frontend-dev, qa-test, security, devops-cicd, code-reviewer, git-release), each loaded with /agent-team:<role>.",
   "author": {
     "name": "agent-team-framework"
   },

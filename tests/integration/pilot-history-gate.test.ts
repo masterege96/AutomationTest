@@ -342,7 +342,10 @@ describe("pilot history: gate.yml and the gate scripts against main at 2ba244c (
 
   it("AC13/AC19: gate-check.sh's code (every non-comment line) is unchanged from 2ba244c: B2 still bans write only, no B4 code change, S14-A unchanged", () => {
     const strip = (t: string) => t.split("\n").filter((l) => !/^\s*#/.test(l));
-    expect(strip(CHECK_SH)).toEqual(strip(at4cb("scripts/gate-check.sh")));
+    // Task 4ie (AC-F5) added one protected path, .claude-plugin; that line is put back before the comparison.
+    const undo4ie = (lines: string[]) =>
+      lines.map((l) => l.replace(/^( {16}package\.json package-lock\.json supabase\/config\.toml) \.claude-plugin\)$/, "$1)"));
+    expect(undo4ie(strip(CHECK_SH))).toEqual(strip(at4cb("scripts/gate-check.sh")));
   });
 
 

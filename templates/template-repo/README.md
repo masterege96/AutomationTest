@@ -135,11 +135,15 @@ it with one command in a Claude Code session, where `<owner>/<repo>` is the cano
 /plugin install agent-team --marketplace <owner>/<repo>
 ```
 
-(Older Claude Code: `/plugin marketplace add <owner>/<repo>`, then `/plugin install agent-team@agent-team-framework`.)
+(Claude Code before 2.1.275: `/plugin marketplace add <owner>/<repo>`, then
+`/plugin install agent-team@agent-team-framework`.)
 Then `/agent-team:backend-dev` (and `/agent-team:security`, `/agent-team:qa-test`, ...) loads that role's contract
 from `roles/`. The plugin holds only the role files, as prompts: no hooks, no MCP servers, no settings and nothing
 that runs a command when it is installed or loaded. A role still expects the project's own `rules/`,
-`PROJECT_CONTEXT.md` and task brief, so use it in a repository made from this template.
+`PROJECT_CONTEXT.md` and task brief, so use it in a repository made from this template. Because the repository
+root is the plugin, `tests/integration/plugin.test.ts` fails if you add a file Claude Code would load from a plugin
+(for example `.mcp.json`, `hooks/` or `settings.json` at the root): keep such files out, or stop publishing your copy
+as a plugin.
 
 ## Running tests
 

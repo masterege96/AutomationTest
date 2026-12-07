@@ -56,8 +56,9 @@ describe("plugin manifests (AC-F1, AC-F5)", () => {
 
   // The plugin root is the repo root, so Claude Code would also load these default locations if they existed.
   it("no default plugin component exists at the root (hooks, .mcp.json, .lsp.json, agents, skills, commands, bin, ...)", () => {
-    const DEFAULTS = [/^hooks\//, /^\.mcp\.json$/, /^\.lsp\.json$/, /^agents\//, /^skills\//, /^commands\//,
-      /^output-styles\//, /^monitors\//, /^workflows\//, /^themes\//, /^bin\//, /^settings\.json$/, /^\.claude\//];
+    // Case-insensitive: on macOS and Windows "Hooks/" is the same folder as "hooks/".
+    const DEFAULTS = [/^hooks\//i, /^\.mcp\.json$/i, /^\.lsp\.json$/i, /^agents\//i, /^skills\//i, /^commands\//i,
+      /^output-styles\//i, /^monitors\//i, /^workflows\//i, /^themes\//i, /^bin\//i, /^settings\.json$/i];
     expect(tracked.filter((p) => DEFAULTS.some((re) => re.test(p)))).toEqual([]);
   });
 

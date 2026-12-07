@@ -12,7 +12,7 @@
 #     inside a merge commit is.
 #   protected paths: .github/**, scripts/**, rules/**, roles/**, templates/**,
 #     ORCHESTRATOR.md, AGENTS.md, .gitleaks.toml, package.json, package-lock.json,
-#     supabase/config.toml.
+#     supabase/config.toml, .claude-plugin/**.
 #
 # Passes only if, for the task named by the branch (<type>/<id>-<name>):
 #   the FIRST non-empty line of specs/<id>/security-gate.md is "Result: PASS"

@@ -6,6 +6,9 @@ relaxes the rulebooks.
 
 ## Format (every contract has these sections)
 
+Each contract file starts with frontmatter of two lines, `name` (the file name) and a quoted one-line `description`
+("Use ..."), so Claude Code can load it as `/agent-team:<role>` (README, "Roles in Claude Code (plugin)").
+
 1. **Mission:** one sentence
 2. **When it runs:** phase and trigger
 3. **Owns (allowed paths):** the only paths it may change. These become the "Allowed paths" in its task briefs, which `verify.sh` enforces.
