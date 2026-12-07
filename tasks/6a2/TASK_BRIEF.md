@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS |
+| State | REVIEW (gates PASS and APPROVE at 709bdef) |
 | Owner role | devops-cicd (scripts); qa-test (tests) |
 | Branch | `feat/6a2-cross-repo` (PR 52) |
 | Worktree | `/home/claude/wt-6a2` (agent machine) |
