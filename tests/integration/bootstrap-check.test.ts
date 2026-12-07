@@ -1152,7 +1152,7 @@ describe.concurrent("bootstrap-check [settings] repository owner line (task 4ic 
       expect(settings(r)[0], r.stdout).toMatch(OWNER_UNREAD_RE);
       // Task 4ie (4ic follow-up 2): the read worked, so the reason names the owner type, not gh.
       expect(settings(r)[0]).toBe(OWNER_UNREAD("unexpected owner type"));
-      expect(fixOf(r.stdout, settings(r)[0])).toEqual([UNREAD_FIX]);
+      expect(fixOf(r.stdout, settings(r)[0])).toEqual([`fix: node must be installed, and the repository must be under your personal account ${STEP(1)}`]);
       expect(r.stdout).not.toContain(OWNER_ORG_FAIL);
       expect(outLines(r.stdout)).not.toContain(OWNER);
       expectBootFail(expect, r, 1);

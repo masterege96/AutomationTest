@@ -36,6 +36,3 @@ Thumbs.db
 # misc
 *.pem
 .yarn/*
-
-# the export's local checks: hash lines kept off a public repo
-scripts/template/checks.local.txt

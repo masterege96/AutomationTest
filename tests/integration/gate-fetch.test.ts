@@ -532,7 +532,7 @@ describe("post-fetch credential check against the fetched checkout (task 4ic AC-
     ["http.extraheader (no URL)", ["http.extraheader", `AUTHORIZATION: basic ${B64}`]],
     ["http.<url>.extraHeader (mixed case)", ["http.https://example.invalid/.extraHeader", `Authorization: bearer ${TOKEN}`]],
     // Task 4ie (4ic follow-up 1): --local doesn't read included files, so the include keys themselves fail.
-    ["include.path (where actions/checkout v6+ keeps credentials)", ["include.path", "/tmp/qa-included-credentials.gitconfig"]],
+    ["include.path", ["include.path", "/tmp/qa-included-credentials.gitconfig"]],
     ["includeIf.gitdir:<dir>.path", ["includeIf.gitdir:/home/runner/work/.path", "/tmp/qa-included-credentials.gitconfig"]],
     ["includeIf.onbranch:<b>.path (mixed-case section)", ["IncludeIf.onbranch:main.path", "/tmp/qa-included-credentials.gitconfig"]],
   ];

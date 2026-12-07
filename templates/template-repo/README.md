@@ -73,8 +73,9 @@ the GitHub or Supabase settings page named in the step.
    unless a policy allows it (since 2026-12-02); without the policy the `gate` run ends in "Startup failure" and no
    `merge-gate` check appears. `gate` reads the PR's files as data and never runs them, so allow it for that file
    only. If the policy can't be created, or `gate` still ends in "Startup failure" with it, an organization or
-   enterprise Actions policy may forbid the event: ask its owner. Repo > Settings > Actions > General: Workflow permissions "Read repository
-   contents"; "Allow GitHub Actions to create and approve pull requests" off; for a private repo, "Allow forking" off.
+   enterprise Actions policy may forbid the event: ask its owner. Repo > Settings > Actions > General: Workflow
+   permissions "Read repository contents"; "Allow GitHub Actions to create and approve pull requests" off; for a
+   private repo, "Allow forking" off.
    Check: the `[github]` and `[settings]` lines of `bash scripts/bootstrap-check.sh` PASS.
 8. **(you) Labels.** Repo > Issues > Labels: `framework-change-approved`, `destructive-approved`, `drift`.
    Check: the three labels exist.

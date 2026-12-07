@@ -113,13 +113,14 @@ No. No migration, no data. Rollback: revert the PR.
 - AC-X3: label "the per-URL shape".
 - AC-X4: template `CHANGELOG.md` gets `[0.1.0] - 2026-12-07` (with private-repo support) and `[Unreleased]` for 0.1.1.
   The export-only changes (local checks file, hash-line check) are not listed: the export script isn't in the template.
-- AC-X5/X6: `scripts/template/checks.local.txt` (git-ignored; `.gitignore` line). Read from the working tree only if a
-  regular file (a symlink or directory fails, never followed); committing it fails; it may hold `hash` lines only
-  (any other kind fails: a working-tree file must never relax the shape scan); it is never exported and the tree id
-  doesn't depend on it; a read prints `export: local checks read: scripts/template/checks.local.txt`. Every `hash`
-  line, in either file, must be `^[0-9a-f]{64}$` or the export fails with `<file> line N: hash (not 64 lowercase hex
-  characters)`. The person adds the second e-mail's line there: `printf '%s' '<address>' | node
-  scripts/export-template.mjs --hash >> scripts/template/checks.local.txt`.
+- AC-X5/X6: `scripts/template/checks.local.txt` (git-ignored by `scripts/template/.gitignore`, which is never
+  exported). Read from the working tree only if a regular file in the checkout's own folders (a symlink, directory or
+  symlinked folder fails, never followed); committing it fails; it may hold `hash` lines only (any other line fails as
+  "not a hash line", its text never printed: a working-tree file must never relax the shape scan); it is never
+  exported and the tree id doesn't depend on it; a read prints `export: local checks read:
+  scripts/template/checks.local.txt`. Every `hash` line, in either file, must be `^[0-9a-f]{64}$` or the export fails
+  with `<file> line N: hash (not 64 lowercase hex characters)`. The person adds the second e-mail's line there:
+  `printf '%s' '<address>' | node scripts/export-template.mjs --hash >> scripts/template/checks.local.txt`.
 - AC-X7: the Q5 comment in `bootstrap-new-project.sh` now says the brief is exported by its T line.
 - AC-X8: the Q5 test runs the exported `verify.sh`'s own `sed` expression and refuses `[` in the brief's globs (nit 16);
   umbrella AC-G5 now names the placeholder commit (nit 17); template README step 7 says to ask the organization owner
@@ -128,5 +129,11 @@ No. No migration, no data. Rollback: revert the PR.
   47803764631 succeeded), so nothing is needed now. If a `gate` run ever ends in "Startup failure", the person adds
   the same `allow-gate` policy (README step 7).
 - Tests (one file at a time, `db-lock.sh`): `export-template.test.ts`, `gate-fetch.test.ts`, `bootstrap-check.test.ts`.
+- Gates round 1 at cfcfb42: security FAIL (a non-hash line in the local file was printed: its first word could be the
+  value), review APPROVE with findings 1-6. Fixed after: "not a hash line" with no text (a test plants an address);
+  a symlinked `scripts/` or `scripts/template/` fails; the ignore rule lives in `scripts/template/.gitignore` (never
+  exported); the bootstrap comment names no source-repo file; the owner-type line gets its own fix text; label
+  `include.path`; long lines rewrapped. Finding 5 goes to 4ie-4 (the person's export must print `local checks
+  read`).
 
 ## Blocked (fill in only when BLOCKED)

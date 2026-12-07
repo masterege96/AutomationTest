@@ -1561,9 +1561,18 @@ describe("export-template: the local checks file", () => {
   ])(
     "%s -> FAIL naming the local line; only hash lines are allowed there",
     (_n, text) => {
-      const kind = text.split(" ")[0];
       const r = exportFx(withLocal(planted(), `# note\n${text}\n`));
-      expectFailOnly(r, [`local checks line 2: ${kind} (only hash lines here)`], "checks");
+      expectFailOnly(r, ["local checks line 2: not a hash line"], "checks");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a raw value written instead of its hash line is never printed (security gate 4ie-1, finding 1)",
+    () => {
+      const r = exportFx(withLocal(planted(), "someone.probe@example.org\nhash someone.probe@example.org\n"));
+      expectFailOnly(r, ["local checks line 1: not a hash line", "local checks line 2: hash (not 64 lowercase hex characters)"], "checks");
+      expectNoLeak(r, ["someone.probe"]);
     },
     TIMEOUT,
   );
@@ -1599,11 +1608,18 @@ describe("export-template: the local checks file", () => {
       const fx2 = planted();
       mkdirSync(join(fx2.dir, LOCAL), { recursive: true });
       expectFailOnly(exportFx(fx2), [`not a regular file: ${LOCAL}`], "classify");
+      // a symlinked folder above it is not followed either
+      const fx3 = planted();
+      const elsewhere = tempDir("export-local-dir-");
+      writeFileSync(join(elsewhere, "checks.local.txt"), "hash " + sha256("x") + "\n");
+      mkdirSync(join(fx3.dir, "scripts"), { recursive: true });
+      symlinkSync(elsewhere, join(fx3.dir, "scripts", "template"));
+      expectFailOnly(exportFx(fx3), [`not a regular file: ${LOCAL}`], "classify");
     },
     TIMEOUT,
   );
 
-  it("the repo ignores the local file (.gitignore line), so it can't be added by accident", () => {
+  it("the repo ignores the local file (scripts/template/.gitignore, never exported), so it can't be added by accident", () => {
     const r = spawnSync("git", ["check-ignore", "-q", "--no-index", LOCAL], { cwd: ROOT });
     expect(r.status).toBe(0);
   });

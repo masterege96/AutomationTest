@@ -122,7 +122,9 @@ const checksText = readListed(CHECKS), gitleaksCfg = readListed(GITLEAKS_CFG);
 if (tree.has(CHECKS_LOCAL)) fail(`committed: ${CHECKS_LOCAL} (keep it on your machine; it is git-ignored)`);
 let localChecksText = null;
 const localSt = lstatSync(join(root, CHECKS_LOCAL), { throwIfNoEntry: false });
-if (localSt && !localSt.isFile()) fail(`not a regular file: ${CHECKS_LOCAL}`);
+// Its folders must be the checkout's own (a symlinked scripts/ or scripts/template/ is never followed).
+const localDirOk = !localSt || ["scripts", "scripts/template"].every((d) => lstatSync(join(root, d), { throwIfNoEntry: false })?.isDirectory());
+if (localSt && (!localSt.isFile() || !localDirOk)) fail(`not a regular file: ${CHECKS_LOCAL}`);
 else if (localSt) localChecksText = readFileSync(join(root, CHECKS_LOCAL), "utf8");
 for (const p of [...F, ...G, ...T.map((t) => t.src)]) if (!tree.has(p)) fail(`listed but missing: ${p}`);
 for (const p of G) if (!S.has(p)) fail(`substitution: ${p} (G file without an S line)`);
@@ -205,7 +207,7 @@ try {
     if (kind === "hash") {
       if (rest.length === 1 && /^[0-9a-f]{64}$/.test(rest[0])) checks.hash.add(rest[0]);
       else fail(`${name} line ${i + 1}: hash (not 64 lowercase hex characters)`);
-    } else if (hashOnly) fail(`${name} line ${i + 1}: ${kind} (only hash lines here)`);
+    } else if (hashOnly) fail(`${name} line ${i + 1}: not a hash line`); // its word could be a value: never printed
     else if (kind === "deny" && rest.length) checks.deny.push(rest.join("").toLowerCase().replace(/[^a-z0-9]/g, ""));
     else if (kind in checks && kind !== "deny" && rest.length >= 1) checks[kind].add(kind === "binary" ? rest.join(" ") : rest[0].toLowerCase());
     else fail(`${name} line ${i + 1}: ${kind}`);

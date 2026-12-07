@@ -289,8 +289,8 @@ rm -f -- "${BAKS[@]}"
 TMPS=() BAKS=() RENAMED=0
 trap - INT TERM HUP
 WROTE="${TARGETS[*]}"
-# Q5: the template's own maintenance brief (exported from task 4id on, by its T line in scripts/template/manifest.txt).
-# It belongs to the template repo only, so a new project never keeps it.
+# Q5: the template repo's own maintenance brief, which every template copy ships; it belongs to the template repo
+# only, so a new project never keeps it.
 if in_repo tasks/template/TASK_BRIEF.md; then # never through a symlinked tasks/ or tasks/template/ (F10)
   if rm -f -- tasks/template/TASK_BRIEF.md && [ ! -e tasks/template/TASK_BRIEF.md ]; then
     rmdir tasks/template 2>/dev/null
