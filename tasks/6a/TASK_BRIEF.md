@@ -214,4 +214,16 @@ now has 33 tests and `export-template.test.ts` has 253. eslint is clean.
   `specs/` with another name, and none of our content, passes.
 
 
+### devops-cicd (new-workspace), 2026-12-07
+
+- `scripts/new-workspace.sh` and `templates/workspace/**` (AC1, AC2; threat model W1.8, W1.9, W1.10).
+  `tests/integration/new-workspace.test.ts`, 29 tests: happy path (one commit on main, `WORKSPACE` exact, no
+  placeholder left, no remote), target dir, 20 refused inputs (customer and app names against GitHub's rules,
+  `$(...)`, `#`, newline, `-x`, `.git` suffix, argument count) with nothing created, existing target, symlink as the
+  parent and further up, inherited `GIT_DIR`/`GIT_WORK_TREE` (nothing committed elsewhere), a failure after the
+  folder exists (nothing left), a skeleton with a symlink (refused), no git identity (exit 1, nothing left).
+- Round 2 (security 4, review 2, 6, 7): GitHub name rules, symlink anywhere on the target path, `GIT_*` location
+  variables cleared, the new repo's toplevel checked, identity checked outside any repo, no `sed -i`, global
+  excludes ignored. Not done: `git archive` honours the framework's own `.gitattributes` (trusted, our repo).
+
 ## Blocked (fill in only when BLOCKED)
