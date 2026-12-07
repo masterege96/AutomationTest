@@ -1237,7 +1237,7 @@ describe("AC-C1: the origin remote gives the repo default; userinfo never printe
     const r = run(d, ["--interactive"], { input: "P1\nd\nacme/p1\n1\n\n1\n\n\n" });
     expect(r.status, r.all).toBe(0);
     expect(r.all).not.toContain("refused");
-    expect(ctxLine(d, "Production URL")).toBe(`- **Production URL:** ${TODO}`);
+    expect(ctxLine(d, "Production URL")).toBe("- **Production URL:** not decided yet");
     const d2 = work();
     const r2 = run(d2, ["--interactive"], { input: "P1\nd\nacme/p1\n1\nhttps://p1.example.com\n1\n\n\n" });
     expect(r2.status, r2.all).toBe(0);
