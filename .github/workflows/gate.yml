@@ -69,13 +69,14 @@ jobs:
             echo "::error::PR head moved since this run started; the newer push gets its own run"; exit 1
           fi
       # Task 4ic (T8 item 4): no token here. Fails if anything left a credential in the repo's git config.
-      # The entries are never printed (an extraheader value would be a credential).
+      # The entries are never printed (an extraheader value would be a credential). Task 4ie: any
+      # include.* / includeIf.* key fails too, because --local doesn't read the included files.
       - name: No credential in the git config (after the fetch)
         run: |
           # exit 1 = no such entry; 0 (found) or any other code (config unreadable) fails closed
-          rc=0; git config --local --get-regexp '^credential\.|extraheader$' >/dev/null 2>&1 || rc=$?
+          rc=0; git config --local --get-regexp '^credential\.|extraheader$|^include\.|^includeif\.' >/dev/null 2>&1 || rc=$?
           if [ "$rc" != 1 ]; then
-            echo "::error::the repository's git config holds a credential helper or an extraheader after the fetch, or can't be read; the gate fails closed"; exit 1
+            echo "::error::the repository's git config holds a credential helper, an extraheader or an include after the fetch, or can't be read; the gate fails closed"; exit 1
           fi
           case "$(git config --get remote.origin.url)" in
             *@*) echo "::error::the origin remote URL holds a user name or token; the gate fails closed"; exit 1 ;;

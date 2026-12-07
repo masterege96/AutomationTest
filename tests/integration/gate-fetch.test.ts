@@ -69,7 +69,7 @@ const ERR_PR = "::error::PR number is not a positive integer";
 const errFetch = (pr: string) => `::error::could not fetch the PR head (refs/pull/${pr}/head); the gate fails closed, re-run the job`;
 const ERR_MOVED = "::error::PR head moved since this run started; the newer push gets its own run";
 const ERR_CONFIG =
-  "::error::the repository's git config holds a credential helper or an extraheader after the fetch, or can't be read; the gate fails closed";
+  "::error::the repository's git config holds a credential helper, an extraheader or an include after the fetch, or can't be read; the gate fails closed";
 const ERR_URL = "::error::the origin remote URL holds a user name or token; the gate fails closed";
 
 // ---------- 1. static checks ----------
@@ -185,10 +185,10 @@ describe("gate.yml fetch step and post-fetch check, static (task 4ic AC-E2, AC-E
     expect(firstUse).toBeGreaterThan(0);
   });
 
-  it("AC-E5: the post-fetch step reads the local config for credential.* / *extraheader (output discarded, exit 1 only passes) and the origin URL for @", () => {
+  it("AC-E5: the post-fetch step reads the local config for credential.* / *extraheader / include.* / includeIf.* (output discarded, exit 1 only passes) and the origin URL for @", () => {
     const body = runBody(CHECK);
     const t = code(body);
-    expect(t).toContain("git config --local --get-regexp '^credential\\.|extraheader$' >/dev/null 2>&1 || rc=$?");
+    expect(t).toContain("git config --local --get-regexp '^credential\\.|extraheader$|^include\\.|^includeif\\.' >/dev/null 2>&1 || rc=$?");
     expect(t).toMatch(/if \[ "\$rc" != 1 \]; then\s*\n\s*echo "[^"]*"; exit 1/);
     expect(t).toContain(ERR_CONFIG);
     expect(t).toContain('case "$(git config --get remote.origin.url)" in');
@@ -528,9 +528,13 @@ describe("post-fetch credential check against the fetched checkout (task 4ic AC-
     ["credential.helper store", ["credential.helper", "store"]],
     ["credential.<url>.username", [`credential.https://example.invalid.username`, "x-access-token"]],
     ["credential.<server>.helper (the fetch's own helper, persisted)", [`credential.https://example.invalid.helper`, `!f() { echo password=${TOKEN}; }; f`]],
-    ["http.<url>.extraheader (the shape actions/checkout persists)", ["http.https://example.invalid/.extraheader", `AUTHORIZATION: basic ${B64}`]],
+    ["http.<url>.extraheader (the per-URL shape)", ["http.https://example.invalid/.extraheader", `AUTHORIZATION: basic ${B64}`]],
     ["http.extraheader (no URL)", ["http.extraheader", `AUTHORIZATION: basic ${B64}`]],
     ["http.<url>.extraHeader (mixed case)", ["http.https://example.invalid/.extraHeader", `Authorization: bearer ${TOKEN}`]],
+    // Task 4ie (4ic follow-up 1): --local doesn't read included files, so the include keys themselves fail.
+    ["include.path", ["include.path", "/tmp/qa-included-credentials.gitconfig"]],
+    ["includeIf.gitdir:<dir>.path", ["includeIf.gitdir:/home/runner/work/.path", "/tmp/qa-included-credentials.gitconfig"]],
+    ["includeIf.onbranch:<b>.path (mixed-case section)", ["IncludeIf.onbranch:main.path", "/tmp/qa-included-credentials.gitconfig"]],
   ];
   for (const [label, [key, value]] of PLANTED) {
     it(`a planted ${label} -> the config ::error::, exit 1, the value never printed`, async () => {

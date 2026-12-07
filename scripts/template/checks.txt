@@ -13,6 +13,8 @@
 #                          whole; anything else as 1-3 words joined by one space (Jean-Luc -> "jean luc"). A URL is
 #                          refused: hash its host name.
 #   binary <blob> <path>   a reviewed non-text file, by its git blob id
+# A hash line is exactly 64 lowercase hex characters (anything else fails). scripts/template/checks.local.txt, if
+# present in the working tree (git-ignored, never committed), may add hash lines only, in the same form.
 deny masterege96
 deny AutomationTest
 deny AutomationTests
@@ -33,7 +35,8 @@ host aws-1-eu-west-1.pooler.supabase.com
 
 # The person's own values (task 4id, AC-B5 (c)), hashed on the person's machine with --hash; the values were
 # never shared. Production Supabase project ref; the person's full name; the GitHub account e-mail (already public
-# as the commit author address). A second e-mail is checked outside this public repo from task 4ie on. No
+# as the commit author address). A second e-mail is checked from the person's
+# git-ignored scripts/template/checks.local.txt (hash lines only; task 4ie), never from this file. No
 # production web host exists yet (PROJECT_CONTEXT.md: app hosting not chosen); add its host line when one does.
 hash b9d44a8bdf5f909d94084a30f717ab7bd8eba8ab26b4b6b0fae1dce7cc25e8c2
 hash 079bdc16c2a75578e6b71496a3df1e6bf9bda7e7ab65c52cbcf55bf31d24ea7a

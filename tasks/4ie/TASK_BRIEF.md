@@ -1,0 +1,139 @@
+# Task 4ie: plugin, skills, self-checks, gate limits and the 4ic/4id follow-ups (slice 4ie of task 4i)
+
+| Field | Value |
+|-------|-------|
+| State | IN_PROGRESS (4ie-1 started) |
+| Owner role | devops-cicd (scripts, workflows, plugin files, README); qa-test (tests under `tests/integration/**`); the orchestrator (role frontmatter text); git-release (template 0.1.1, with the person) |
+| Branch | `fix/4ie-1-followups` (4ie-1), `feat/4ie-2-plugin-skills` (4ie-2), `feat/4ie-3-self-checks` (4ie-3), `chore/4ie-4-template-0.1.1` (4ie-4 record) and `release/template-0.1.1` in `agent-team-framework` |
+| Worktree | `/home/claude/wt-4ie1` (agent machine, 4ie-1) |
+| Depends on | 4ia, 4ib-1, 4ib-2, 4ib-3, 4ic, 4id (all merged) |
+
+## Goal
+
+Finish task 4i: make the roles installable as Claude Code skills through a plugin, add db-architect's RLS self-check,
+write down what each gate can't catch, clear the follow-ups the 4ic and 4id gates left, and publish template 0.1.1 with
+the 0.1.1 metadata rules. The source of truth is `tasks/4i/TASK_BRIEF.md` section F, its Handoff entry
+"orchestrator, 2026-12-07" (follow-ups 1-7) and `tasks/4id/TASK_BRIEF.md` Handoff "git-release, 2026-12-07".
+
+## Slices (one PR each, in this order)
+
+| Slice | What | Needs |
+|-------|------|-------|
+| **4ie-1** follow-ups | AC-X1 to AC-X8 below | label (protected paths: `.github`, `scripts`, `templates`) |
+| **4ie-2** plugin and skills | AC-F1, AC-F2, AC-F5 (plugin part) | label (`roles`, `.claude-plugin`, `scripts`) |
+| **4ie-3** self-checks and gate limits | AC-F3, AC-F4, AC-F5 (self-check part) | label (`scripts`, `templates`) |
+| **4ie-4** template 0.1.1 | AC-R1 | the person: provenance check, merge with bypass, e-mail privacy on |
+
+## Acceptance criteria
+
+### Section F (copied from `tasks/4i/TASK_BRIEF.md`; that brief wins where they differ)
+
+- [ ] **AC-F1 (plugin):** Given the template repo, When a user adds it as a Claude Code plugin marketplace and installs
+  the plugin with one command (documented in the README), Then the roles are available.
+- [ ] **AC-F2 (roles as skills):** Given each `roles/*.md` (except `README.md`), Then it starts with frontmatter `name`
+  (the role name) and `description` (one line: when to use it), and `/backend-dev` (etc.) loads that role in Claude
+  Code. The existing tests that read role files still pass.
+- [ ] **AC-F3 (self-checks):** Given db-architect's self-check (at least the RLS checker), When run against a migration
+  that creates a table in an exposed schema without RLS or without explicit grants, Then it exits non-zero and names
+  the table; on the framework's own migrations it exits 0. Other self-checks: none in this slice (the RLS checker
+  only); more can follow as their own tasks.
+- [ ] **AC-F4 (gate limits):** Given each gate (verify.sh secret scan, client-bundle scan, destructive scan, SQL lint,
+  gate-check spoof rules, the App check, drift check, bootstrap-check), Then a "What this can't catch" note exists
+  (README section or next to the gate) naming at least one concrete limit each.
+- [ ] **AC-F5 (F15):** The plugin (`.claude-plugin/**`) ships skills only: `plugin.json` / `marketplace.json` declare
+  no hooks, MCP servers or commands that run shell code (static test on the keys). Self-check scripts make no network
+  call and write no file outside a temp dir (stub test as AC-C4). `.claude-plugin/**` is added to gate-check's
+  protected paths in the 4ie PR (with its test) or the files live under an already protected path.
+
+### Follow-ups (4ie-1)
+
+- [ ] **AC-X1 (4ic follow-up 1):** `gate.yml`'s post-fetch check fails when `git config --local --get-regexp` shows any
+  key matching `^include\.` or `^includeif\.` (case-insensitive), with a fixture test that plants each one.
+- [ ] **AC-X2 (4ic follow-up 2):** `bootstrap-check.sh` says "unexpected owner type" for a readable owner type that is
+  neither User nor Organization, and keeps "(could not read: gh api failed)" for a failed read; tested.
+- [ ] **AC-X3 (4ic follow-up 3):** the `gate-fetch.test.ts` label names what it plants, not "the shape
+  actions/checkout persists".
+- [ ] **AC-X4 (4ic follow-up 5):** the template `CHANGELOG.md` records private-repo support (AC-G3 (b) passed on
+  2026-12-07) and the 0.1.1 changes.
+- [ ] **AC-X5 (4ic follow-up 6):** the export also reads an optional, git-ignored local checks file
+  (`scripts/template/checks.local.txt`, same format, missing = no lines); its hash lines are enforced like the
+  committed ones, and the file is never exported. The person adds the second e-mail's hash there on their machine.
+- [ ] **AC-X6 (4ic follow-up 7):** the export fails (exit 1, naming the line number) on a `hash` line whose value is
+  not exactly 64 lowercase hex characters, in either checks file; tested.
+- [ ] **AC-X7 (4id security note C):** the stale Q5 comment in `scripts/bootstrap-new-project.sh` matches what the
+  script does.
+- [ ] **AC-X8 (4id review nits 16, 17; security note B; nit 23):** the Q5 test reads verify.sh's branch rule instead of
+  a copy; umbrella AC-G5 wording fixed; the template README's step 7 says to ask the org owner when an org policy
+  blocks `pull_request_target`; whether AutomationTest needs `allow-gate` is answered in the Handoff.
+
+### Release (4ie-4)
+
+- [ ] **AC-R1:** template 0.1.1 is published by the 4id procedure (AC-G1, G2, G4 again), plus the 0.1.1 metadata rules
+  in `tasks/4id/live-checks.md`: the release commit message names neither the source repo nor its owner; squash merge
+  with an edited message; the person's GitHub e-mail privacy is on; the release PR's commit metadata is scanned
+  before merge. Security note A: the dry run checks that `ci` and `drift` still start under the `allow-gate` policy.
+
+### Close (after 4ie-4)
+
+- [ ] `tasks/4ie`, `tasks/4id` and `tasks/4i` State `DONE`.
+
+## Scope
+
+**Allowed paths** (`tasks/**` and `specs/4ie*/**` always allowed):
+
+```
+.claude-plugin/**
+.github/workflows/gate.yml
+.gitignore
+roles/**
+scripts/**
+templates/**
+tests/integration/**
+```
+
+**Out of scope:** the pilot app, its migrations and production; labels, settings and merges (the person's).
+
+## Destructive change?
+
+No. No migration, no data. Rollback: revert the PR.
+
+## Handoff (each role appends; never delete earlier entries)
+
+### orchestrator, 2026-12-07 (4ie started)
+
+- Sub-brief written from section F and the follow-up lists; four slices so each PR stays small. 4ie-1 first.
+
+### devops-cicd, 2026-12-07 (slice 4ie-1: follow-ups)
+
+- AC-X1: `gate.yml` post-fetch regex is now `'^credential\.|extraheader$|^include\.|^includeif\.'` (git lowercases
+  section names, so `includeIf` is matched as `includeif`); error text names "an include"; three planted fixtures
+  (`include.path`, `includeIf.gitdir:`, `IncludeIf.onbranch:`).
+- AC-X2: `bootstrap-check.sh` keeps `$(unreadable)` for a failed read and says "(could not read: unexpected owner
+  type)" when the read worked; the 14 readable-but-odd answers now assert that exact line.
+- AC-X3: label "the per-URL shape".
+- AC-X4: template `CHANGELOG.md` gets `[0.1.0] - 2026-12-07` (with private-repo support) and `[Unreleased]` for 0.1.1.
+  The export-only changes (local checks file, hash-line check) are not listed: the export script isn't in the template.
+- AC-X5/X6: `scripts/template/checks.local.txt` (git-ignored by `scripts/template/.gitignore`, which is never
+  exported). Read from the working tree only if a regular file in the checkout's own folders (a symlink, directory or
+  symlinked folder fails, never followed); committing it fails; it may hold `hash` lines only (any other line fails as
+  "not a hash line", its text never printed: a working-tree file must never relax the shape scan); it is never
+  exported and the tree id doesn't depend on it; a read prints `export: local checks read:
+  scripts/template/checks.local.txt`. Every `hash` line, in either file, must be `^[0-9a-f]{64}$` or the export fails
+  with `<file> line N: hash (not 64 lowercase hex characters)`. The person adds the second e-mail's line there:
+  `printf '%s' '<address>' | node scripts/export-template.mjs --hash >> scripts/template/checks.local.txt`.
+- AC-X7: the Q5 comment in `bootstrap-new-project.sh` now says every template copy ships the brief and bootstrap removes it.
+- AC-X8: the Q5 test runs the exported `verify.sh`'s own `sed` expression and refuses `[` in the brief's globs (nit 16);
+  umbrella AC-G5 now names the placeholder commit (nit 17); template README step 7 says to ask the organization owner
+  when an org policy forbids the event (security note B). Nit 23: AutomationTest is public (`gh api` visibility,
+  2026-12-07), but `gate` ran by `pull_request_target` on PRs 42-44 after 2026-12-02 without a policy (PR 44's run
+  47803764631 succeeded), so nothing is needed now. If a `gate` run ever ends in "Startup failure", the person adds
+  the same `allow-gate` policy (README step 7).
+- Tests (one file at a time, `db-lock.sh`): `export-template.test.ts`, `gate-fetch.test.ts`, `bootstrap-check.test.ts`.
+- Gates round 1 at cfcfb42: security FAIL (a non-hash line in the local file was printed: its first word could be the
+  value), review APPROVE with findings 1-6. Fixed after: "not a hash line" with no text (a test plants an address);
+  a symlinked `scripts/` or `scripts/template/` fails; the ignore rule lives in `scripts/template/.gitignore` (never
+  exported); the bootstrap comment names no source-repo file; the owner-type line gets its own fix text; label
+  `include.path`; long lines rewrapped. Finding 5 goes to 4ie-4 (the person's export must print `local checks
+  read`).
+
+## Blocked (fill in only when BLOCKED)
