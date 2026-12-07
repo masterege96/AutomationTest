@@ -30,8 +30,11 @@ PARENT=$(dirname -- "$TARGET")
 # No symlink anywhere on the way to the target (link/sub/ws would write through link).
 [ "$(cd -- "$PARENT" && pwd -P)" = "$(cd -- "$PARENT" && pwd -L)" ] || usage "a folder on the way to the target is a symlink: $PARENT"
 
-# Git never runs customer or user config hooks here (W1.9).
-G=(git -c core.fsmonitor= -c core.hooksPath=/dev/null --no-replace-objects)
+# Git never runs customer or user config hooks here (W1.9), and no inherited GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE
+# or the like can point a command at another repo (run from a hook, `git rebase -x` or an alias, they are set).
+# Kept: the commit identity (GIT_AUTHOR_*, GIT_COMMITTER_*) and which global config file to read.
+while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep '^GIT_' | grep -Ev '^GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)$|^GIT_CONFIG_GLOBAL$' || true)
+G=(git -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.excludesFile=/dev/null --no-replace-objects)
 export GIT_CONFIG_NOSYSTEM=1
 
 "${G[@]}" -C "$FW" cat-file -e HEAD:templates/workspace/WORKSPACE 2>/dev/null \
@@ -42,7 +45,8 @@ while IFS= read -r -d '' rec; do
   [ "$mode" = 100644 ] || die "skeleton holds a non-regular file (mode $mode); refusing"
 done < <("${G[@]}" -C "$FW" ls-tree -r -z HEAD -- templates/workspace)
 
-"${G[@]}" -C "$FW" var GIT_COMMITTER_IDENT >/dev/null 2>&1 \
+# The identity the new repo's commit will use (global config, or GIT_AUTHOR_*/GIT_COMMITTER_* set by the caller).
+(cd / && "${G[@]}" var GIT_COMMITTER_IDENT >/dev/null 2>&1 && "${G[@]}" var GIT_AUTHOR_IDENT >/dev/null 2>&1) \
   || die "git has no user.name / user.email: run git config --global user.name and user.email first"
 mkdir -- "$TARGET" || die "can't create $TARGET"
 cleanup() { rm -rf -- "$TARGET"; }
@@ -50,11 +54,13 @@ trap 'cleanup; die "failed; nothing left behind"' ERR
 set -E
 "${G[@]}" -C "$FW" archive --format=tar HEAD:templates/workspace | tar -x -C "$TARGET" --no-same-owner --no-same-permissions
 while IFS= read -r -d '' f; do
-  sed -i "s#{{CUSTOMER}}#$CUSTOMER#g; s#{{APP_REPO}}#$APP#g" -- "$f"
+  sed "s#{{CUSTOMER}}#$CUSTOMER#g; s#{{APP_REPO}}#$APP#g" -- "$f" >"$f.new" && mv -- "$f.new" "$f" # no GNU-only sed -i
 done < <(find "$TARGET" -type f -print0)
 if grep -rq '{{' -- "$TARGET"; then false; fi
 
 "${G[@]}" -C "$TARGET" init -q -b main
+# The repo must be the new folder itself, never one around it or elsewhere.
+[ "$("${G[@]}" -C "$TARGET" rev-parse --show-toplevel)" = "$(cd -- "$TARGET" && pwd -P)" ] || false
 "${G[@]}" -C "$TARGET" add -A -- .
 "${G[@]}" -C "$TARGET" commit -q --no-verify -m "Workspace for $CUSTOMER ($APP)"
 trap - ERR

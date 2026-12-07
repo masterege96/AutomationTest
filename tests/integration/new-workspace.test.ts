@@ -1,7 +1,7 @@
 // Task 6a, AC2 (threat model W1.8): scripts/new-workspace.sh makes a local workspace repo from the framework's
 // committed templates/workspace skeleton, with nothing created on GitHub and nothing left behind on refusal.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { BASH, ROOT, posix, tempDir, temps } from "./bootstrap-fixture";
@@ -65,6 +65,7 @@ describe("new-workspace.sh", () => {
     ["app owner with --", ["acme", "a--b/repo"]],
     ["app repo ending with .", ["acme", "owner/b."]],
     ["app repo only dots", ["acme", "owner/..."]],
+    ["app repo ending in .git", ["acme", "owner/repo.git"]],
     ["target starting with -", ["acme", "a/b", "-x"]],
     ["one argument", ["acme"]],
     ["four arguments", ["acme", "a/b", "c", "d"]],
@@ -103,6 +104,47 @@ describe("new-workspace.sh", () => {
     const r = run(dir, ["acme", "a/b", "link/sub/ws"]);
     expect(r.code).toBe(2);
     expect(readdirSync(join(dir, "real", "sub"))).toEqual([]);
+  });
+
+  it("an inherited GIT_DIR can't point it at another repo (run from a hook or rebase -x)", () => {
+    const dir = tempDir("nws-");
+    const other = join(dir, "other");
+    mkdirSync(other);
+    git(other, "init", "-q");
+    const r = run(dir, ["acme", "a/b"], { ...IDENT, GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other });
+    expect(r.code, r.out).toBe(0);
+    expect(git(join(dir, "ws-acme"), "rev-list", "--count", "main")).toBe("1");
+    expect(git(other, "rev-list", "--all", "--count")).toBe("0"); // nothing committed there
+  });
+
+  it("a failure after the folder exists leaves nothing behind (exit 1)", () => {
+    const dir = tempDir("nws-");
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "tar"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bin, "tar"), 0o755);
+    const r = run(join(dir), ["acme", "a/b"], { ...IDENT, PATH: `${bin}:${process.env.PATH ?? ""}` });
+    expect(r.code, r.out).toBe(1);
+    expect(existsSync(join(dir, "ws-acme"))).toBe(false);
+  });
+
+  it("refuses a skeleton holding a non-regular file (a symlink) and creates nothing", () => {
+    const dir = tempDir("nws-");
+    const fw = join(dir, "fw");
+    mkdirSync(join(fw, "scripts"), { recursive: true });
+    mkdirSync(join(fw, "templates", "workspace"), { recursive: true });
+    writeFileSync(join(fw, "scripts", "new-workspace.sh"), readFileSync(SCRIPT));
+    writeFileSync(join(fw, "templates", "workspace", "WORKSPACE"), "customer: {{CUSTOMER}}\napp: {{APP_REPO}}\n");
+    symlinkSync("/etc/passwd", join(fw, "templates", "workspace", "link"));
+    git(fw, "init", "-q");
+    spawnSync("git", ["add", "-A"], { cwd: fw });
+    spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"], { cwd: fw });
+    const r = spawnSync(BASH, [posix(join(fw, "scripts", "new-workspace.sh")), "acme", "a/b"], {
+      cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: dir, ...IDENT } as unknown as NodeJS.ProcessEnv,
+    });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(1);
+    expect(r.stderr).toContain("non-regular file");
+    expect(existsSync(join(dir, "ws-acme"))).toBe(false);
   });
 
   it("without a git identity: exit 1, nothing left behind", () => {
