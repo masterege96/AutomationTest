@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (4ie-1 merged as PR 45; 4ie-2 in PR) |
+| State | IN_PROGRESS (4ie-1 PR 45 and 4ie-2 PR 46 merged; 4ie-3 in PR) |
 | Owner role | devops-cicd (scripts, workflows, plugin files, README); qa-test (tests under `tests/integration/**`); the orchestrator (role frontmatter text); git-release (template 0.1.1, with the person) |
 | Branch | `fix/4ie-1-followups` (4ie-1), `feat/4ie-2-plugin-skills` (4ie-2), `feat/4ie-3-self-checks` (4ie-3), `chore/4ie-4-template-0.1.1` (4ie-4 record) and `release/template-0.1.1` in `agent-team-framework` |
-| Worktree | `/home/claude/wt-4ie2` (agent machine, 4ie-2) |
+| Worktree | `/home/claude/wt-4ie3` (agent machine, 4ie-3) |
 | Depends on | 4ia, 4ib-1, 4ib-2, 4ib-3, 4ic, 4id (all merged) |
 
 ## Goal
@@ -181,5 +181,23 @@ No. No migration, no data. Rollback: revert the PR.
 - Round 2: security PASS and review APPROVE at dcf1ca2. Review nits 9 (README: "stop publishing your copy as a
   plugin" doesn't make the test pass; say where such files go instead) and 10 (`ORCHESTRATOR.md:104` wrap) go into
   4ie-3, so this PR needs no new code push.
+
+### devops-cicd, 2026-12-07 (slice 4ie-3: RLS self-check, gate limits, 0.1.1)
+
+- AC-F3: `scripts/check-rls.mjs` (exported). Reads `supabase/migrations/*.sql` (or given files/dirs) and the exposed
+  schemas from `[api] schemas` in `supabase/config.toml` (or `--schemas`). A lexer blanks comments, strings and
+  dollar bodies; it follows create/drop/rename/set schema of tables, enable/disable RLS, create/drop policy, and
+  grant/revoke on a table or on all tables in a schema (only tables that existed then). Each table in an exposed
+  schema needs RLS, a policy and an explicit grant or revoke, else `check-rls: FAIL <schema>.<table>: <reasons>`,
+  exit 1; a file ending inside a comment/string fails closed. On this repo: `PASS 1 table`, exit 0; on the export
+  (no migrations yet): `PASS 0 tables`. Other self-checks: none in this slice (brief AC-F3).
+- AC-F5 (self-check part): `tests/integration/check-rls.test.ts` (exported) pins imports to `node:fs` read functions
+  and `node:path`, refuses fetch/child process/socket/write calls, and checks a run leaves its directory unchanged.
+- AC-F4: template README "What the checks can't catch", one entry per gate (secret scan, client-bundle scan,
+  destructive scan, SQL lint, RLS self-check, gate-check spoof rules, App check, drift check, bootstrap-check).
+- db-architect and db-builder "Done when" name the self-check. 4ie-2 review nits 9 and 10 fixed. Template version
+  0.1.1 (manifest, `plugin.json`, CHANGELOG `[0.1.1] - 2026-12-07`).
+- Tests (one file at a time): check-rls 18, plugin 29, export-template 249, drift-workflow 127, bootstrap-new-project
+  436, template-workflow 33; in a git-inited export, check-rls + plugin 45 passed, 2 skipped. Export of HEAD: PASS.
 
 ## Blocked (fill in only when BLOCKED)

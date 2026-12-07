@@ -4,7 +4,7 @@
 #   G <path> + S <path> <n> <from> => <to>   exported with literal replacements (<from> exactly <n> times)
 #   T <source> <output>            template-only file, or a second output of a source
 #   P <glob>                       pilot, never exported (* within a path segment, ** across segments)
-version 0.1.0
+version 0.1.1
 
 F .env.example
 F .gitattributes
@@ -39,6 +39,7 @@ F rules/security-baseline.md
 F scripts/board.sh
 F scripts/bootstrap-new-project.sh
 F scripts/bootstrap-check.sh
+F scripts/check-rls.mjs
 F scripts/ci/drift-judge.sh
 F scripts/ci/drift-url-check.sh
 F scripts/ci/install-gitleaks.sh
@@ -63,6 +64,7 @@ F templates/TASK_BRIEF.md
 F tests/integration/auth-config.test.ts
 F tests/integration/bootstrap-check.test.ts
 F tests/integration/bootstrap-fixture.ts
+F tests/integration/check-rls.test.ts
 F tests/integration/db-lock.test.ts
 F tests/integration/drift-workflow.test.ts
 F tests/integration/gate-app.test.ts

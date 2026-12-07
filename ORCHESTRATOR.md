@@ -101,7 +101,8 @@ named by the branch (`<type>/<id>-<name>`):
 - if the PR's net change touches a protected path (`.github/**`, `scripts/**`,
   `rules/**`, `roles/**`, `templates/**`, `ORCHESTRATOR.md`, `AGENTS.md`,
   `.gitleaks.toml`, `package.json`, `package-lock.json`, `supabase/config.toml`,
-  `.claude-plugin/**`), the PR carries the `framework-change-approved` label. Only the person adds it
+  `.claude-plugin/**`), the PR carries the `framework-change-approved` label. Only the
+  person adds it
   (AGENT_RULES 18a). A protected file changed on `main` and brought in by a catch-up
   merge doesn't count as the PR's change.
 - the label must be applied (GitHub server time) strictly after the last push that

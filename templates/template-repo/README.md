@@ -142,8 +142,42 @@ from `roles/`. The plugin holds only the role files, as prompts: no hooks, no MC
 that runs a command when it is installed or loaded. A role still expects the project's own `rules/`,
 `PROJECT_CONTEXT.md` and task brief, so use it in a repository made from this template. Because the repository
 root is the plugin, `tests/integration/plugin.test.ts` fails if you add a file Claude Code would load from a plugin
-(for example `.mcp.json`, `hooks/` or `settings.json` at the root): keep such files out, or stop publishing your copy
-as a plugin.
+(for example `.mcp.json`, `hooks/` or `settings.json` at the root): keep such files out of the root (a project's own
+Claude Code settings belong in `.claude/`, which the test allows). Changing the test is a protected-path change and
+needs the `framework-change-approved` label.
+
+## What the checks can't catch
+
+Every gate below has limits. Each line names at least one thing it lets through; people and the security role cover
+the rest.
+
+- **Secret scan** (`verify.sh`: gitleaks, or its pattern scan on changed files): finds only values that match a known
+  rule or pattern. A token in a custom format, or a secret split, encoded (base64) or built from parts, passes, and
+  anything outside the repository (CI logs, issues, chat) is never scanned.
+- **Client-bundle scan** (`verify.sh`): compares the build output (`.next/static`, `dist`, `build`) with the local
+  stack's server-only values and known key shapes. A production secret that is none of those values and has no known
+  shape passes, and what the server sends at run time is not looked at.
+- **Destructive scan** (`verify.sh`): matches `drop`, `rename`, `truncate` and `delete from` in new migrations. A
+  change that loses data without those words passes, for example `alter column ... type` that truncates values or an
+  `update` that overwrites a column.
+- **SQL lint** (`supabase db lint`): reports errors in database functions. It does not judge access rules: a policy
+  with `using (true)` or a grant to `anon` lints clean.
+- **RLS self-check** (`node scripts/check-rls.mjs`, db-architect and db-builder) and `verify.sh`'s static RLS line:
+  they read migration text only. They prove that RLS, a policy and an explicit grant exist, not that the policy is
+  right; views and functions in exposed schemas (which can bypass RLS) are not checked, and SQL built at run time
+  (`execute`) is invisible to them.
+- **Merge gate's spoof rules** (`gate-check.sh`): refuse a PR whose head has a workflow that could post the
+  `merge-gate` check. They trust the gate files (`Result: PASS`, `Result: APPROVE`) as written: they check that the
+  files exist and are newer than the code, not that the review was good.
+- **The App check** (`merge-gate`, posted with your GitHub App's key): branch protection trusts the App, not the
+  content. Anyone who holds the App's private key, or can change the `merge-gate` environment or `gate.yml` on
+  `main`, can post a green check (key-compromise runbook above).
+- **Drift check** (`drift.yml`): compares production's schema with the migrations nightly and after each deploy. A
+  change made between runs is found only at the next run, and it sees the schema only: data, auth settings (see
+  `prod-auth.mjs`) and storage settings are not compared.
+- **bootstrap-check** (`scripts/bootstrap-check.sh`): reads the repository settings at the moment it runs. A setting
+  changed later is not noticed until the next run, and it can see that a secret exists, never that its value is
+  right.
 
 ## Running tests
 
