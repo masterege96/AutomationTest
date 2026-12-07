@@ -225,5 +225,11 @@ No. No migration, no data. Rollback: revert the PR.
   `search_path` left changed makes the next file's unqualified names unknown (note 3); names may start with non-ASCII
   letters and only ASCII is folded; `with`/`explain`/parenthesized forms that create a table fail; a `U&"..."` name
   fails. README entry and script header list what still isn't followed. check-rls 52 passed.
+- Review round 2 at 214c4cd: CHANGES_REQUESTED (10: `set search_path to default`, `reset all`, `set local` then
+  `commit`; 11: string bodies; 12: quoted or dotted `schemas` keys fell back silently). 10's `default` and 11 were
+  already fixed in 620ab4a. Fixed after: `reset all` and `discard all` reset to `public`; `set local`, and any
+  non-public path at `commit`/`rollback`, make unqualified names unknown; `alter role|database ... search_path`
+  makes every later file's unknown; a quoted `"schemas"` key or `['api']` header is read, a dotted key stops with
+  exit 2. check-rls 61 passed.
 
 ## Blocked (fill in only when BLOCKED)

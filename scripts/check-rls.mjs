@@ -39,8 +39,11 @@ if (!schemas) {
   if (existsSync(cfg)) {
     // [api] table header (spaces and a comment allowed), up to the next table header. A schemas key there must be
     // read in full (one or more lines, "..." or '...' items), or the check stops: it never falls back silently.
-    const api = /^[ \t]*\[[ \t]*api[ \t]*\][ \t]*(?:#.*)?$([\s\S]*?)(?=^[ \t]*\[|(?![\s\S]))/m.exec(readFileSync(cfg, "utf8"))?.[1];
-    const key = api === undefined ? null : /^[ \t]*schemas[ \t]*=([\s\S]*)/m.exec(api);
+    const toml = readFileSync(cfg, "utf8");
+    const api = /^[ \t]*\[[ \t]*(["']?)api\1[ \t]*\][ \t]*(?:#.*)?$([\s\S]*?)(?=^[ \t]*\[|(?![\s\S]))/m.exec(toml)?.[2];
+    const key = api === undefined ? null : /^[ \t]*(["']?)schemas\1[ \t]*=([\s\S]*)/m.exec(api)?.slice(1);
+    // A dotted key (api.schemas = ..., "api"."schemas" = ...) is valid TOML this reader doesn't follow: stop.
+    if (/^[ \t]*["']?api["']?[ \t]*\.[ \t]*["']?schemas["']?[ \t]*=/m.test(toml)) usage(`can't read [api] schemas in ${cfg}; pass --schemas`);
     if (key) {
       const arr = /^[ \t]*\[((?:[ \t\r\n]|#[^\n]*|"[a-z_][a-z0-9_]*"|'[a-z_][a-z0-9_]*'|,)*)\]/i.exec(key[1]);
       const names = arr ? [...arr[1].replace(/#[^\n]*/g, "").matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => (m[1] ?? m[2]).toLowerCase()) : [];
@@ -138,6 +141,7 @@ const tables = new Map(); // "schema\x01table" -> { rls, policies:Set, grants }
 const show = (k) => k.split("\x01").join(".");
 let problems = 0;
 const created = new Set(["public"]); // schemas known to exist (public, or created by a migration so far)
+let laterUnknown = false; // ALTER ROLE/DATABASE ... search_path: later sessions' default is unknown
 let carried = "public"; // where the previous file leaves unqualified names: public, or null (unknown)
 
 for (const f of files) {
@@ -171,10 +175,18 @@ for (const f of files) {
     if (s.includes("\x03")) { failFile("a string, DO block or function body creates, alters or drops a table or changes row level security; the check can't follow it"); continue; }
     if (s.includes("\x04")) { failFile('a U&"..." identifier; the check can\'t read it'); continue; }
     let m;
-    if ((m = /^(?:set (?:session |local )?search_path (?:to|=) (.*)|reset search_path)$/.exec(s))) {
-      if (m[1] === undefined || m[1] === "default") { defaultSchema = "public"; continue; }
+    if (/^(?:reset all|discard all)$/.test(s)) { defaultSchema = "public"; continue; }
+    if (/^(?:commit|end|rollback|abort)\b/.test(s)) {
+      // A rolled-back SET or an ended SET LOCAL goes back to what it was before: unknown unless it was public.
+      if (defaultSchema !== "public") defaultSchema = null;
+      continue;
+    }
+    if (/^alter (?:role|user|database) .*\bsearch_path\b/.test(s)) { laterUnknown = true; continue; }
+    if ((m = /^(?:set (session |local )?search_path (?:to|=) (.*)|reset search_path)$/.exec(s))) {
+      if (m[2] === undefined || m[2] === "default") { defaultSchema = "public"; continue; }
+      if (m[1] === "local ") { defaultSchema = null; continue; } // lasts until the transaction ends
       // Postgres creates in the first listed schema that exists: trust it only if it is known to exist.
-      const items = m[1].split(",").map((x) => x.trim()).filter((x) => x !== "" && canon(x) !== '"$user"');
+      const items = m[2].split(",").map((x) => x.trim()).filter((x) => x !== "" && canon(x) !== '"$user"');
       const first = items.length && new RegExp(`^${ID}$`).test(items[0]) ? canon(items[0]) : null;
       defaultSchema = first !== null && created.has(first) ? first : null;
     } else if ((m = new RegExp(`^create schema (?:if not exists )?(${ID})(?: |$)`).exec(s)) && !/ create (?:table|view|index|sequence|trigger) /.test(s)) {
@@ -225,7 +237,7 @@ for (const f of files) {
     }
   }
   // The next file runs either in a new session (public) or in this one: unless both agree, its schema is unknown.
-  carried = defaultSchema === "public" ? "public" : null;
+  carried = defaultSchema === "public" && !laterUnknown ? "public" : null;
 }
 
 let checked = 0;

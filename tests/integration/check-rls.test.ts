@@ -142,7 +142,16 @@ describe("check-rls: a table in an exposed schema (AC-F3)", () => {
   });
 
   it.each([
+    ["a quoted key", '[api]\n"schemas" = ["api"]\n'],
+    ["a quoted table name", "['api']\nschemas = ['api']\n"],
+  ])("config.toml with %s: the api schema is checked", (_n, cfg) => {
+    expect(one("create table api.items (id int);\n", [], cfg).lines).toContain("check-rls: FAIL api.items: row level security not enabled; no policy; no explicit grant or revoke");
+  });
+
+  it.each([
     ["an empty list", "[api]\nschemas = []\n"],
+    ["a dotted key", "api.schemas = [\"public\"]\n"],
+    ["a quoted dotted key", '"api"."schemas" = ["public"]\n'],
     ["an unquoted name", "[api]\nschemas = [public]\n"],
     ["an unclosed array", "[api]\nschemas = [\"public\"\n[db]\nport = 1\n"],
   ])("config.toml with %s in [api] schemas -> exit 2, never a silent pass", (_n, cfg) => {
@@ -209,6 +218,24 @@ describe("check-rls: a table in an exposed schema (AC-F3)", () => {
   ])("%s -> exit 1", (_n, sql) => {
     const r = one(sql);
     expect(r.code, r.out).toBe(1);
+  });
+
+  // Review 4ie-3 round 2 finding 10: session-level search_path events.
+  it.each([
+    ["RESET ALL", "create schema api;\nset search_path to api;\nreset all;\ncreate table b (id int);\n"],
+    ["DISCARD ALL", "create schema api;\nset search_path to api;\ndiscard all;\ncreate table b (id int);\n"],
+  ])("%s goes back to public", (_n, sql) => {
+    expect(one(sql).lines).toContain("check-rls: FAIL public.b: row level security not enabled; no policy; no explicit grant or revoke");
+  });
+
+  it.each([
+    ["SET LOCAL then COMMIT", "create schema api;\nbegin;\nset local search_path to api;\ncommit;\ncreate table b (id int);\n"],
+    ["SET inside a rolled-back transaction", "create schema api;\nbegin;\nset search_path to api;\nrollback;\ncreate table b (id int);\n"],
+    ["ALTER ROLE ... SET search_path, next file", "create schema api;\nalter role postgres set search_path = api;\n-- next\n"],
+  ])("%s -> unqualified names are unknown -> exit 1", (_n, sql) => {
+    const r = _n.includes("next file") ? run(project({ "1.sql": sql, "2.sql": "create table b (id int);\n" })) : one(sql);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("can't tell which schema b is in");
   });
 
   it("set search_path to default goes back to public", () => {
