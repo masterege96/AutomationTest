@@ -51,6 +51,7 @@ Implements #2, #5, #7, #8, #12, #14 at DB level, as designed by db-architect.
 ## Done when (gate)
 - The touched DB tests pass locally through `db-lock.sh` (rule 7), and CI's `verify` and `db-check` pass on the draft PR (`verify.sh`: DB reset, DB tests, SQL lint, RLS check, no edited migrations, no CR).
 - Every test case from schema.md exists in `supabase/tests/`.
+- `node scripts/check-rls.mjs` exits 0 on the migrations (db-architect's self-check; static, no database needed).
 
 ## Hands off to
 backend-dev (with "regenerate types" note), qa-test (schema is ready for integration tests).

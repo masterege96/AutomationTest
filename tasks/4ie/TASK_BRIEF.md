@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (4ie-1 merged as PR 45; 4ie-2 in PR) |
+| State | IN_PROGRESS (4ie-1 PR 45 and 4ie-2 PR 46 merged; 4ie-3 in PR) |
 | Owner role | devops-cicd (scripts, workflows, plugin files, README); qa-test (tests under `tests/integration/**`); the orchestrator (role frontmatter text); git-release (template 0.1.1, with the person) |
 | Branch | `fix/4ie-1-followups` (4ie-1), `feat/4ie-2-plugin-skills` (4ie-2), `feat/4ie-3-self-checks` (4ie-3), `chore/4ie-4-template-0.1.1` (4ie-4 record) and `release/template-0.1.1` in `agent-team-framework` |
-| Worktree | `/home/claude/wt-4ie2` (agent machine, 4ie-2) |
+| Worktree | `/home/claude/wt-4ie3` (agent machine, 4ie-3) |
 | Depends on | 4ia, 4ib-1, 4ib-2, 4ib-3, 4ic, 4id (all merged) |
 
 ## Goal
@@ -181,5 +181,68 @@ No. No migration, no data. Rollback: revert the PR.
 - Round 2: security PASS and review APPROVE at dcf1ca2. Review nits 9 (README: "stop publishing your copy as a
   plugin" doesn't make the test pass; say where such files go instead) and 10 (`ORCHESTRATOR.md:104` wrap) go into
   4ie-3, so this PR needs no new code push.
+
+### devops-cicd, 2026-12-07 (slice 4ie-3: RLS self-check, gate limits, 0.1.1)
+
+- AC-F3: `scripts/check-rls.mjs` (exported). Reads `supabase/migrations/*.sql` (or given files/dirs) and the exposed
+  schemas from `[api] schemas` in `supabase/config.toml` (or `--schemas`). A lexer blanks comments, strings and
+  dollar bodies; it follows create/drop/rename/set schema of tables, enable/disable RLS, create/drop policy, and
+  grant/revoke on a table or on all tables in a schema (only tables that existed then). Each table in an exposed
+  schema needs RLS, a policy and an explicit grant or revoke, else `check-rls: FAIL <schema>.<table>: <reasons>`,
+  exit 1; a file ending inside a comment/string fails closed. On this repo: `PASS 1 table`, exit 0; on the export
+  (no migrations yet): `PASS 0 tables`. Other self-checks: none in this slice (brief AC-F3).
+- AC-F5 (self-check part): `tests/integration/check-rls.test.ts` (exported) pins imports to `node:fs` read functions
+  and `node:path`, refuses fetch/child process/socket/write calls, and checks a run leaves its directory unchanged.
+- AC-F4: template README "What the checks can't catch", one entry per gate (secret scan, client-bundle scan,
+  destructive scan, SQL lint, RLS self-check, gate-check spoof rules, App check, drift check, bootstrap-check).
+- db-architect and db-builder "Done when" name the self-check. 4ie-2 review nits 9 and 10 fixed. Template version
+  0.1.1 (manifest, `plugin.json`, CHANGELOG `[0.1.1] - 2026-12-07`).
+- Tests (one file at a time): check-rls 18, plugin 29, export-template 249, drift-workflow 127, bootstrap-new-project
+  436, template-workflow 33; in a git-inited export, check-rls + plugin 45 passed, 2 skipped. Export of HEAD: PASS.
+- Gates round 1 at 64f7071: security FAIL, review CHANGES_REQUESTED. CI's template-export typecheck failed on the test's
+  env object (fixed in 66e55e8). Fixed after:
+  - Security 1 (quoted identifiers): the lexer keeps a quoted name as one token with spaces around it, lower-cases
+    only unquoted text, and folds names as Postgres does (`"notes"` = `notes`, `"Notes"` is another table). Tests:
+    `create table"notes"(...)`, `"Notes"` vs `notes` (drop, RLS, rename).
+  - Security 2 / review 3, 8 (README overstated): check-rls now fails closed on what it can't follow: a DO block or
+    function body that creates, alters or drops a table or touches RLS, `create schema ... create table`, and an
+    unqualified name after `search_path` was set to something it can't read (`set_config` included). `set search_path
+    to <list>` and `reset` are followed; `select ... into` is tracked. The README entry names the remaining limits
+    (views, materialized views, foreign tables, `execute` at run time); the drift entry says it compares only
+    `DRIFT_SCHEMAS` (`public`).
+  - Review 2: `[api] schemas` is read in valid TOML spellings (single quotes, header comment or spaces, multi-line
+    array with comments); an unreadable key stops with exit 2, never a silent pass. Review 4: grant keyword word
+    boundary. Review 5, 6, 9: destructive and spoof wording, ORCHESTRATOR orphan line.
+  - Review 7 / security note: the no-network proof stays static (imports pinned to `node:fs` read functions and
+    `node:path`; `fetch`, `require`, child process, `globalThis`, `getBuiltinModule`, `WebSocket`, `process.dlopen`,
+    dynamic `import(` and write calls refused) plus the unchanged-directory run, instead of an AC-C4 network stub: the
+    script has no way to reach a socket without one of the refused names.
+  - Tests: check-rls 37 passed.
+- Security round 2 at 214c4cd: FAIL (string bodies, comments between keywords in a body, `search_path` to `default`
+  or to a schema that may not exist, non-ASCII names, `explain`/`with` forms). Fixed after: strings (plain, `E''`,
+  `U&''`) and `$$` bodies are tested after decoding escapes and removing comments; `default` resets; the first
+  `search_path` entry is trusted only if it is `public` or created by an earlier migration (and not dropped); a
+  `search_path` left changed makes the next file's unqualified names unknown (note 3); names may start with non-ASCII
+  letters and only ASCII is folded; `with`/`explain`/parenthesized forms that create a table fail; a `U&"..."` name
+  fails. README entry and script header list what still isn't followed. check-rls 52 passed.
+- Review round 2 at 214c4cd: CHANGES_REQUESTED (10: `set search_path to default`, `reset all`, `set local` then
+  `commit`; 11: string bodies; 12: quoted or dotted `schemas` keys fell back silently). 10's `default` and 11 were
+  already fixed in 620ab4a. Fixed after: `reset all` and `discard all` reset to `public`; `set local`, and any
+  non-public path at `commit`/`rollback`, make unqualified names unknown; `alter role|database ... search_path`
+  makes every later file's unknown; a quoted `"schemas"` key or `['api']` header is read, a dotted key stops with
+  exit 2. check-rls 61 passed.
+- Security round 3 at 87a7978: FAIL (search_path changed by `set_config` in WITH/VALUES/DO, or by SET inside a body;
+  adjacent literals, `uescape`, `'--'` inside a body string, non-ASCII dollar tags). Fixed after: any `search_path` or
+  `set_config` outside a plain top-level SET/RESET or a function's own SET clause (strings and bodies included) makes
+  unqualified names unknown; a statement's strings are also tested joined; bodies are tested as written and without
+  comments; `uescape` fails; dollar tags may be non-ASCII. check-rls 71 passed.
+- Gates at a688218: security round 4 PASS, review round 3 APPROVE (gate files committed after, no code change).
+  Non-blocking follow-ups for a later task (none exposes a table by accident; each is a deliberate construction or a
+  nit): security notes 1-2 (a quoted `"search_path"`/`"set_config"` identifier is not tested; `alter system set
+  search_path` should count like `alter role`); review nits 14-16 (write U+FFFF as an escape in three ranges; an
+  inline-table `api = { schemas = [...] }` falls back silently; a SET then SET-in-rolled-back-transaction and `alter
+  schema ... rename` are not followed, only when `public` isn't exposed); README line 175 rewrap (security note 4,
+  review 13). Accepted limits stay in the README: SQL built at run time, views, functions, materialized views, foreign
+  tables.
 
 ## Blocked (fill in only when BLOCKED)

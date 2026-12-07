@@ -7,6 +7,17 @@ commit this copy was exported from.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-07
+
+### Added
+
+- Claude Code plugin: this repository is a plugin marketplace with the plugin `agent-team`; every role loads as
+  `/agent-team:<role>` (README, "Roles in Claude Code (plugin)"). Role files start with `name` / `description`
+  frontmatter; `.claude-plugin/**` is a protected path.
+- `scripts/check-rls.mjs`: static RLS self-check for db-architect and db-builder (RLS, a policy and an explicit grant
+  or revoke for every table in an exposed schema).
+- README "What the checks can't catch": one or more concrete limits per gate.
+
 ### Changed
 
 - README step 7: a public repo needs a repository Actions policy that allows `pull_request_target` for

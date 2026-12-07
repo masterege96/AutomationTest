@@ -59,6 +59,8 @@ specs/<id>/schema.md
 - Every security row flagged in the brief maps to a constraint or policy here, or is explicitly passed to backend-dev.
 - security has signed off in `threat-model.md` that the access rules match.
 - Grants (L14): every object in an exposed schema has a Grants entry and a grant test in the test list.
+- Self-check: once db-builder's migrations exist, `node scripts/check-rls.mjs` exits 0 (every table in an exposed
+  schema has RLS, a policy and an explicit grant or revoke). It reads text only: README "What the checks can't catch".
 
 ## Hands off to
 db-builder (migrations), backend-dev (for server-computed values and service-role use).
