@@ -2,6 +2,30 @@ Result: PASS
 
 # Security gate: task 4id, pre-publish hash lines (AC-B5 (c))
 
+## Re-gate at b07a961
+
+Author: security (Gate), 2026-12-07, fresh context, detached scratch worktree removed afterwards. Scope: only
+`git diff origin/main b07a961` (1c77ee9..b07a961, 5 commits: the template repo's maintenance brief, its manifest T
+line, export and bootstrap tests, `template.yml` expectation lines, 4id docs). No value of the person's was printed,
+seen or asked for. No setting, label or merge touched; no production access; nothing pushed. Result: **PASS** for the
+delta; the sections below still hold.
+
+| Check | Result | Evidence |
+|-------|--------|----------|
+| Delta | PASS | 7 files: `templates/template-repo/tasks/template/TASK_BRIEF.md` (new), `scripts/template/manifest.txt` (+1 `T` line), `tests/integration/export-template.test.ts`, `tests/integration/bootstrap-new-project.test.ts`, `.github/workflows/template.yml` (2 expectation strings), `tasks/4id/TASK_BRIEF.md`, `tasks/4id/live-checks.md`. No app code, migration, dependency or `verify.sh`/bootstrap change. All inside the brief's updated allowed paths. |
+| Broad allowed paths don't weaken the template repo | PASS | The list covers every exported top-level path, as Q5 (tasks/4i/TASK_BRIEF.md) specifies ("allowed paths = the framework paths"). The scope check there is a drift guard, not the control for `main`: a release PR replaces the whole tree by design, and what lands is controlled by the `main` ruleset (admin-only updates, PR required, `verify`/`db-check`/`secrets` required, App never a bypass actor, read back in `live-checks.md`) plus the person's AC-G4 tree-equality check before merge. The list has no `!` exclusions and adds nothing beyond the export; a future export path outside it makes `verify` fail (fail closed), and the new Q5 export test catches that in AutomationTest first (it emulates `verify.sh`'s `case` matching, where `*` crosses `/`). The brief is read only on branches `<type>/template-*`, so it widens nothing on other branches. |
+| Brief stays out of AutomationTest's own checks | PASS | Its source lives under `templates/template-repo/`; `verify.sh` reads only `tasks/<id>/TASK_BRIEF.md` of the checked-out repo, so the pilot never picks it up. |
+| Brief does not survive into a customer project (Q5, F10) | PASS, note C | `bootstrap-new-project.sh` (l. 294-300) removes `tasks/template/TASK_BRIEF.md` only via `in_repo`, never through a symlinked `tasks/` or `tasks/template/` (F10, existing tests). The export has no symlinks; the brief is a regular 1495-byte file. The Q5 bootstrap test now uses the real exported brief; `template.yml` asserts the export's skeleton includes it and that bootstrap leaves ` D tasks/template/TASK_BRIEF.md` and nothing else new. |
+| No leak, AC-A2 | PASS | The brief names no task id, person, repo, login, e-mail or source repo name; its paths (`scripts/verify.sh`, `scripts/bootstrap-new-project.sh`, `TEMPLATE_VERSION`) all exist in the export. The `live-checks.md` addition names the template repo (already on main in the same file) and a ruleset id, no secret. The 4id brief shows the noreply address only as the `<id>+<login>` pattern. `gitleaks git --log-opts=origin/main..HEAD` (8.30.1): 5 commits, no leaks. |
+| Workflow change safe | PASS | `template.yml` is pilot-only (not exported). Only two literal strings in existing `test` comparisons change; trigger (`pull_request`), `permissions: contents: read`, `persist-credentials: false`, pinned actions, no secret and no `${{ }}` interpolation of PR data are unchanged. |
+| Export of the head PASSes | PASS | node v24.11.0, gitleaks 8.30.1: `node scripts/export-template.mjs HEAD <scratch>`: 83 files (82 + the brief), source b07a961, tree `855cf8f6dc75e81bc85a6c788659140159a259b2`, `export: PASS`, exit 0. `tasks/` in the export: the 3 READMEs and `tasks/template/TASK_BRIEF.md`. |
+| Tests (one file at a time, `db-lock.sh`) | PASS | `tests/integration/export-template.test.ts`: 228 passed. `tests/integration/bootstrap-new-project.test.ts`: 436 passed. |
+
+**Note C (not blocking).** Until a new project runs bootstrap (its first documented step), the brief is present, so a
+branch named `<type>/template-*` there would get the broad list. Bootstrap removes it and `template.yml` proves that,
+so no change is needed. Separately, the Q5 comment in `scripts/bootstrap-new-project.sh` (l. 292-293, "the export has
+no T line for it today") is now stale; outside 4id's allowed paths, so a follow-up for devops-cicd, wording only.
+
 ## Re-gate at c558367
 
 Author: security (Gate), 2026-12-07, fresh context, detached scratch worktree removed afterwards. Scope: only
