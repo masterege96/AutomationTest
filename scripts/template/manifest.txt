@@ -138,3 +138,12 @@ P templates/workspace/**
 P tests/integration/leak-check.test.ts
 P tests/integration/new-workspace.test.ts
 P tests/integration/workspace-mode.test.ts
+# Task 6b (the one GitHub App): pilot-only, never exported (scripts/lib/** above covers gate-app.mjs and approval.mjs).
+P scripts/gate-app.sh
+P scripts/onboard-customer.sh
+P tests/integration/gate-app-fixture.ts
+P tests/integration/gate-app-create.test.ts
+P tests/integration/gate-app-token.test.ts
+P tests/integration/gate-app-report.test.ts
+P tests/integration/onboard-customer.test.ts
+P tests/integration/approval-label.test.ts

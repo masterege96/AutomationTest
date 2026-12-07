@@ -52,3 +52,29 @@ GitHub repo for it (name `ws-<customer>`) and pushes it; the script creates noth
   framework phrases, not reworded ones.
 - Customer values (names, hosts, keys) stay in this workspace. They never go into the framework's own lessons or
   files. No secret is ever written here either: keys live in the runner's encrypted store.
+
+## Onboarding the app repo (the one GitHub App, task 6b)
+
+The person does this once per customer, on their own computer, with their own `gh` login; agents never do it.
+
+1. Once, for all customers: `bash scripts/gate-app.sh create` in the framework repo. The App's key goes to
+   `~/.gate-app/key.pem` (or `GATE_APP_KEY_FILE`, an absolute path outside every git repo and cloud-synced folder),
+   readable only by the person, next to the App record `app.json`. It is never printed and never copied anywhere.
+2. Install the App on the app repo with "Only select repositories". Never on this workspace or the framework repo.
+3. `bash scripts/onboard-customer.sh <owner>/<repo> --dry-run`, read it, then run it without `--dry-run`. It refuses
+   a workspace, the framework, a fork or a repo of another account, and an App installed on all repositories. It sets
+   the Actions token read-only, the labels `destructive-approved` and `risky-approved`, branch protection (PR, up to
+   date, `merge-gate` from this App only, admins included) and a tag ruleset, and records the repo's id.
+
+Only `scripts/gate-app.sh report` posts `merge-gate`, and only after gate-check PASSes on that head. A push token
+(`gate-app.sh token push`, one repo, one hour) can still push branches, open and label pull requests, create tags and
+releases (unless the tag ruleset is on) and send `repository_dispatch`; onboarding warns about workflows those
+triggers start. Approval labels count only from the person's own label event after the last push
+(`scripts/lib/approval.mjs`).
+
+- **If the App key is exposed or the PC is lost:** on the App's settings page generate a new private key, save it by
+  hand as a new file in the same folder as `app.json` (mode 600; on Windows owner-only), point `GATE_APP_KEY_FILE` at
+  it, check it with `gate-app.sh token push` on one repo, then delete the old key on GitHub and the old file. With no
+  new key ready, suspend the App's installation: every merge then waits (fails closed).
+- **If a customer leaves:** remove the repo from the installation's selected repositories (tokens stop at once; any
+  issued ones expire within an hour). Branch protection stays.
