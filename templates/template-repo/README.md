@@ -67,7 +67,12 @@ the GitHub or Supabase settings page named in the step.
    request, 0 approvals; require status checks `verify`, `db-check`, `secrets` (source GitHub Actions) and
    `merge-gate` with the source **your App, picked by its name** (never "Any source"); "Do not allow bypassing the
    above settings" on; force pushes and deletion blocked. The App appears in the source list only after it posted a
-   check, so open one throwaway PR first. Repo > Settings > Actions > General: Workflow permissions "Read repository
+   check, so open one throwaway PR first. For a public repo, before that PR: Repo > Settings > Actions > Policies >
+   new policy `allow-gate`, enforcement Active, target "Include by pattern" `.github/workflows/gate.yml` only,
+   "Restrict events" with the one allowed event `pull_request_target`. GitHub blocks that event in public repos
+   unless a policy allows it (since 2026-12-02); without the policy the `gate` run ends in "Startup failure" and no
+   `merge-gate` check appears. `gate` reads the PR's files as data and never runs them, so allow it for that file
+   only. Repo > Settings > Actions > General: Workflow permissions "Read repository
    contents"; "Allow GitHub Actions to create and approve pull requests" off; for a private repo, "Allow forking" off.
    Check: the `[github]` and `[settings]` lines of `bash scripts/bootstrap-check.sh` PASS.
 8. **(you) Labels.** Repo > Issues > Labels: `framework-change-approved`, `destructive-approved`, `drift`.

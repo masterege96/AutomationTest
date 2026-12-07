@@ -1,5 +1,99 @@
 Result: APPROVE
 
+## Round 5 (PR 44, head d7c0583)
+
+Reviewer: code-reviewer, 2026-12-07. Reviewed what is new since round 4: the `tasks/` changes in a637247 and
+`git diff a637247 d7c0583`. The README and its export are unchanged since d0120d2 (round 4: `export: PASS`).
+
+### Round 4 findings
+
+| # | Status | Note |
+|---|--------|------|
+| 19 | Resolved (accepted by the person) | `tasks/4id/live-checks.md:53-64` records each trace accurately without writing the values: the release message naming the source repo, the merge message naming the owner, and the name and account e-mail on the placeholder and merge commits. It also records the person's decision (2026-12-07 10:09 UTC, no rewrite of `main`; the reason holds, since `refs/pull/1` and `refs/pull/2` keep the commits anyway) and the four 0.1.1 rules. The wrong "no match" sentence is corrected and says why. The brief's Handoff now says "AC-G1 met for the trees, with the commit-metadata traces accepted". That matches the record. |
+| 20 | Left as is | The README order is correct as written ("before that PR"). I don't insist. |
+| 21 | Resolved | Rewrapped. |
+| 22 | Resolved | Branch and Worktree rows updated. |
+| 23 | Moved to 4ie | This is not security note C (note C is the stale Q5 comment in the bootstrap script). Carry it in 4ie as its own item: whether the pilot repo needs the `allow-gate` policy. |
+
+### New findings (round 5)
+
+24. **nit: `tasks/4id/TASK_BRIEF.md:149` (owner: git-release).** The new Handoff line is 156 characters, over 120. It
+    is the line "live-checks.md: clean release-commit message, ..."; rewrap it. The Branch row (`:7`) is also long,
+    but table rows were already over 120 before this PR.
+
+### Verdict
+
+**APPROVE.** The blocker is resolved by the person's written decision, and the record is now accurate. The README
+change and the other records were correct in round 4. Nit 24 doesn't block.
+
+## Round 4 (PR 44, head d0120d2)
+
+Reviewer: code-reviewer, 2026-12-07, fresh context. Reviewed `git diff origin/main HEAD` on
+`chore/4id-dryrun-record` (d0120d2: `templates/template-repo/README.md`, `tasks/4id/live-checks.md`,
+`tasks/4id/TASK_BRIEF.md`) against `roles/code-reviewer.md`, `tasks/4id/TASK_BRIEF.md` and section G, Q3 "Fresh
+history" and D3 of `tasks/4i/TASK_BRIEF.md`. Work done in a detached scratch worktree, removed afterwards. This is the
+task's fourth review round (rule 2: a third bounce goes to the person).
+
+### Checks run
+
+- `node scripts/export-template.mjs HEAD <scratch>`, gitleaks on PATH: 83 files, source d0120d2, tree
+  `55911c29ce420f3cea9bf23d854cdbb782000157`, `export: PASS`. The README change passes the deny list and shapes.
+- `gh api repos/<template>/branches/main`: head `cb6576a`, tree `14501ad8d8911fb835eaffef3b0ff36bb0b2f67f` (matches
+  the record and the export of 0d4aaa5), parents `e746418` and `be7928b`. `/branches`: only `main`.
+- `gh api repos/<template>/actions/workflows`: `gate` and `drift` `disabled_manually`, `ci` active. As recorded.
+- `gh api repos/<template>/commits`: three commits, as recorded. `be7928b`: author and committer the login and the
+  noreply address, no session link. `/environments` and `/actions/runs` are refused by this machine's proxy (403), so
+  "no environment" and "only two `ci` runs" rest on the person's read.
+- Scope: all three paths are allowed (`tasks/**`, and the README line added to the brief's list in this PR).
+- AC-A2: the README addition names no pilot task id, repo or owner; no line over 120 characters.
+
+### Findings
+
+19. **blocker: `tasks/4id/TASK_BRIEF.md:143` and `tasks/4id/live-checks.md:43-54` (owner: git-release; the person
+    decides).** "AC-G1 ... met" is not true as AC-G1 is written, and the record does not show it.
+    - AC-G1 asks for "deny list and shape scan 0 hits over every commit's tree and message in the template repo". The
+      release commit's message is "Template 0.1.0 (from AutomationTest 0d4aaa55...)": `AutomationTest` is a deny-list
+      value. Q3 rule 3 says the version file names the source sha with "no repo or owner name"; D3 accepted the sha,
+      not the repo name. The merge commit's message ("Merge pull request #2 from <owner>/release/...") holds the
+      deny-list value `masterege96`. That one is the template repo's own owner and can't be avoided with GitHub's
+      merge button, but AC-G1 doesn't except it.
+    - The placeholder `e746418` and the merge commit `cb6576a` carry the person's full name and the account's
+      non-noreply e-mail as author. Both values are among the hashed deny entries in `scripts/template/checks.txt`.
+      Hashing them locally with `--hash` gives the 2nd and 3rd `hash` lines. So live-checks.md:54 ("Every author,
+      committer and message line of the template's history, hashed: no match") is wrong. It may have meant only the
+      second e-mail's hash. D3's identity is "login / noreply address", and AC-G1 asks for that identity.
+    - The README is not affected. History on `main` can't change without a force-push past the ruleset. Fix in this
+      PR: record exactly what each commit's message and identity hold, and how they compare with AC-G1 and D3. Mark
+      AC-G1 as met with these exceptions, or not met. Put the decision to the person: accept in writing, or rewrite
+      `main` with the admin bypass before anyone copies it. Ask security for a second look, since this is about the
+      person's identity in a public repo. For 4ie: a release-commit message without the repo name (the sha alone, as
+      in `TEMPLATE_VERSION`); a merge method or message without the owner; "Keep my email addresses private" on, so
+      web merges use the noreply address; and a scan step over `git log --format='%an%n%ae%n%cn%n%ce%n%B'` of the
+      release PR, run against the deny list and hashes before the merge.
+20. **nit: `templates/template-repo/README.md:70` (owner: git-release / devops-cicd).** The wording is accurate. It
+    matches the finding (Startup failure, no `merge-gate` check), says the policy covers `gate.yml` only and gives the
+    reason (`gate.yml` runs from the base and only reads the PR, lines 1-9). Order is right: "before that PR". It
+    would read more simply if the policy sentence came before "open one throwaway PR first", so the steps run in the
+    order they are written. I can't check the menu path "Settings > Actions > Policies" from here. It matches the
+    person's record.
+21. **nit: `tasks/4id/live-checks.md:77` (owner: git-release).** 121 characters; the other new lines are within 120.
+22. **nit: `tasks/4id/TASK_BRIEF.md:6-7` (owner: git-release).** The Branch and Worktree rows still name
+    `chore/4id-template-publish` and `/home/claude/wt-4id`; this PR is `chore/4id-dryrun-record`. The State row
+    (IN_REVIEW) and the new Handoff entry agree with each other and are under "## Handoff" (nit 18 resolved). The
+    acceptance criteria are still `- [ ]`.
+23. **nit: `tasks/4id/live-checks.md:76-77` (owner: orchestrator, 4ie).** The pilot repo is public too. Its gate is
+    "not affected so far", which suggests existing repos are exempt for now. If GitHub extends the block, the pilot's
+    gate goes red the same way. Consider the same `allow-gate` policy there before that happens.
+
+AC-G2, AC-G4 (tree id, ancestor and export re-run by the person), AC-G5 and AC-G3 (a)/(b) are recorded consistently
+with the ACs. The AC-G3 evidence is the person's pasted logs and steps.
+
+### Verdict
+
+**CHANGES_REQUESTED** for blocker 19, a fix to the record only plus the person's decision. The README change and the
+other records are correct. Findings 20-23 are nits.
+
+
 ## Round 3 (PR 43, head b07a961)
 
 Reviewer: code-reviewer, 2026-12-07, fresh context. Reviewed `git diff origin/main HEAD` on

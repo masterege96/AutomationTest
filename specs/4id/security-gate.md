@@ -1,5 +1,31 @@
 Result: PASS
 
+## Re-gate at d0120d2
+
+Author: security (Gate), 2026-12-07, fresh context, detached scratch worktree removed afterwards. Scope: only
+`git diff origin/main d0120d2` (3 files: `templates/template-repo/README.md` step 7, `tasks/4id/live-checks.md`,
+`tasks/4id/TASK_BRIEF.md`). No value of the person's was printed, seen or asked for. Result: **PASS**.
+
+| Check | Result | Evidence |
+|-------|--------|----------|
+| Allowing `pull_request_target` for `gate.yml` only is sound | PASS | `.github/workflows/gate.yml`: runs from the base branch; `actions/checkout` of the base with `persist-credentials: false`; the PR head is fetched as a ref only (`refs/pr/head`, pinned to the event's SHA), never checked out, installed or run; workflow token is `contents: read`, `pull-requests: read`, given only to the fetch step (helper via `-c`, then a check that no credential is left in `.git/config`) and the read-only API step; the Gate step gets no token. `scripts/gate-check.sh` reads the PR with `git diff --no-ext-diff --no-textconv`, `git show`, `git cat-file`, `git ls-tree` only (no eval, source, npm/npx/node of PR content). The App-token jobs (`gate-open`, `gate-report`) never fetch the PR and run only base code. The policy restores, for this one file, what every public repo had before 2026-12-02; it does not widen what `gate` can do. A PR cannot change the `gate.yml` that runs for it (base version), and the policy's target is a fixed path, so a new workflow added by a PR is not covered. |
+| "Restrict events" scoped to `gate.yml` does not block other workflows | PASS (with note A) | `gate.yml`'s only trigger is `pull_request_target`, so an allowlist of that one event loses nothing. No other workflow in the repo or the template uses `pull_request_target` (`ci.yml`, `template.yml`: `pull_request`/push; `drift.yml`: `schedule`, `workflow_dispatch`, `check_run`). GitHub's docs say policies apply to the workflows they target ([control workflow execution](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)); they don't spell out how an untargeted workflow is treated, but in the person's public dry-run repo the policy was in place when `bootstrap-check: PASS 44/44` and the required checks ran. |
+| README wording accurate, not overclaiming | PASS (with note B) | Matches the [GitHub changelog 2026-11-02](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/): public repos only, private and internal not affected, blocked from 2026-12-02 unless an Actions event policy allows it, workflow-file targeting supported. "Startup failure" and "no `merge-gate` check" match the live record. "reads the PR's files as data and never runs them" is true of `gate.yml` and `gate-check.sh` as read above. Scoped "For a public repo", so private copies get no needless policy. |
+| Records leak nothing | PASS | Added lines grepped for `@`, URLs, token prefixes (`ghp_`, `gho_`, `ghs_`, `github_pat`), key headers, `password`/`token=`/`secret=`: no match. Records hold only commit and tree hashes, PR numbers, the public `agent-team-framework` name, generic throwaway names (`atf-dryrun-private`, `atf-dryrun-public`, App `atf-dryrun-merge-gate`), and tokens only as `***`. "login and noreply identity" names categories, no value. The second e-mail is named only as "the second e-mail's hash", no value. |
+| Export of d0120d2 | PASS | `node scripts/export-template.mjs HEAD <dir>`: 83 files, tree `55911c29ce420f3cea9bf23d854cdbb782000157`, `export: PASS` (includes the `checks.txt` hash lines); the exported README holds the new step. |
+| Secret scan | PASS | gitleaks 8.30.1 over the export: no leaks; over `origin/main..d0120d2` (1 commit): no leaks. |
+| Test | PASS | `bash scripts/db-lock.sh run -- npx vitest run tests/integration/export-template.test.ts`: 228/228 passed. |
+| npm audit, Supabase advisors, RLS | not applicable | No dependency, migration or app code in the delta. |
+
+Notes (no FAIL; for 4ie):
+- A. Worth one line in the 0.1.1 dry run: after the policy is on, confirm `ci` and a manual `drift` run still start in a
+  public copy, to record (not assume) that the event allowlist reaches only `gate.yml`.
+- B. If the repo belongs to an organization or enterprise whose own Actions policies forbid `pull_request_target`, a
+  repo policy may not be enough; the README could say "if the policy can't be created or `gate` still ends in
+  Startup failure, ask the org owner". Not a security risk (it fails closed: no `merge-gate` check, so no merge).
+- The record's "AutomationTest is not affected so far" is an observation (gate ran on PR 42/43 after 2026-12-02), not
+  a reason; if AutomationTest is or becomes public, it needs the same policy.
+
 # Security gate: task 4id, pre-publish hash lines (AC-B5 (c))
 
 ## Re-gate at b07a961
