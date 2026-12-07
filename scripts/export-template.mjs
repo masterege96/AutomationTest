@@ -7,6 +7,9 @@
 // (scripts/template/checks.txt) and the gitleaks config come from the same commit. Fails closed on unlisted files,
 // symlinks, submodules and unsafe or duplicate paths (F2), then checks the written tree (F3, F4) and prints its git
 // tree id (F5). Messages name a path, line and kind, never a value. Contract: tasks/4i/TASK_BRIEF.md Handoff.
+// Task 4ie: one exception to "git objects only": scripts/template/checks.local.txt in the working tree, git-ignored,
+// holds extra `hash` lines that must stay out of this public repo. It can only add checks (hash lines only), it is
+// never exported, and committing it fails the export. Missing = no extra lines.
 // Exit: 0 PASS, 1 a check failed, 2 usage, 3 gitleaks missing or failed. On 1 and 3 <out-dir> is removed.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -16,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const MANIFEST = "scripts/template/manifest.txt", CHECKS = "scripts/template/checks.txt";
+const CHECKS_LOCAL = "scripts/template/checks.local.txt";
 const GITLEAKS_CFG = "scripts/template/gitleaks.toml", VERSION_FILE = "TEMPLATE_VERSION";
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 // Every printed line has its control, line-separator and bidi characters escaped (\uXXXX), so a file name can't
@@ -114,6 +118,12 @@ readListed(MANIFEST).split("\n").forEach((raw, i) => {
 });
 if (!version) fail("manifest line 0: version missing");
 const checksText = readListed(CHECKS), gitleaksCfg = readListed(GITLEAKS_CFG);
+// The local checks file (task 4ie): never committed; read from the working tree only if it is a regular file.
+if (tree.has(CHECKS_LOCAL)) fail(`committed: ${CHECKS_LOCAL} (keep it on your machine; it is git-ignored)`);
+let localChecksText = null;
+const localSt = lstatSync(join(root, CHECKS_LOCAL), { throwIfNoEntry: false });
+if (localSt && !localSt.isFile()) fail(`not a regular file: ${CHECKS_LOCAL}`);
+else if (localSt) localChecksText = readFileSync(join(root, CHECKS_LOCAL), "utf8");
 for (const p of [...F, ...G, ...T.map((t) => t.src)]) if (!tree.has(p)) fail(`listed but missing: ${p}`);
 for (const p of G) if (!S.has(p)) fail(`substitution: ${p} (G file without an S line)`);
 for (const p of S.keys()) if (!G.has(p)) fail(`substitution: ${p} (not a G file)`);
@@ -186,14 +196,22 @@ try {
 
   // --- checks stage (F3, F4) ---
   const checks = { deny: [], word: new Set(), owner: new Set(), host: new Set(), hash: new Set(), binary: new Set() };
-  checksText.split("\n").forEach((raw, i) => {
+  // A hash line is exactly "hash" and 64 lowercase hex characters (task 4ie): anything else would never match and
+  // silently check nothing. The local file may hold hash lines only.
+  const parseChecks = (text, name, hashOnly) => text.split("\n").forEach((raw, i) => {
     const line = raw.trim();
     if (!line || line.startsWith("#")) return;
     const [kind, ...rest] = line.split(/\s+/);
-    if (kind === "deny" && rest.length) checks.deny.push(rest.join("").toLowerCase().replace(/[^a-z0-9]/g, ""));
+    if (kind === "hash") {
+      if (rest.length === 1 && /^[0-9a-f]{64}$/.test(rest[0])) checks.hash.add(rest[0]);
+      else fail(`${name} line ${i + 1}: hash (not 64 lowercase hex characters)`);
+    } else if (hashOnly) fail(`${name} line ${i + 1}: ${kind} (only hash lines here)`);
+    else if (kind === "deny" && rest.length) checks.deny.push(rest.join("").toLowerCase().replace(/[^a-z0-9]/g, ""));
     else if (kind in checks && kind !== "deny" && rest.length >= 1) checks[kind].add(kind === "binary" ? rest.join(" ") : rest[0].toLowerCase());
-    else fail(`checks line ${i + 1}: ${kind}`);
+    else fail(`${name} line ${i + 1}: ${kind}`);
   });
+  parseChecks(checksText, "checks", false);
+  if (localChecksText !== null) parseChecks(localChecksText, "local checks", true);
   const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
   const EMAIL_OK = new Set(["example.com", "example.test", "example.invalid", "test.local", "email.com"]);
   const SHAPES = [
@@ -286,5 +304,6 @@ const treeOf = (d) => {
 };
 say(`${files.length} files written to ${out}`);
 say(`source commit ${sha}`);
+if (localChecksText !== null) say(`local checks read: ${CHECKS_LOCAL}`);
 say(`tree ${treeOf(dirs.get("")).toString("hex")}`);
 say("PASS");

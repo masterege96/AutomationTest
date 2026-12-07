@@ -282,14 +282,17 @@ else
   # top-level owner.type counts (never a parent, source or template_repository owner): the answer is parsed as
   # JSON by node; no node, bad JSON or any other value is "can't read" (fail closed). Reused by (c).
   OWNER_NAME="merge-gate label approval: personal-account repo"
-  OWNER_TYPE=""
+  OWNER_TYPE=""; OWNER_READ=""
   if gh_get "repos/{owner}/{repo}"; then
+    OWNER_READ=1
     OWNER_TYPE=$(node -e 'let s="";process.stdin.on("data",(d)=>{s+=d;}).on("end",()=>{try{const j=JSON.parse(s);const t=j!==null&&typeof j==="object"&&!Array.isArray(j)&&j.owner!==null&&typeof j.owner==="object"?j.owner.type:"";process.stdout.write(typeof t==="string"?t:"");}catch(e){}});' <"$GH_OUT" 2>/dev/null)
   fi
   case "$OWNER_TYPE" in
     User) ok "$OWNER_NAME" ;;
     Organization) bad "merge-gate label approval needs a personal-account repo (owner is an organization)" "make the repository under your personal account ($(step 1))" ;;
-    *) bad "$OWNER_NAME $(unreadable)" "gh needs read access to this repository ($(step 1))" ;;
+    # Task 4ie: a readable answer without a User/Organization owner says so (it's not a failed read).
+    *) if [ -n "$OWNER_READ" ]; then WHY="(could not read: unexpected owner type)"; else WHY=$(unreadable); fi
+       bad "$OWNER_NAME $WHY" "gh needs read access to this repository ($(step 1))" ;;
   esac
   # (a) the protection JSON, whitespace removed; nested objects are flat, so one regex per setting.
   if gh_get "repos/{owner}/{repo}/branches/main/protection"; then

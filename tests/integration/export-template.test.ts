@@ -1472,6 +1472,141 @@ describe("export-template: checks.txt itself", () => {
     },
     TIMEOUT,
   );
+
+  // Task 4ie (4ic follow-up 7): a hash line that can never match fails instead of checking nothing.
+  it.each([
+    ["63 hex characters", `hash ${"a".repeat(63)}`],
+    ["65 hex characters", `hash ${"a".repeat(65)}`],
+    ["upper-case hex", `hash ${sha256("x").toUpperCase()}`],
+    ["a non-hex character", `hash ${"g".repeat(64)}`],
+    ["a second word", `hash ${sha256("x")} extra`],
+    ["no value", "hash"],
+    ["the raw value instead of its hash", "hash jane.doe@corp.io"],
+  ])(
+    "a malformed hash line (%s) fails closed with its line number, value not printed",
+    (_n, bad) => {
+      const lines = REAL_CHECKS.split("\n").length;
+      const r = exportFx(fixture("", `${bad}\n`));
+      expectFailOnly(r, [`checks line ${lines}: hash (not 64 lowercase hex characters)`], "checks");
+      expectNoLeak(r, ["jane.doe"]);
+    },
+    TIMEOUT,
+  );
+});
+
+// =====================================================================================================
+// Task 4ie (4ic follow-up 6): scripts/template/checks.local.txt, git-ignored, adds hash lines kept off the public repo.
+describe("export-template: the local checks file", () => {
+  const LOCAL = "scripts/template/checks.local.txt";
+  const withLocal = (fx: Fx, text: string): Fx => {
+    mkdirSync(join(fx.dir, "scripts", "template"), { recursive: true });
+    writeFileSync(join(fx.dir, LOCAL), text);
+    return fx;
+  };
+  const planted = () => fixture("F docs/h.md\n", "", { "docs/h.md": "Mail second.person@example.com for access.\n" });
+
+  it(
+    "no local file: the planted value passes (the committed checks don't name it) and no local line is printed",
+    () => {
+      const r = exportFx(planted());
+      expectPass(r);
+      expect(r.out).not.toContain("local checks");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a local hash line catches the value; the FAIL names the path only, never the value",
+    () => {
+      const line = run(ROOT, ["--hash"], { input: "second.person@example.com" }).out;
+      const r = exportFx(withLocal(planted(), `# my second e-mail\n\n${line}`));
+      expectFailOnly(r, ["hashed value: docs/h.md"], "checks");
+      expectNoLeak(r, ["second.person"]);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a local file without a hit: PASS, and the output says the local file was read",
+    () => {
+      const line = run(ROOT, ["--hash"], { input: "absent.person@example.com" }).out;
+      const r = exportFx(withLocal(planted(), line));
+      expectPass(r);
+      expect(r.lines).toContain(`export: local checks read: ${LOCAL}`);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "the local file is never exported and the tree id doesn't depend on it",
+    () => {
+      const fx = planted();
+      const a = exportFx(fx);
+      expectPass(a);
+      const line = run(ROOT, ["--hash"], { input: "absent.person@example.com" }).out;
+      const b = exportFx(withLocal(fx, line));
+      expectPass(b);
+      expect(listTree(b.outDir)).not.toContain(LOCAL);
+      expect(b.lines.find((l) => l.startsWith("export: tree "))).toBe(a.lines.find((l) => l.startsWith("export: tree ")));
+    },
+    TIMEOUT,
+  );
+
+  it.each([
+    ["a deny line (it could only be read from the working tree)", "deny somebody"],
+    ["an owner line (it would relax the shape scan)", "owner somebody"],
+    ["a host line (it would relax the shape scan)", "host x.supabase.co"],
+    ["a word line", "word abcdefghijabcdefghij"],
+    ["a binary line", "binary 0123 docs/x.bin"],
+  ])(
+    "%s -> FAIL naming the local line; only hash lines are allowed there",
+    (_n, text) => {
+      const kind = text.split(" ")[0];
+      const r = exportFx(withLocal(planted(), `# note\n${text}\n`));
+      expectFailOnly(r, [`local checks line 2: ${kind} (only hash lines here)`], "checks");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a malformed local hash line fails closed with its line number",
+    () => {
+      const r = exportFx(withLocal(planted(), `hash ${"A".repeat(64)}\n`));
+      expectFailOnly(r, ["local checks line 1: hash (not 64 lowercase hex characters)"], "checks");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "the local file committed -> FAIL before anything is written",
+    () => {
+      const line = run(ROOT, ["--hash"], { input: "absent.person@example.com" }).out;
+      const r = exportFx(fixture("", "", { [LOCAL]: line }));
+      expectFailOnly(r, [`committed: ${LOCAL} (keep it on your machine; it is git-ignored)`], "classify");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "the local path is a symlink or a directory -> FAIL before anything is written (never followed)",
+    () => {
+      const fx = planted();
+      mkdirSync(join(fx.dir, "scripts", "template"), { recursive: true });
+      const target = join(tempDir("export-local-target-"), "elsewhere.txt");
+      writeFileSync(target, "hash " + sha256("x") + "\n");
+      symlinkSync(target, join(fx.dir, LOCAL));
+      expectFailOnly(exportFx(fx), [`not a regular file: ${LOCAL}`], "classify");
+      const fx2 = planted();
+      mkdirSync(join(fx2.dir, LOCAL), { recursive: true });
+      expectFailOnly(exportFx(fx2), [`not a regular file: ${LOCAL}`], "classify");
+    },
+    TIMEOUT,
+  );
+
+  it("the repo ignores the local file (.gitignore line), so it can't be added by accident", () => {
+    const r = spawnSync("git", ["check-ignore", "-q", "--no-index", LOCAL], { cwd: ROOT });
+    expect(r.status).toBe(0);
+  });
 });
 
 // =====================================================================================================
@@ -1596,13 +1731,20 @@ describe("export-template: the real tree (AC-B2, B3, B4, B6, B7)", () => {
       .map((l) => l.replace(/#.*$/, "").trim())
       .filter(Boolean);
     expect(globs.some((g) => g.startsWith("!"))).toBe(false);
+    // toRe below treats "[" literally, while a shell `case` pattern doesn't: keep the brief free of it (review nit 16).
+    expect(globs.some((g) => g.includes("["))).toBe(false);
     // verify.sh matches with a shell `case` pattern, where `*` also matches `/`.
     const toRe = (g: string) => new RegExp(`^${g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, ".*").replace(/\?/g, ".")}$`);
     const res = globs.map(toRe);
     const uncovered = listTree(outA).filter((p) => !p.startsWith("tasks/") && !res.some((r) => r.test(p)));
     expect(uncovered).toEqual([]);
     // The branch name verify.sh reads the brief from: release/template-<version> -> tasks/template/TASK_BRIEF.md.
-    expect("release/template-0.1.0".replace(/^[a-z]+\/([A-Za-z0-9]+)-.*$/, "$1")).toBe("template");
+    // Runs the exported verify.sh's own sed expression, so a change there shows up here (review nit 16).
+    const idLine = readFileSync(join(outA, "scripts/verify.sh"), "utf8").split("\n").find((l) => /^\s*TASK_ID=/.test(l));
+    const sedExpr = /sed -nE '([^']+)'/.exec(idLine ?? "")?.[1];
+    expect(sedExpr, `TASK_ID line in verify.sh: ${idLine}`).toBeTruthy();
+    const id = spawnSync("sed", ["-nE", sedExpr!], { input: "release/template-0.1.1", encoding: "utf8" });
+    expect(id.stdout).toBe("template");
   });
 
   it("AC-B7: a second run is byte-identical, same tree id (= git write-tree), TEMPLATE_VERSION names version and sha only", () => {
