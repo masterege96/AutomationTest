@@ -103,8 +103,8 @@ No. New scripts only; nothing existing changes. Rollback: revert the PR, uninsta
   AC2-AC4 above: no `token gate`; `report` runs gate-check itself; selected-repos install instead of "exactly that
   repo"; `strict: true`; tag/release/dispatch warning and tag ruleset; `merge-gate` source compared by App id; the
   L1 label reader in `scripts/lib`.
-- How `merge-gate` is posted (runner directly vs a hosted webhook) is on a decision card to the person; the brief
-  follows the recommended option (runner posts directly) until the person answers.
+- How `merge-gate` is posted: the person chose "Runner on your PC posts it" on the decision card (2026-12-07,
+  20:53 UTC). No webhook; one can be added next to the runner on the company server later (6e) if needed.
 
 ### devops-cicd + qa-test (builder), 2026-12-07
 
