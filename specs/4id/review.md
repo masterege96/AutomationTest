@@ -1,4 +1,88 @@
-Result: CHANGES_REQUESTED
+Result: APPROVE
+
+# Code review: task 4id, PR #42 (`chore/4id-template-publish`), round 2
+
+Reviewer: code-reviewer, 2026-12-07, fresh context. Reviewed head **6e58de9** (`git diff bba962d 6e58de9`: 0bf852c
+review fixes, c558367 decision record, 0a503e9 AC-G5 read-back and required-check source step, 6e58de9 the
+person's settings read, plus security's
+4c7085c and 83d6f63 re-gates), against round 1 below, `roles/code-reviewer.md`,
+`tasks/4id/TASK_BRIEF.md` and `tasks/4i/TASK_BRIEF.md`. Work done in a detached scratch worktree, removed afterwards.
+No hash value was reversed or asked for.
+
+## Checks run
+
+- `node scripts/export-template.mjs HEAD <scratch>`, gitleaks on PATH: at c558367 82 files, tree
+  `b9beb78abdef15695a40269cd33d1e73d2b8ab66`, `export: PASS`; at 0a503e9 82 files, tree
+  `74e79f126ed544429295dddb63da09d33c68094b`, `export: PASS` (only the version file's source sha differs).
+- `scripts/template/checks.txt`: 3 lines `^hash [0-9a-f]{64}$`, unchanged from b8922bb; no line over 115 characters.
+- Section G copy: the five AC-G items in `tasks/4id/TASK_BRIEF.md` are byte-identical to `tasks/4i/TASK_BRIEF.md`
+  section G (diff of the two blocks: no difference).
+- CI on 6e58de9: `verify`, `db-check`, `template-export` and `secrets` all green. `merge-gate`/`gate-run` red is
+  expected until this review and the person's label exist. (Runs on c558367, 83d6f63 and 0a503e9 were cancelled by
+  the next push; `template-export`, `db-check` and `secrets` were green on 83d6f63.)
+- Scope: since round 1, only `scripts/template/checks.txt` (comment only), `specs/4id/security-gate.md` (security's),
+  `tasks/4i/TASK_BRIEF.md`, `tasks/4id/TASK_BRIEF.md` and the new `tasks/4id/live-checks.md`. All allowed. The `framework-change-approved` label is still
+  the person's step.
+
+## Round 1 findings
+
+| # | Severity | Status | Where it is fixed |
+|---|----------|--------|-------------------|
+| 1 | blocker | Resolved | Umbrella Q5 (`tasks/4i/TASK_BRIEF.md:580-584`) and "The person's steps" 1-2 (`:649-660`) now carry the new order: placeholder `main`, Actions settings, no environments, public, fork-approval setting, rulesets; disable `gate`/`drift` and re-check environments in the same sitting as the merge. The sub-brief's "Changes" section points to the umbrella, so there is no conflict left. No other text in the umbrella still says "disable before public". |
+| 2a | blocker | Resolved | Sub-brief "How the first release commit is made": `git commit-tree <export tree> -p origin/main`, so the release branch shares history with the placeholder `main` and the PR can be opened. |
+| 2b | blocker | Resolved | "How the template is produced" 1 (`tasks/4i/TASK_BRIEF.md:160-162`) records the placeholder as the one allowed exception, with its content and author. |
+| 2c | blocker | Resolved | Placeholder content is fixed (one `README.md` = `placeholder`, message "Create README.md"), so AC-G1's scans have nothing to find in it. |
+| 3 | should-fix | Resolved | AC-G4 copied verbatim (tree equality, ancestor check, fresh clone with main's export script, nothing from CI). |
+| 4 | should-fix | Resolved | AC-G1 copied verbatim, including D3 and "`git log` of the template shows only template commits". |
+| 5 | should-fix | Resolved | AC-G5 copied verbatim, including "Anything else found stops 4id and goes to security (G3)". |
+| 6 | should-fix | Resolved | The window text now names `environment: merge-gate` / `environment: production` and 03:17 UTC; "same sitting" plus the Environments re-check and the `live-checks.md` record are in the umbrella's steps, Q5 and a new slice AC. |
+| 7 | nit | Resolved | `checks.txt` and the sub-brief say AC-B5 (c). `security-gate.md`'s title still says (f); security is changing it in parallel (not reviewed here). |
+| 8 | nit | Resolved | Comment wrapped, longest line 115. |
+| 9 | nit | Resolved | The pre-publish AC lists ref, full name and GitHub e-mail, says the second e-mail moved to 4ie, and claims the PASS on the PR head only. |
+| 10 | nit | Resolved | AC-G3 copied verbatim, including "(PASS or FAIL)" and the (b) exclusions. |
+
+The person's decision to keep the second e-mail's hash out of the repo is recorded in the sub-brief's Handoff and in
+4ie follow-up 6. Security's Note A is answered by that decision.
+
+## New findings (round 2)
+
+11. **nit: AC-G5 wording against the placeholder, `tasks/4id/TASK_BRIEF.md` AC-G5 (verbatim from
+    `tasks/4i/TASK_BRIEF.md:442`) (owner: orchestrator / product-spec).** AC-G5 says "no branch other than an empty
+    default (or none)". With the placeholder, the default branch is not empty: it holds one commit. The "Changes"
+    section and "How produced" 1 make the intent clear, so git-release can read it right. When 4ie next touches the
+    umbrella, write "no branch other than `main` holding only the person's placeholder commit (or none)".
+
+12. **nit: release commit identity and tree, `tasks/4id/TASK_BRIEF.md` "How the first release commit is made" (owner:
+    orchestrator / git-release).** (a) D3 (`tasks/4i/TASK_BRIEF.md:609`) names "login / noreply address", and 4ie
+    follow-up 6 says new commits use the noreply address; the section says only "the person's GitHub identity". Set
+    `GIT_AUTHOR_EMAIL`/`GIT_COMMITTER_EMAIL` to the noreply address. (b) `<export tree>` must be the id the export
+    printed: after adding the export dir to the template clone's index (for example
+    `git --work-tree=<dir> add -A && git write-tree`), compare it with the printed id before `commit-tree`. AC-G4
+    catches a mismatch at the end anyway, so this is a nit.
+
+13. **nit: "Needs the person" 4, `tasks/4id/TASK_BRIEF.md:98`.** It lists disabling `gate` and `drift` but not the
+    Environments re-check that the new slice AC asks for. Add it so the person's to-do list is complete.
+
+14. **nit: placeholder commit message, `tasks/4id/TASK_BRIEF.md` "How the first release commit is made" second
+    bullet (owner: orchestrator).** It says the placeholder's message "is GitHub's default 'Create README.md'". The
+    real commit (`tasks/4id/live-checks.md`, `e746418`) says "Add placeholder text to README.md". That message is
+    neutral, so AC-G1 is not at risk, but the brief should state what is there. Its author e-mail is the person's
+    account address, which the round 1 hash line already treats as public: fine under D3.
+
+The 0a503e9 additions are sound. The required-check source gap is real: with "Any source", a commit status named
+`verify`, `db-check` or `secrets` from any app with write access (the Claude GitHub App included) would satisfy the
+ruleset. Pinning each to GitHub Actions (`integration_id` 15368) before the merge closes it, and the new slice AC makes
+it a recorded step. The `live-checks.md` read-back matches AC-G5 for what `gh api` can read; the person's part is
+filled in by 6e58de9 (no webhooks, deploy keys, secrets, variables or environments; Actions settings as the
+person's steps ask). AC-G5 is met apart from the required-check source, which stays open until before the merge.
+
+## Verdict
+
+**APPROVE.** Every round 1 blocker and should-fix is resolved, the export PASSes, and the four required checks are
+green on 6e58de9. Findings 11-14 are nits and don't block; they can be done in 4ie or with git-release's 4id live
+work. Still the person's: the `framework-change-approved` label (the PR changes `scripts/template/checks.txt`).
+
+---
 
 # Code review: task 4id, PR #42 (`chore/4id-template-publish`), round 1
 
