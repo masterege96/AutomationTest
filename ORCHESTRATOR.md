@@ -102,9 +102,8 @@ named by the branch (`<type>/<id>-<name>`):
   `rules/**`, `roles/**`, `templates/**`, `ORCHESTRATOR.md`, `AGENTS.md`,
   `.gitleaks.toml`, `package.json`, `package-lock.json`, `supabase/config.toml`,
   `.claude-plugin/**`), the PR carries the `framework-change-approved` label. Only the
-  person adds it
-  (AGENT_RULES 18a). A protected file changed on `main` and brought in by a catch-up
-  merge doesn't count as the PR's change.
+  person adds it (AGENT_RULES 18a). A protected file changed on `main` and brought in by
+  a catch-up merge doesn't count as the PR's change.
 - the label must be applied (GitHub server time) strictly after the last push that
   changed the PR's net change on protected paths; commit dates are never used. So
   **the person re-labels after** (a) a force-push, (b) any push that changes a

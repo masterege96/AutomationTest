@@ -95,6 +95,11 @@ describe("check-rls: a table in an exposed schema (AC-F3)", () => {
     expect(r.out).not.toContain("public.a:");
   });
 
+  it("a table whose name starts like a keyword (types, schema_v) counts its grant", () => {
+    const r = one(GOOD("public.types").replace("on table public.types", "on public.types") + GOOD("public.schema_v"));
+    expect(r.code, r.out).toBe(0);
+  });
+
   it("a grant on a function or schema is not a table grant", () => {
     const r = one("create table public.f (id int);\nalter table public.f enable row level security;\ncreate policy p on public.f using (true);\n" +
       "grant usage on schema public to anon;\nrevoke execute on function public.f() from anon;\n");
@@ -125,6 +130,79 @@ describe("check-rls: a table in an exposed schema (AC-F3)", () => {
     expect(one(sql, ["--schemas", "api"]).code).toBe(1);
   });
 
+  // Review 4ie-3 finding 2: valid TOML spellings are read, and an unreadable schemas key stops the check (exit 2).
+  it.each([
+    ["single quotes", "[api]\nschemas = ['public', 'api']\n"],
+    ["a comment after the header", "[api] # API settings\nschemas = [\"public\", \"api\"]\n"],
+    ["spaces in the header", "[ api ]\nschemas = [\"api\"]\n"],
+    ["a multi-line array with a comment", "[api]\nschemas = [\n  \"public\", # default\n  'api',\n]\n"],
+  ])("config.toml with %s: the api schema is checked", (_n, cfg) => {
+    const r = one("create table api.items (id int);\n", [], cfg);
+    expect(r.lines).toContain("check-rls: FAIL api.items: row level security not enabled; no policy; no explicit grant or revoke");
+  });
+
+  it.each([
+    ["an empty list", "[api]\nschemas = []\n"],
+    ["an unquoted name", "[api]\nschemas = [public]\n"],
+    ["an unclosed array", "[api]\nschemas = [\"public\"\n[db]\nport = 1\n"],
+  ])("config.toml with %s in [api] schemas -> exit 2, never a silent pass", (_n, cfg) => {
+    const r = one("create table public.open (id int);\n", [], cfg);
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain("can't read [api] schemas");
+  });
+
+  // Security gate 4ie-3 finding 1: quoted identifiers are names, folded as Postgres folds them.
+  it.each([
+    ["no space before a quoted name", 'create table"notes"(id int);\n', "public.notes"],
+    ["a quoted mixed-case name", 'create table public."Notes" (id int);\n', 'public."Notes"'],
+  ])("%s is tracked -> FAIL", (_n, sql, name) => {
+    const r = one(sql);
+    expect(r.code, r.out).toBe(1);
+    expect(r.lines).toContain(`check-rls: FAIL ${name}: row level security not enabled; no policy; no explicit grant or revoke`);
+  });
+
+  it('"Notes" and notes are different tables; a quoted all-lowercase name is the plain one', () => {
+    const drop = one('create table public.notes (id int);\ncreate table public."Notes" (id int);\ndrop table public."Notes";\n');
+    expect(drop.lines).toContain("check-rls: FAIL public.notes: row level security not enabled; no policy; no explicit grant or revoke");
+    const rls = one(GOOD("public.notes").replace("enable row level security", "disable row level security") +
+      'alter table public."Notes" enable row level security;\n');
+    expect(rls.lines).toContain("check-rls: FAIL public.notes: row level security not enabled");
+    const same = one(GOOD('public."notes"'));
+    expect(same.code, same.out).toBe(0);
+    const renamed = one('create table public.a (id int);\nalter table public.a rename to "Notes";\ncreate table public."notes" (id int);\n');
+    expect(renamed.lines).toContain('check-rls: FAIL public."Notes": row level security not enabled; no policy; no explicit grant or revoke');
+    expect(renamed.lines).toContain("check-rls: FAIL public.notes: row level security not enabled; no policy; no explicit grant or revoke");
+  });
+
+  // Security gate 4ie-3 finding 2: statements the check can't follow fail closed.
+  it.each([
+    ["a DO block that creates a table", "do $$ begin create table public.x (id int); end $$;\n"],
+    ["a DO block that disables RLS", GOOD("public.n") + "do $$ begin execute 'x'; alter table public.n disable row level security; end $$;\n"],
+    ["CREATE SCHEMA with a table element", "create schema api create table items (id int);\n"],
+    ["an unqualified name after SET search_path to an unknown list", "set search_path = $1;\ncreate table x (id int);\n"],
+    ["an unqualified name after set_config", "select set_config('search_path', 'api', false);\ncreate table x (id int);\n"],
+  ])("%s -> exit 1", (_n, sql) => {
+    const r = one(sql);
+    expect(r.code, r.out).toBe(1);
+    expect(r.lines.at(-1)).toMatch(/^check-rls: FAIL \(\d+ problems?\)$/);
+  });
+
+  it("SET search_path to a known schema resolves unqualified names; RESET goes back to public", () => {
+    const r = one("set search_path to api, public;\ncreate table items (id int);\nreset search_path;\ncreate table notes (id int);\n", ["--schemas", "public,api"]);
+    expect(r.lines).toContain("check-rls: FAIL api.items: row level security not enabled; no policy; no explicit grant or revoke");
+    expect(r.lines).toContain("check-rls: FAIL public.notes: row level security not enabled; no policy; no explicit grant or revoke");
+  });
+
+  it("SELECT ... INTO a table is tracked", () => {
+    const r = one("select 1 as id into public.copy;\n");
+    expect(r.lines).toContain("check-rls: FAIL public.copy: row level security not enabled; no policy; no explicit grant or revoke");
+  });
+
+  it("a DO block that touches no table passes", () => {
+    const r = one(GOOD("public.n") + "do $$ begin raise notice 'hi'; end $$;\n");
+    expect(r.code, r.out).toBe(0);
+  });
+
   it("a file that ends inside a comment or string fails closed (exit 1)", () => {
     const r = one("create table public.x (id int); /* never closed\n");
     expect(r.code).toBe(1);
@@ -146,7 +224,7 @@ describe("check-rls: no network, no writes (AC-F5)", () => {
     expect(/^import \{ ([^}]+) \} from "node:fs";$/m.exec(SRC)?.[1].split(", ").sort()).toEqual(["existsSync", "readFileSync", "readdirSync", "statSync"]);
     // ".exec(" is RegExp.prototype.exec; a bare exec(...) or spawn(...) would be a child process.
     expect(SRC).not.toMatch(/(?<![.\w])(fetch|require|spawn|spawnSync|exec|execSync|execFile)\s*\(/);
-    expect(SRC).not.toMatch(/import\(|process\.binding|writeFile|appendFile|createWriteStream|child_process|node:(net|http|https|dgram|dns)/);
+    expect(SRC).not.toMatch(/globalThis|getBuiltinModule|WebSocket|process\.dlopen|import\(|process\.binding|writeFile|appendFile|createWriteStream|child_process|node:(net|http|https|dgram|dns)/);
   });
 
   it("a run leaves its directory unchanged", () => {

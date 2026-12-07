@@ -157,24 +157,33 @@ the rest.
 - **Client-bundle scan** (`verify.sh`): compares the build output (`.next/static`, `dist`, `build`) with the local
   stack's server-only values and known key shapes. A production secret that is none of those values and has no known
   shape passes, and what the server sends at run time is not looked at.
-- **Destructive scan** (`verify.sh`): matches `drop`, `rename`, `truncate` and `delete from` in new migrations. A
-  change that loses data without those words passes, for example `alter column ... type` that truncates values or an
-  `update` that overwrites a column.
+- **Destructive scan** (`verify.sh`): matches `drop table|column|function|view|schema|type|policy|trigger`,
+  `rename to|column`, `truncate` and `delete from` in new migrations. Anything else passes: `drop index`,
+  `drop sequence`, `drop materialized view`, `drop extension` or `drop constraint`, an `alter column ... type` that
+  truncates values, or an `update` that overwrites a column.
 - **SQL lint** (`supabase db lint`): reports errors in database functions. It does not judge access rules: a policy
   with `using (true)` or a grant to `anon` lints clean.
-- **RLS self-check** (`node scripts/check-rls.mjs`, db-architect and db-builder) and `verify.sh`'s static RLS line:
-  they read migration text only. They prove that RLS, a policy and an explicit grant exist, not that the policy is
-  right; views and functions in exposed schemas (which can bypass RLS) are not checked, and SQL built at run time
-  (`execute`) is invisible to them.
+- **RLS self-check** (`node scripts/check-rls.mjs`, db-architect and db-builder): reads migration text only. It
+  proves that RLS, a policy and an explicit grant or revoke exist, not that the policy is right. Views and functions
+  in exposed schemas (which can bypass RLS), materialized views and foreign tables are not checked, and SQL built at
+  run time (`execute '...' || name`) is invisible. Where it can't follow a statement it fails rather than passes: a
+  DO block or function body that creates, alters or drops a table or touches row level security, `create schema ...
+  create table`, and a name without a schema after `search_path` was set to something it can't read. A function body
+  that does none of those is not read at all. `verify.sh`'s own static RLS line is weaker: it only looks for the text
+  "enable row level security" for each public table, and text inside a comment counts.
 - **Merge gate's spoof rules** (`gate-check.sh`): refuse a PR whose head has a workflow that could post the
-  `merge-gate` check. They trust the gate files (`Result: PASS`, `Result: APPROVE`) as written: they check that the
-  files exist and are newer than the code, not that the review was good.
+  `merge-gate` check. They read only the workflows at the PR's head: a check posted from anywhere else (a workflow
+  already on another branch, or anyone holding a token that can write checks) is not theirs to see; branch
+  protection's "your App only" source is what stops it. The gate files beside them (`Result: PASS`,
+  `Result: APPROVE`) are trusted as written: the gate checks that they exist and are newer than the code, not that
+  the review was good.
 - **The App check** (`merge-gate`, posted with your GitHub App's key): branch protection trusts the App, not the
   content. Anyone who holds the App's private key, or can change the `merge-gate` environment or `gate.yml` on
   `main`, can post a green check (key-compromise runbook above).
 - **Drift check** (`drift.yml`): compares production's schema with the migrations nightly and after each deploy. A
-  change made between runs is found only at the next run, and it sees the schema only: data, auth settings (see
-  `prod-auth.mjs`) and storage settings are not compared.
+  change made between runs is found only at the next run, and it compares only the schemas in `DRIFT_SCHEMAS`
+  (`public` by default): a change in another schema, data, auth settings (see `prod-auth.mjs`) and storage settings
+  are not compared.
 - **bootstrap-check** (`scripts/bootstrap-check.sh`): reads the repository settings at the moment it runs. A setting
   changed later is not noticed until the next run, and it can see that a secret exists, never that its value is
   right.

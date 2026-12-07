@@ -199,5 +199,24 @@ No. No migration, no data. Rollback: revert the PR.
   0.1.1 (manifest, `plugin.json`, CHANGELOG `[0.1.1] - 2026-12-07`).
 - Tests (one file at a time): check-rls 18, plugin 29, export-template 249, drift-workflow 127, bootstrap-new-project
   436, template-workflow 33; in a git-inited export, check-rls + plugin 45 passed, 2 skipped. Export of HEAD: PASS.
+- Gates round 1 at 64f7071: security FAIL, review CHANGES_REQUESTED. CI's template-export typecheck failed on the test's
+  env object (fixed in 66e55e8). Fixed after:
+  - Security 1 (quoted identifiers): the lexer keeps a quoted name as one token with spaces around it, lower-cases
+    only unquoted text, and folds names as Postgres does (`"notes"` = `notes`, `"Notes"` is another table). Tests:
+    `create table"notes"(...)`, `"Notes"` vs `notes` (drop, RLS, rename).
+  - Security 2 / review 3, 8 (README overstated): check-rls now fails closed on what it can't follow: a DO block or
+    function body that creates, alters or drops a table or touches RLS, `create schema ... create table`, and an
+    unqualified name after `search_path` was set to something it can't read (`set_config` included). `set search_path
+    to <list>` and `reset` are followed; `select ... into` is tracked. The README entry names the remaining limits
+    (views, materialized views, foreign tables, `execute` at run time); the drift entry says it compares only
+    `DRIFT_SCHEMAS` (`public`).
+  - Review 2: `[api] schemas` is read in valid TOML spellings (single quotes, header comment or spaces, multi-line
+    array with comments); an unreadable key stops with exit 2, never a silent pass. Review 4: grant keyword word
+    boundary. Review 5, 6, 9: destructive and spoof wording, ORCHESTRATOR orphan line.
+  - Review 7 / security note: the no-network proof stays static (imports pinned to `node:fs` read functions and
+    `node:path`; `fetch`, `require`, child process, `globalThis`, `getBuiltinModule`, `WebSocket`, `process.dlopen`,
+    dynamic `import(` and write calls refused) plus the unchanged-directory run, instead of an AC-C4 network stub: the
+    script has no way to reach a socket without one of the refused names.
+  - Tests: check-rls 37 passed.
 
 ## Blocked (fill in only when BLOCKED)
