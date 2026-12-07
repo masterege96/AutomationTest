@@ -1,4 +1,30 @@
-Result: CHANGES_REQUESTED
+Result: APPROVE
+
+## Round 5 (PR 44, head d7c0583)
+
+Reviewer: code-reviewer, 2026-12-07. Reviewed what is new since round 4: the `tasks/` changes in a637247 and
+`git diff a637247 d7c0583`. The README and its export are unchanged since d0120d2 (round 4: `export: PASS`).
+
+### Round 4 findings
+
+| # | Status | Note |
+|---|--------|------|
+| 19 | Resolved (accepted by the person) | `tasks/4id/live-checks.md:53-64` records each trace accurately without writing the values: the release message naming the source repo, the merge message naming the owner, and the name and account e-mail on the placeholder and merge commits. It also records the person's decision (2026-12-07 10:09 UTC, no rewrite of `main`; the reason holds, since `refs/pull/1` and `refs/pull/2` keep the commits anyway) and the four 0.1.1 rules. The wrong "no match" sentence is corrected and says why. The brief's Handoff now says "AC-G1 met for the trees, with the commit-metadata traces accepted". That matches the record. |
+| 20 | Left as is | The README order is correct as written ("before that PR"). I don't insist. |
+| 21 | Resolved | Rewrapped. |
+| 22 | Resolved | Branch and Worktree rows updated. |
+| 23 | Moved to 4ie | This is not security note C (note C is the stale Q5 comment in the bootstrap script). Carry it in 4ie as its own item: whether the pilot repo needs the `allow-gate` policy. |
+
+### New findings (round 5)
+
+24. **nit: `tasks/4id/TASK_BRIEF.md:149` (owner: git-release).** The new Handoff line is 156 characters, over 120. It
+    is the line "live-checks.md: clean release-commit message, ..."; rewrap it. The Branch row (`:7`) is also long,
+    but table rows were already over 120 before this PR.
+
+### Verdict
+
+**APPROVE.** The blocker is resolved by the person's written decision, and the record is now accurate. The README
+change and the other records were correct in round 4. Nit 24 doesn't block.
 
 ## Round 4 (PR 44, head d0120d2)
 

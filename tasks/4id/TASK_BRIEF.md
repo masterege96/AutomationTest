@@ -146,8 +146,9 @@ specs/4id/**
   44/44`, App `merge-gate` check) after the finding that new public repos need an Actions policy allowing
   `pull_request_target` for `gate.yml`; README step 7 now says so (this PR).
 - For 4ie: release template 0.1.1 with the README fix (same publish steps, plus the 0.1.1 metadata rules in
-  live-checks.md: clean release-commit message, squash merge with edited message, e-mail privacy on, metadata scan); consider a bootstrap-check line for the
-  policy if the API exposes it; the stale Q5 comment in `scripts/bootstrap-new-project.sh` (security note C); review
-  round 3 nits 16 and 17.
+  live-checks.md: clean release-commit message, squash merge with edited message, e-mail privacy on, metadata scan);
+  consider a bootstrap-check line for the policy if the API exposes it; the stale Q5 comment in
+  `scripts/bootstrap-new-project.sh` (security note C); review round 3 nits 16 and 17; whether AutomationTest itself
+  needs the `allow-gate` policy (review round 4, nit 23).
 
 ## Blocked (fill in only when BLOCKED)
