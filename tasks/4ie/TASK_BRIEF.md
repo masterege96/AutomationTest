@@ -260,7 +260,9 @@ No. No migration, no data. Rollback: revert the PR.
   0.1.1", author e-mail the noreply address, committer GitHub. Its author name is the person's GitHub profile name
   (GitHub uses it for squash merges; the same as on the 0.1.0 commits the person accepted). To keep it off later
   releases, change the profile name before the merge.
-- Security note A: pending the person's read of `ci` and `drift` in the public dry-run repo under `allow-gate`.
+- Security note A: not checked. The public dry-run repo had already been deleted (as asked after AC-G3), so whether
+  `ci` and `drift` still start under the `allow-gate` policy is a follow-up: read it on the next repo made from the
+  template (Actions tab, no "Startup failure" for `ci` or `drift`).
 - AC-R1's "local checks read" line: not required (no second-e-mail hash line; the person's decision above).
 - Follow-ups (non-blocking, from the 4ie-3 gates): listed in the 4ie-3 entry above; a later task.
 
