@@ -25,8 +25,9 @@ GitHub repo for it (name `ws-<customer>`) and pushes it; the script creates noth
   result in this workspace can never pass another customer's pull request.
 - Gate files (`security-gate.md`, `review.md`) count only on this repo's `main`, and each names the app repo, the pull
   request and the exact app commit it checked.
-- Nothing in this repo is ever copied into the app repo. `scripts/leak-check.mjs` in the framework checks every push
-  for framework files, these paths and the `deny.txt` values. Known limit: it catches exact copies of framework
-  files, not partial or reworded ones.
+- Nothing in this repo is ever copied into the app repo. `scripts/leak-check.mjs` in the framework checks a push
+  range for framework files, these notes and the `deny.txt` values; gate-check runs it on every pull request (task
+  6a-2) and the runner before every push (6c). Known limit: it catches exact copies of framework files and known
+  framework phrases, not reworded ones.
 - Customer values (names, hosts, keys) stay in this workspace. They never go into the framework's own lessons or
   files. No secret is ever written here either: keys live in the runner's encrypted store.
