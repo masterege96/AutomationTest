@@ -90,6 +90,7 @@ scripts/template/manifest.txt   # the maintenance brief's T line only
 templates/template-repo/tasks/template/TASK_BRIEF.md
 tests/integration/export-template.test.ts
 tests/integration/bootstrap-new-project.test.ts
+.github/workflows/template.yml   # pilot-only export check: skeleton and post-bootstrap status lines
 specs/4id/**
 ```
 

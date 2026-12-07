@@ -55,7 +55,7 @@ jobs:
           GIT_COMMITTER_EMAIL: template-check@example.com
         run: |
           test ! -e specs
-          test "$(find tasks -type f | LC_ALL=C sort | tr '\n' ' ')" = "tasks/README.md tasks/decisions/README.md tasks/incidents/README.md "
+          test "$(find tasks -type f | LC_ALL=C sort | tr '\n' ' ')" = "tasks/README.md tasks/decisions/README.md tasks/incidents/README.md tasks/template/TASK_BRIEF.md "
           git init -q -b main && git add -A && git commit -qm "template export"
           git remote add origin https://github.com/example-owner/example-app.git
           bash scripts/board.sh
@@ -73,7 +73,7 @@ jobs:
             --description "Checks the template in CI." --hosting supabase-hosted --production-url not-decided \
             --deploy-path github-integration </dev/null
           if grep -n '{{' PROJECT_CONTEXT.md; then echo "placeholders left"; exit 1; fi
-          test "$(git status --short | LC_ALL=C sort | tr '\n' ' ')" = " M PROJECT_CONTEXT.md  M package-lock.json  M package.json  M supabase/config.toml "
+          test "$(git status --short | LC_ALL=C sort | tr '\n' ' ')" = " D tasks/template/TASK_BRIEF.md  M PROJECT_CONTEXT.md  M package-lock.json  M package.json  M supabase/config.toml "
           git commit -qam "bootstrap" && git update-ref refs/remotes/origin/main HEAD
           git switch -q -c chore/tmplchk-verify
           mkdir -p tasks/tmplchk
