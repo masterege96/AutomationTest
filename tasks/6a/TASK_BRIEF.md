@@ -366,4 +366,44 @@ and base must be in the app clone (no fetch). W1.3: board/lessons report symlink
 **Limits.** W2.6 is only as strong as the runner (a modified copy can drop the check). Uncommitted tracked edits are
 not in verify's workspace-mode scope list. `gitleaks` scans the branch range only, not the app's whole history.
 
+**Round 2 (review CHANGES_REQUESTED, security PASS with Low findings), devops-cicd + qa-test, 2026-12-07.**
+`workspace-mode.test.ts` now has 27 tests. Other runs (one file each, via db-lock): task-scripts 35,
+pilot-history-tasks 4, pilot-history-gate 29, db-lock 65, gate-check 87, gate-spoof 299, verify-fixes 123, export-template
+253, new-workspace 30, leak-check 35; all pass.
+- Review 1 (must-fix): every header field that is present is checked against its pattern (App-Repo `<owner>/<repo>`,
+  PR digits, Head 40 hex, Workspace customer id) and then its binding; an empty value FAILs. Test: the W2.1 table gains
+  the four empty-value cases, an all-empty header and a wrong-shape case (`acme-co/shop/x`, `07`, `Acme`).
+- Security S1: the second API read must also give the same title and body (compared byte for byte with what
+  leak-check scanned). Test: W2.2, a changed body and a changed title on the second read FAIL.
+- Security S3: verify.sh reads `$CHANGED` one path per line (`while IFS= read -r`) in the scope check and the
+  fallback secret scan, in both modes, so a path is never glob-expanded or split on spaces. Paths that hold a newline
+  are quoted by git (core.quotePath), so a line loop is enough; I didn't use `-d ''`. Single-repo output is otherwise
+  the same (the db2ec00 comparison test still passes). Test: "W4.4/S3: a committed path with a glob character
+  (sr?/e.ts) deleted from the working tree is still checked ..., in workspace and single-repo mode".
+- Security S4: `gh api` runs under `ws_timeout` (`GH_API_TIMEOUT`, 1-3600 s, default 60); no answer in time or a bad
+  value FAILs. Test: W2.7, a fake gh that sleeps 60 s with `GH_API_TIMEOUT=1`.
+- Review 2: `ws_timeout` starts the command in its own process group (job control on while it starts) and kills the
+  whole group on a timeout. Test: W2.9/W5, the hanging leak-check starts a child `sleep`, which must be gone after the
+  FAIL, and no "Terminated" line is printed.
+- Review 3: `templates/workspace/README.md` says a customer workflow without `permissions:`, with a B2 write grant, a
+  reserved merge-gate name or the text `merge-gate` fails the gate in workspace mode, by design.
+- Review 4: board.sh and lessons.sh say "the workspace's main has no tasks/ directory" in workspace mode. Test: the
+  W5 board/lessons test.
+- Review 5: the verify.sh header says the test lock lives in the app clone's git dir in workspace mode.
+- Security 2 (the PR's base branch is not checked) is left for 6b, as the orchestrator decided.
+- CI, db-lock AC34 (verify.sh sources nothing): `scripts/lib/workspace.sh` can now also run as a command (`bash
+  workspace.sh setup|blob|secs|leak-check|tasks ...`). verify.sh, board.sh and lessons.sh call it as a separate process
+  and read its output as data (`setup` prints four values, then `unset GIT_x` / `export GIT_x=value` lines that
+  verify.sh applies name by name, never evaluated). gate-check.sh still sources the lib: it uses about fifteen helpers
+  and shares state (FAIL, HEAD_REF, the temp dir) with the spoof section, AC34 doesn't cover it, and W2.6 requires the
+  lib to be the framework's clean origin/main. db-lock.test.ts: 65 pass.
+- CI, pilot-history-gate AC13/AC19: gate-check.sh's single-repo lines are back to their exact text. All workspace code
+  sits in one block from `# >>> 6a-2 workspace mode` to `# <<< 6a-2 workspace mode`, plus 9 single lines ending in
+  `# 6a-2 workspace mode`: the original argument loop is restored after the block (the block consumes the arguments
+  when a workspace flag is given), and workspace mode is switched on by added lines (`is_gate=0`, `changed=1`, the B2
+  grant FAIL before the drift exception, a second trap, the re-read). The test's new `undo6a2` removes exactly the
+  block and the marked lines (it checks there is one block and at most 12 marked lines) before the line-for-line
+  comparison with 2ba244c. pilot-history-gate.test.ts: 29 pass. pilot-history-tasks, verify-fixes and task-scripts pin
+  no script text that changed.
+
 ## Blocked (fill in only when BLOCKED)
