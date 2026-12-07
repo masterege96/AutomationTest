@@ -106,6 +106,15 @@ describe("new-workspace.sh", () => {
     expect(readdirSync(join(dir, "real", "sub"))).toEqual([]);
   });
 
+  it("a symlinked folder above the current one (macOS /tmp) is fine for a relative target", () => {
+    const dir = tempDir("nws-");
+    mkdirSync(join(dir, "real"));
+    symlinkSync(join(dir, "real"), join(dir, "link"));
+    const r = run(join(dir, "link"), ["acme", "a/b"]);
+    expect(r.code, r.out).toBe(0);
+    expect(existsSync(join(dir, "real", "ws-acme", "WORKSPACE"))).toBe(true);
+  });
+
   it("an inherited GIT_DIR can't point it at another repo (run from a hook or rebase -x)", () => {
     const dir = tempDir("nws-");
     const other = join(dir, "other");

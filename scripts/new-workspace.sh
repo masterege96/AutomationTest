@@ -27,8 +27,15 @@ FW=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) || die "can't find the fr
 PARENT=$(dirname -- "$TARGET")
 [ -e "$TARGET" ] || [ -L "$TARGET" ] && usage "target already exists: $TARGET"
 [ -d "$PARENT" ] || usage "parent folder doesn't exist: $PARENT"
-# No symlink anywhere on the way to the target (link/sub/ws would write through link).
-[ "$(cd -- "$PARENT" && pwd -P)" = "$(cd -- "$PARENT" && pwd -L)" ] || usage "a folder on the way to the target is a symlink: $PARENT"
+# No symlink on the way from here to the target (link/sub/ws would write through link). Folders above the current
+# one (macOS /tmp, a symlinked projects folder) are the person's own setup and are not checked for a relative target.
+p=""; IFS=/ read -ra parts <<<"$PARENT"
+for c in "${parts[@]}"; do
+  [ -z "$c" ] && { p=/; continue; }
+  p=${p:+${p%/}/}$c
+  [ "$c" = . ] && continue
+  [ -L "$p" ] && usage "a folder on the way to the target is a symlink: $p"
+done
 
 # Git never runs customer or user config hooks here (W1.9), and no inherited GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE
 # or the like can point a command at another repo (run from a hook, `git rebase -x` or an alias, they are set).
