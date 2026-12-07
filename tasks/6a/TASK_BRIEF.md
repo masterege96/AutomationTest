@@ -34,24 +34,25 @@ work across the two, and adds the check that keeps them apart.
   - gate files are read from the workspace's `main`, and gate-check itself runs from the framework's `main` only;
   - the workflow checks that guard this repo today (merge-gate spoofing S14-A, B1-B4) apply to the app repo's
     workflows too.
-- [ ] AC5: `scripts/leak-check.sh <app-dir> <base>..<head>` FAILs when anything about to leave the person's side holds:
-  - a **framework file**: any path under `roles/`, `rules/`, `templates/`, `scripts/`, `.claude-plugin/`, or
-    `ORCHESTRATOR.md`, `AGENTS.md`, `CLAUDE.md`, `.claude/**`, or a file whose content hash equals one of those
-    files in this repo (generic project files such as `.nvmrc`, `tsconfig.json` or `package.json` are not framework
-    files);
+- [ ] AC5: `scripts/leak-check.sh <app-dir> <base>..<head> [--pr-text <file>]` FAILs when anything about to leave the person's side holds:
+  - a **framework file**: any path under `roles/`, `rules/`, `.claude-plugin/`, `.claude/`, or `ORCHESTRATOR.md`,
+    `AGENTS.md`, `CLAUDE.md`; this repo's exact file paths under `scripts/` and `templates/` (customer apps may have
+    their own `scripts/` or `templates/` folders); or a file whose content hash equals a framework file of this repo
+    (generic project files such as `.nvmrc`, `tsconfig.json` or `package.json` are not framework files);
   - a **workspace path**: `tasks/`, `specs/`;
   - a **deny or hash value**: the `deny` and `hash` lines of `scripts/template/checks.txt`, `checks.local.txt` and the
     workspace's own deny list.
   It scans every commit in the range (a file added then deleted stays in history), commit messages, author and
-  committer names and e-mails, the branch name and the PR title and body, and PASSes on a clean app. It runs before
+  committer names and e-mails, the branch name and the PR title and body (from `--pr-text`), and PASSes on a clean app, including one with its own
+  `scripts/seed.ts`. It runs before
   every push and again inside gate-check. The scanners move from `export-template.mjs` into a shared module that both
   use (the export script exits when loaded, so it can't be imported as it is). Known limit, written down in the
   workspace README: a content hash catches exact copies only.
 - [ ] AC6: tests with a sample workspace and a sample app repo in temp dirs cover AC2-AC5, including a leak of each
   kind, a gate file for another head SHA, another repo or another workspace, one flag without the other, and
   `verify.sh` in workspace mode.
-- [ ] AC7: every new tracked file is listed in `scripts/template/manifest.txt`, so the template export check stays
-  green.
+- [ ] AC7: every new tracked file is listed in `scripts/template/manifest.txt` as pilot-only (not exported), so the
+  template export check stays green.
 
 ## Inputs
 
@@ -61,8 +62,8 @@ work across the two, and adds the check that keeps them apart.
 ## Security rows covered
 
 The threat model for 6a is written by security before the build: gate files in another repo than the code (AC4),
-leaks of framework files or customer values into an app repo (AC5), and the new scripts' handling of paths and git
-data from a customer repo (untrusted input).
+leaks of framework files or customer values into an app repo (AC5), and the new scripts' handling of paths, commit
+text and PR title and body from a customer repo as untrusted input, with an abuse test for each.
 
 ## Scope
 

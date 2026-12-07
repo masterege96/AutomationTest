@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | DONE (PR 49 merged; AC6 dropped: no template 0.2.0, decision `tasks/decisions/2026-12-07-6-new-model.md`) |
+| State | DONE (PR 49 merged; AC6 not done: no template 0.2.0 for now, proposed in `tasks/decisions/2026-12-07-6-new-model.md`) |
 | Owner role | devops-cicd (script, manifest, README); qa-test (tests) |
 | Branch | `feat/5a-setup-repo` |
 | Worktree | none |

@@ -31,7 +31,7 @@ Three repos take part in every customer task:
 | 6 orchestration as scripts | part of 6c: the runner is the orchestration |
 | 7 metrics | part of 6c and 6e: the runner records time, fix loops, gate catches and API cost per task |
 | 8 multi-person hardening | 6b (App gate, least-privilege tokens) and 6e (rotation and incident runbooks) |
-| 9 to-do app release | kept as a test task for the new model, in 6d (the person, 17:27 UTC) |
+| 9 to-do app release | kept as a test task for the new model (the person, 17:27 UTC); placed in 6d by the orchestrator. Its code lives in this repo today, so it first moves into its own app repo and workspace |
 | 10 UI | 6g |
 
 ## Security design notes (security gate of PR 50, `specs/6/security-gate.md`)
@@ -52,14 +52,14 @@ Three repos take part in every customer task:
 ## Rules that carry over
 
 - The person's `framework-change-approved` label still guards this repo's protected paths. On customer repos the
-  approval is the App's merge-gate check; customers never see or change the rules.
+  App's merge-gate check is the gate, plus the person's recorded approval for risky merges (security design notes);
+  agents can't create or edit either. Customers never see or change the rules.
 - Agents never see App private keys and never touch production. In 6c-6e the runner holds the App key, not the agents.
 - No `Co-Authored-By: Claude` line in commits from 2026-12-07 17:05 UTC on (the person). The framework repo gets a
   fresh start (one first commit, no history) when it becomes private.
 - Full test suite on CI only; locally only the touched tests, one at a time (`scripts/db-lock.sh`).
 
 ## Open (ask when the phase starts)
-
 - Before this repo goes private: GitHub Pro (a private repo on the free plan loses branch protection and
   environments, so the label guard and merge-gate stop working), then the fresh start.
 
