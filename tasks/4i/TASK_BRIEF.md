@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (4ia DONE, PR #37; 4ib-1 DONE, PR #38 (2047908); 4ib-2 DONE, PR #39 (f315329); slice 4ib-3 on `feat/4ib3-template-ci` (`tasks/4ib3/`)) |
+| State | IN_PROGRESS (4ia DONE, PR #37; 4ib-1 DONE, PR #38 (2047908); 4ib-2 DONE, PR #39 (f315329); 4ib-3 DONE, PR #40 (4fc2aa6); 4ic DONE, PR #41 (6e36623); slice 4id on `chore/4id-template-publish` (`tasks/4id/`)) |
 | Owner role | devops-cicd (build: export, bootstrap script, template-only files, workflow and script changes); qa-test (tests: `tests/integration/**`); security (design note before the build, then the gate); git-release (first publish to the template repo, with the person); product-spec (sub-briefs 4ia-4ie from this brief) |
 | Branch | one per slice (section "Slices"): `chore/4ia-template-ready`, `feat/4ib-template-export`, `ci/4ic-gate-private-repos`, `chore/4id-template-publish`, `feat/4ie-plugin-and-skills`. This brief itself: `docs/4i-template-packaging` |
 | Worktree | `../wt-4i<x>-<role>` per slice (e.g. `../wt-4ia-devops-cicd`, `../wt-4ia-qa-test`) |
@@ -1358,6 +1358,32 @@ Finding 1 was fixed by the orchestrator in a06d650. The contract entry above is 
 
 - Sub-brief, contract and build notes: `tasks/4ic/TASK_BRIEF.md` (branch `ci/4ic-gate-private-repos`). The template
   README's "works only in a public repo until 4ic" sentence is replaced there ("Your copy > Visibility").
+
+### orchestrator, 2026-12-07 (4ib-3 and 4ic merged; 4id started; follow-ups for 4ie)
+
+- **Merged:** PR #40 (4ib-3) as 4fc2aa6, then PR #41 (4ic) as 6e36623 after main was merged into it (49be201; the
+  Handoff conflict here kept both sides) and both gates were re-run on the merged head (security e5fc7d1 PASS,
+  review 945bd80 APPROVE). `tasks/4ib3` and `tasks/4ic` are DONE.
+- **Q2 confirmed (read 2026-12-07):** `gh api repos/masterege96/agent-team-framework/rulesets` on the private repo
+  answers HTTP 403 "Upgrade to GitHub Pro or make this repository public to enable this feature." The README's plan
+  note stands.
+- **4id order changed (the person's steps 1):** the template repo is empty (no branches, no workflows), so the `gate`
+  and `drift` workflows can't be disabled before it goes public; the person disables them right after the first
+  publish merges. The person also creates `main` with one placeholder commit before the rulesets, because the first
+  publish is a PR and needs a base branch; the publish PR's tree replaces it (AC-G4 compares the head tree only).
+  Sub-brief: `tasks/4id/TASK_BRIEF.md`.
+- **Follow-ups for 4ie** (from the 4ic gates, none blocking):
+  1. Security L1 and review nit 1: the post-fetch check in `gate.yml` reads `git config --local --get-regexp`, which
+     misses credentials in files pulled in by `include.path` / `includeIf.*.path` (where `actions/checkout` v6+
+     keeps them when `persist-credentials: true`). Review found `--includes` alone still misses `includeIf
+     "gitdir:..."`: also fail on any `^include\.|^includeif\.` key, with a fixture test. Not exploitable today
+     (`persist-credentials: false`, statically tested).
+  2. Review nit 2: `bootstrap-check.sh` prints "(could not read: gh api failed)" for a readable but unexpected owner
+     type; say "unexpected owner type".
+  3. Review nit 3: `gate-fetch.test.ts` label "the shape actions/checkout persists" is out of date for checkout v7.
+  4. Review nit 4: `pilot-history-gate.test.ts` now ignores comment-only and empty lines; acceptable, noted.
+  5. Review nit 5: the template README says private repos work; 4id must not ship that text unless AC-G3 (b) passes,
+     and the template `CHANGELOG.md` records private-repo support then.
 
 ## Blocked (fill in only when BLOCKED)
 
