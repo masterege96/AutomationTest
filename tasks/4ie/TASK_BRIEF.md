@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (4ie-1 started) |
+| State | IN_PROGRESS (4ie-1 merged as PR 45; 4ie-2 in PR) |
 | Owner role | devops-cicd (scripts, workflows, plugin files, README); qa-test (tests under `tests/integration/**`); the orchestrator (role frontmatter text); git-release (template 0.1.1, with the person) |
 | Branch | `fix/4ie-1-followups` (4ie-1), `feat/4ie-2-plugin-skills` (4ie-2), `feat/4ie-3-self-checks` (4ie-3), `chore/4ie-4-template-0.1.1` (4ie-4 record) and `release/template-0.1.1` in `agent-team-framework` |
-| Worktree | `/home/claude/wt-4ie1` (agent machine, 4ie-1) |
+| Worktree | `/home/claude/wt-4ie2` (agent machine, 4ie-2) |
 | Depends on | 4ia, 4ib-1, 4ib-2, 4ib-3, 4ic, 4id (all merged) |
 
 ## Goal
@@ -135,5 +135,30 @@ No. No migration, no data. Rollback: revert the PR.
   exported); the bootstrap comment names no source-repo file; the owner-type line gets its own fix text; label
   `include.path`; long lines rewrapped. Finding 5 goes to 4ie-4 (the person's export must print `local checks
   read`).
+
+### orchestrator, 2026-12-07 (4ie-1 merged; the second e-mail)
+
+- PR 45 merged as 25720c7. The person never uses the second e-mail (2026-12-07 12:03 UTC, in the thread), so no local
+  hash line is added; `checks.local.txt` stays available. AC-R1's "local checks read" line is therefore not required.
+
+### devops-cicd, 2026-12-07 (slice 4ie-2: plugin and roles)
+
+- The repo root is the plugin `agent-team` and the marketplace `agent-team-framework` (`.claude-plugin/plugin.json`,
+  `.claude-plugin/marketplace.json`, `source: "./"`). `claude plugin validate .` passes, on this tree and on its export.
+- Roles stay flat files: Claude Code's `skills` key takes only folders holding `SKILL.md`, so the roles are listed under
+  `commands` (flat `.md` prompts; Claude Code treats them like skills) and load as `/agent-team:<role>`. Moving them to
+  `roles/<name>/SKILL.md` would break every `roles/<name>.md` reference for no gain. Each role starts with frontmatter
+  `name` and a quoted one-line `description` ("Use ..."), then `# Role: <name>` as before.
+- AC-F5: `tests/integration/plugin.test.ts` (exported) pins the manifests' keys (no hooks, MCP/LSP servers, agents,
+  skills paths, settings), pins `commands` to exactly the role files, refuses any default plugin location at the root
+  (`hooks/`, `.mcp.json`, `.lsp.json`, `agents/`, `skills/`, `commands/`, `bin/`, `settings.json`, `.claude/`, ...),
+  refuses `!` shell injection and tool/hook keys in role files, and ties `plugin.json` `version` to the template
+  version. `.claude-plugin` is in `PROTECTED_SPEC` (gate-check test entries for both manifests) and in
+  `ORCHESTRATOR.md`'s list; the template's maintenance brief allows `.claude-plugin/**`.
+- AC-F1: template README section "Roles in Claude Code (plugin)": `/plugin install agent-team --marketplace
+  <owner>/<repo>`, with the two-step form for older Claude Code.
+- Tests (one file at a time, `db-lock.sh`): `plugin.test.ts` 29 (and 27 + 2 source-only skipped in the export),
+  `export-template.test.ts`, `gate-check.test.ts`, `verify-fixes.test.ts`, `drift-workflow.test.ts`,
+  `template-workflow.test.ts`.
 
 ## Blocked (fill in only when BLOCKED)
