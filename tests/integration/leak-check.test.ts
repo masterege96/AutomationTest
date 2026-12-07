@@ -913,6 +913,56 @@ describe("leak-check: round 2 (security gate finding 1-3, review 3-5)", () => {
   );
 });
 
+describe("leak-check: round 3 (security gate at 9d86273)", () => {
+  it(
+    "workspace notes: specs/6a/schema.md, test-plan.md, live-checks.md and tasks/6a/notes.md FAIL; task folders FAIL; an app's own tasks/ and specs/ files PASS",
+    () => {
+      const [app, base] = cleanApp();
+      app.commit({
+        "specs/6a/schema.md": "x\n",
+        "specs/6a/test-plan.md": "x\n",
+        "specs/6a/live-checks.md": "x\n",
+        "tasks/6a/notes.md": "x\n",
+        "tasks/42/data.json": "{}\n",
+        "Specs/7B/anything.txt": "x\n",
+      });
+      const r = check(app, base);
+      expectLeak(r, "specs/6a/schema.md: workspace path", "specs/6a/test-plan.md: workspace path",
+        "specs/6a/live-checks.md: workspace path", "tasks/6a/notes.md: workspace path", "tasks/42/data.json: workspace path",
+        "Specs/7B/anything.txt: workspace path");
+      const [app2, base2] = cleanApp();
+      app2.commit({
+        "tasks/queue.py": "QUEUE = []\n",
+        "specs/test_api.py": "def test_api():\n    assert True\n",
+        "tasks/workers/send.py": "def send():\n    pass\n",
+        "specs/v2/test_orders.py": "def test_orders():\n    assert True\n",
+      });
+      expectPass(check(app2, base2));
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "edited copies at our path: scripts/verify.sh and templates/TASK_BRIEF.md with one line changed FAIL; the app's own scripts/verify.sh PASSes",
+    () => {
+      for (const p of ["scripts/verify.sh", "templates/TASK_BRIEF.md"]) {
+        const lines = fwFile(p).toString("utf8").split("\n");
+        const at = lines.findIndex((l) => l.trim().length >= 8);
+        lines[at] = `${lines[at]} # changed`;
+        const [app, base] = cleanApp();
+        app.commit({ [p]: lines.join("\n") });
+        const r = check(app, base);
+        expectLeak(r, `${p}: edited copy of the framework file at this path`);
+        expect(fails(r).some((l) => l.includes("framework file content")), r.out).toBe(false);
+      }
+      const [app, base] = cleanApp();
+      app.commit({ "scripts/verify.sh": "#!/usr/bin/env bash\nset -euo pipefail\nnpm run lint\nnpm test\nnpx tsc --noEmit\n" });
+      expectPass(check(app, base));
+    },
+    TIMEOUT,
+  );
+});
+
 describe("leak-check: W5 fails closed", () => {
   it(
     "W5: git failing on cat-file mid-scan is exit 3 with no PASS",

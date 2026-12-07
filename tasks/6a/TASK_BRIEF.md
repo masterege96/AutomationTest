@@ -40,12 +40,15 @@ work across the two, and adds the check that keeps them apart.
     normalization) equals a framework file of this repo (`roles/`, `rules/`, `.claude*/`, `scripts/`, `templates/`,
     `ORCHESTRATOR.md`, `AGENTS.md`, `CLAUDE.md`), or that holds a framework-only phrase (our roles' `# Role: <name>`
     header, ...). So a customer's own `AGENTS.md`, `CLAUDE.md`, `.claude/`, `scripts/` (e.g. `scripts/verify.sh`) or
-    `templates/` pass, and a copy of ours FAILs. Generic project files (`.nvmrc`, `tsconfig.json`, `package.json`,
+    `templates/` pass, and a copy of ours FAILs. At our own path under `scripts/`, `templates/`, `.claude/`, or as
+    `AGENTS.md`/`CLAUDE.md`, an edited copy FAILs too: at least half (and at least 3) of our file's non-trivial lines
+    (trimmed, 8+ characters, not only braces) are in it. Generic project files (`.nvmrc`, `tsconfig.json`, `package.json`,
     the `next dev` block in `AGENTS.md`) are not framework files (orchestrator decision, 2026-12-07, round 2);
   - a **workspace path**: our note names under `tasks/` or `specs/` at the app's root (`TASK_BRIEF.md`,
-    `lessons.md`, `PLAN.md`, `security-gate.md`, `review.md`, `post-deploy.md`, `threat-model.md`,
-    `decisions/*.md`), or any file there that matches by content or phrase as above; an app's own `tasks/` folder
-    passes;
+    `lessons.md`, `PLAN.md`, `security-gate.md`, `review.md`, `post-deploy.md`, `threat-model.md`, `schema.md`,
+    `test-plan.md`, `live-checks.md`, `decisions/*.md`), any file in a task folder `tasks/<id>/` or `specs/<id>/`
+    (`<id>` matches `^[0-9]+[a-z0-9]*$`), or any file there that matches by content or phrase as above; an app's own
+    `tasks/queue.py` or `specs/test_api.py` passes;
   - a **deny or hash value**: the `deny` and `hash` lines of `scripts/template/checks.txt`, `checks.local.txt` and the
     workspace's own deny list.
   It scans every commit in the range (a file added then deleted stays in history), commit messages, author and
@@ -225,5 +228,23 @@ now has 33 tests and `export-template.test.ts` has 253. eslint is clean.
 - Round 2 (security 4, review 2, 6, 7): GitHub name rules, symlink anywhere on the target path, `GIT_*` location
   variables cleared, the new repo's toplevel checked, identity checked outside any repo, no `sed -i`, global
   excludes ignored. Not done: `git archive` honours the framework's own `.gitattributes` (trusted, our repo).
+
+**Round 3 (security gate at 9d86273, two Medium findings), devops-cicd + qa-test, 2026-12-07.**
+`leak-check.test.ts` now has 35 tests. eslint is clean. AC5 is reworded to match.
+- Workspace notes: `schema.md`, `test-plan.md` and `live-checks.md` are now note names. Any file in a task folder
+  (`tasks/<id>/` or `specs/<id>/`, `<id>` matching `^[0-9]+[a-z0-9]*$`) FAILs. Test: "workspace notes:
+  specs/6a/schema.md, test-plan.md, live-checks.md and tasks/6a/notes.md FAIL; task folders FAIL; an app's own tasks/
+  and specs/ files PASS". That test also checks that `tasks/queue.py`, `specs/test_api.py`, `tasks/workers/` and
+  `specs/v2/` pass.
+- Edited copies at our own path: when an app path equals one of our files' paths (folded) under `scripts/`,
+  `templates/` or `.claude/`, or `AGENTS.md`/`CLAUDE.md`, the file FAILs if at least half of our file's non-trivial
+  lines are in it. Non-trivial means trimmed, 8+ characters, not only braces or punctuation. Test: "edited copies at
+  our path: scripts/verify.sh and templates/TASK_BRIEF.md with one line changed FAIL; the app's own scripts/verify.sh
+  PASSes".
+- **Departure from the request:** the check also needs at least 3 shared lines, and framework files with fewer than
+  3 non-trivial lines are skipped. Otherwise a one-line file of ours, or a common shebang plus `set -euo pipefail`,
+  would FAIL a customer's own script.
+- Limit: an edited copy at another path, and a moved file with heavier edits, are still caught only by the markers
+  (W3.4 known limit). The `next dev` block in `AGENTS.md` and the generic file names are left out, as for the hashes.
 
 ## Blocked (fill in only when BLOCKED)

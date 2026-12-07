@@ -9,8 +9,11 @@
 //     trailing blanks) of any file of ours (roles, rules, .claude*, scripts/, templates/, ORCHESTRATOR.md, AGENTS.md,
 //     CLAUDE.md), and the framework-only phrases (scan.mjs MARKERS plus our roles' `# Role: <name>` header). So a
 //     customer's own CLAUDE.md, .claude/settings.json or scripts/verify.sh passes, and a copy of ours FAILs;
+//   - an edited copy at our own path (scripts/, templates/, .claude/, AGENTS.md, CLAUDE.md): half or more of our
+//     file's non-trivial lines (trimmed, 8+ characters, not only braces), and at least 3, are in the app's file;
 //   - a workspace path: our note names under tasks/ or specs/ at the root (TASK_BRIEF.md, lessons.md, PLAN.md, the
-//     gate files, threat-model.md, decisions/*.md); an app's own tasks/queue.py passes;
+//     gate files, threat-model.md, schema.md, test-plan.md, live-checks.md, decisions/*.md), and anything in a task
+//     folder tasks/<id>/ or specs/<id>/ (<id> like 6a or 42); an app's own tasks/queue.py passes;
 //   - a deny or hash value (scripts/template/checks.txt from this checkout's HEAD, the git-ignored checks.local.txt,
 //     the workspace's own list from --workspace-deny), in blobs, paths, raw commit objects (message, author,
 //     committer, every header), the branch name and the PR title and body (--pr-text);
@@ -41,7 +44,15 @@ const FW_ROOT_FILES = new Set(["orchestrator.md"]);
 const FW_SOURCES = (p) => /^(roles|rules|\.claude-plugin|\.claude|scripts|templates)\//.test(p) || ["ORCHESTRATOR.md", "AGENTS.md", "CLAUDE.md"].includes(p);
 // Workspace paths: our note names under tasks/ or specs/ at the root (an app's own tasks/ folder is fine).
 const WS_DIRS = new Set(["tasks", "specs"]);
-const WS_NAMES = new Set(["task_brief.md", "lessons.md", "security-gate.md", "review.md", "post-deploy.md", "threat-model.md", "plan.md"]);
+const WS_NAMES = new Set(["task_brief.md", "lessons.md", "security-gate.md", "review.md", "post-deploy.md", "threat-model.md", "plan.md",
+  "schema.md", "test-plan.md", "live-checks.md"]);
+const TASK_ID = /^[0-9]+[a-z0-9]*$/; // tasks/<id>/ and specs/<id>/ are task folders: anything in them FAILs
+// An edited copy at our own path (scripts/, templates/, AGENTS.md, CLAUDE.md, .claude/): FAILs when at least half of
+// the framework file's non-trivial lines (trimmed, 8+ characters, not just braces) are in it, and at least MIN_SHARED.
+const SAME_PATH = (p) => /^(scripts|templates|\.claude)\//.test(p) || ["AGENTS.md", "CLAUDE.md"].includes(p);
+const SHARED_RATIO = 0.5, MIN_SHARED = 3;
+const lineSet = (buf) => new Set(buf.toString("latin1").split("\n").map((l) => l.trim())
+  .filter((l) => l.length >= 8 && !/^[\s{}()[\];,]*$/.test(l)));
 // Commit encodings whose bytes keep ASCII letters as ASCII (so the latin1 and UTF-8 views see every value).
 const ENCODINGS = /^(utf-?8|us-?ascii|ascii|iso[-_]?8859-\d{1,2}|latin-?[1-9]|(windows|cp)-?125\d)$/i;
 const LFS_PREFIXES = ["version https://git-lfs.github.com/spec/", "version https://hawser.github.com/spec/"];
@@ -207,7 +218,8 @@ try {
   };
   const isWsPath = (fp) => {
     const segs = fp.split("/"), name = segs.at(-1);
-    return segs.length > 1 && WS_DIRS.has(segs[0]) && (WS_NAMES.has(name) || (segs.at(-2) === "decisions" && name.endsWith(".md")));
+    return segs.length > 1 && WS_DIRS.has(segs[0]) &&
+      (WS_NAMES.has(name) || (segs.at(-2) === "decisions" && name.endsWith(".md")) || (segs.length > 2 && TASK_ID.test(segs[1])));
   };
   const normalized = (buf) => Buffer.from(buf.toString("latin1").replace(/\r\n?/g, "\n").replace(/[ \t\f\v]+$/gm, "").replace(/\n+$/, ""), "latin1");
   const fwHashes = new Set();
@@ -216,6 +228,14 @@ try {
     const data = fwBlobs.get(e.oid), n = normalized(data);
     if (n.length < MIN_HASHED || GENERIC_TEXT.test(n.toString("latin1"))) continue;
     fwHashes.add(sha256(data)).add(sha256(n));
+  }
+  const fwLines = new Map(); // folded path -> the framework file's non-trivial lines
+  for (const [p, e] of fwTree) {
+    if (!SAME_PATH(p) || GENERIC.has(posix.basename(p).toLowerCase())) continue;
+    const data = fwBlobs.get(e.oid);
+    if (GENERIC_TEXT.test(normalized(data).toString("latin1"))) continue;
+    const lines = lineSet(data);
+    if (lines.size >= MIN_SHARED) fwLines.set(foldPath(p), lines);
   }
   // The role header of the framework's own roles (`# Role: security`), not any "# Role: ..." line.
   const roleNames = [...fwTree.keys()].map((p) => /^roles\/([a-z0-9-]+)\.md$/.exec(p)?.[1]).filter((n) => n && n !== "readme");
@@ -333,6 +353,13 @@ try {
       const target = data.toString("utf8");
       const joined = posix.normalize(posix.join(posix.dirname(e.path), target));
       if (target.startsWith("/") || joined === ".." || joined.startsWith("../")) fail(`${where}: symlink out of the tree`);
+    }
+    const ours = e.mode !== "120000" && fwLines.get(foldPath(e.path));
+    if (ours && !kinds.includes("framework file content")) {
+      const mine = lineSet(data ?? git(app, ["cat-file", "blob", e.oid], { max: MAX_BLOB + 1 }));
+      let shared = 0;
+      for (const l of ours) if (mine.has(l)) shared++;
+      if (shared >= MIN_SHARED && shared >= ours.size * SHARED_RATIO) fail(`${where}: edited copy of the framework file at this path`);
     }
     if (posix.basename(e.path).toLowerCase() === ".gitattributes" && e.mode !== "120000" && lfsFilter)
       fail(`${where}: lfs filter in .gitattributes`);
