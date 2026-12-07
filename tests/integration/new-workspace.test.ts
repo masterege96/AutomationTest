@@ -14,12 +14,12 @@ const IDENT = {
 function run(cwd: string, args: string[], env: Record<string, string> = IDENT) {
   const r = spawnSync(BASH, [SCRIPT, ...args], {
     cwd, encoding: "utf8", timeout: 60_000,
-    env: { PATH: process.env.PATH ?? "", HOME: cwd, GIT_CONFIG_NOSYSTEM: "1", ...env } as NodeJS.ProcessEnv,
+    env: { PATH: process.env.PATH ?? "", HOME: cwd, GIT_CONFIG_NOSYSTEM: "1", ...env } as unknown as NodeJS.ProcessEnv,
   });
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
 const git = (cwd: string, ...a: string[]) =>
-  spawnSync("git", a, { cwd, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: cwd } as NodeJS.ProcessEnv }).stdout.trim();
+  spawnSync("git", a, { cwd, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: cwd } as unknown as NodeJS.ProcessEnv }).stdout.trim();
 
 afterAll(() => { for (const d of temps) rmSync(d, { recursive: true, force: true }); });
 
