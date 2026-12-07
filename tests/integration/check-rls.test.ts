@@ -25,7 +25,7 @@ function project(files: Record<string, string>, config?: string): string {
 }
 
 function run(cwd: string, args: string[] = []) {
-  const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: "utf8", env: { PATH: process.env.PATH ?? "" } });
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: "utf8", env: { PATH: process.env.PATH ?? "", NODE_ENV: "test" } });
   return { code: r.status, out: `${r.stdout}${r.stderr}`, lines: `${r.stdout}`.trim().split("\n") };
 }
 
