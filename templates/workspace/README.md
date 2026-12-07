@@ -23,8 +23,25 @@ GitHub repo for it (name `ws-<customer>`) and pushes it; the script creates noth
 
 - The app repo is named only in `WORKSPACE`. The framework's scripts read it from there and nowhere else, so a gate
   result in this workspace can never pass another customer's pull request.
-- Gate files (`security-gate.md`, `review.md`) count only on this repo's `main`, and each names the app repo, the pull
-  request and the exact app commit it checked.
+- Gate files (`security-gate.md`, `review.md`) count only on this repo's `main`, as regular files (a symlink never
+  counts), and each names the app repo, the pull request and the exact app commit it checked. They start like this
+  (`scripts/gate-check.sh --workspace <this repo> --app <app clone> --pr <n>` checks every line):
+
+  ```
+  Result: PASS
+  App-Repo: <owner>/<repo>
+  PR: <number>
+  Head: <the full 40-character commit id of the pull request's head>
+  Workspace: <the customer: line of WORKSPACE>
+
+  <free text>
+  ```
+
+  `Result:` is line 1 (`APPROVE` for `review.md`); the four fields follow in any order, each once, then a blank line.
+  An unknown, repeated or missing field, or one of the four names starting a line further down, fails the gate. A new
+  push to the pull request needs new gate files.
+- `board.sh`, `lessons.sh`, `gate-check.sh` and `verify.sh` take `--workspace <this repo> --app <app clone>`: they
+  read this repo's `main` only and write nothing here.
 - Nothing in this repo is ever copied into the app repo. `scripts/leak-check.mjs` in the framework checks a push
   range for framework files, these notes and the `deny.txt` values; gate-check runs it on every pull request (task
   6a-2) and the runner before every push (6c). Known limit: it catches exact copies of framework files and known

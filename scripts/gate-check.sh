@@ -232,29 +232,7 @@ ws_pr() {
   (unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
     gh api "repos/$WS_APP_REPO/pulls/$PR_ARG" > "$j" 2>/dev/null); rc=$?
   if [ $rc != 0 ]; then ws_bad "could not read the PR from GitHub (gh exit $rc)"; return 1; fi
-  out=$(node - "$j" "$WS_T/pr-text$1" <<'JS'
-const fs = require("fs");
-const [file, textOut] = process.argv.slice(2);
-const no = (why) => { console.log(`ERR ${why}`); process.exit(0); };
-let j;
-try { j = JSON.parse(fs.readFileSync(file, "utf8")); } catch { no("the answer is not JSON"); }
-const get = (path) => path.split(".").reduce((a, k) => (a !== null && typeof a === "object" ? a[k] : undefined), j);
-const str = (path, re) => { const v = get(path); if (typeof v !== "string" || !re.test(v)) no(`${path} is missing or malformed`); return v; };
-const plain = /^[^\x00-\x1f\x7f]{1,255}$/;
-if (!Number.isSafeInteger(get("number"))) no("number is missing or malformed");
-const state = str("state", /^[a-z]+$/);
-const baseRepo = str("base.repo.full_name", /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/);
-const headRepo = get("head.repo") === null ? "-" : str("head.repo.full_name", /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/);
-const head = str("head.sha", /^[0-9a-fA-F]{40}$/).toLowerCase();
-const base = str("base.sha", /^[0-9a-fA-F]{40}$/).toLowerCase();
-const ref = str("head.ref", plain);
-const title = get("title"), body = get("body");
-if (typeof title !== "string") no("title is missing or malformed");
-if (body !== null && typeof body !== "string") no("body is malformed");
-fs.writeFileSync(textOut, `${title}\n\n${body ?? ""}\n`);
-console.log(["OK", get("number"), state, baseRepo, headRepo, head, base, ref].join("\n"));
-JS
-  ) || { ws_bad "could not read the PR's answer (node failed)"; return 1; }
+  out=$(ws_pr_fields "$j" "$WS_T/pr-text$1") || { ws_bad "could not read the PR's answer (the parser failed)"; return 1; }
   { IFS= read -r PR_OK; IFS= read -r PR_NUM; IFS= read -r PR_STATE; IFS= read -r PR_BASE_REPO; IFS= read -r PR_HEAD_REPO
     IFS= read -r PR_HEAD; IFS= read -r PR_BASE; IFS= read -r PR_REF; } <<< "$out"
   if [ "$PR_OK" != OK ]; then ws_bad "GitHub's PR answer can't be used (${out#ERR })"; return 1; fi
@@ -312,7 +290,7 @@ ws_gate() {
   local t rc tmo g want
   FAIL=0
   echo "gate-check (workspace mode) for PR $PR_ARG"
-  for t in node gh; do command -v "$t" >/dev/null 2>&1 || ws_bad "$t not found on PATH (required in workspace mode)"; done
+  for t in $(ws_missing_tools gh); do ws_bad "$t not found on PATH (required in workspace mode)"; done
   [ $FAIL = 0 ] || ws_end
   WS_T=$(mktemp -d) || { ws_bad "could not create a temp dir"; ws_end; }
   trap 'rm -rf -- "$WS_T"' EXIT
@@ -355,8 +333,7 @@ ws_gate() {
   elif ! tmo=$(ws_leak_timeout); then
     ws_bad "leak check: LEAK_CHECK_TIMEOUT is not a number of seconds from 1 to 3600"
   else
-    ws_timeout "$tmo" "$WS_T/leak.out" node "$WS_FW/scripts/leak-check.mjs" "$WS_APP" "$mb..$PR_HEAD" \
-      --branch "$PR_REF" --pr-text "$WS_T/pr-text1" --workspace-deny "$WS_T/deny.txt"; rc=$?
+    ws_leak_check "$tmo" "$WS_T/leak.out" "$mb..$PR_HEAD" "$PR_REF" "$WS_T/deny.txt" "$WS_T/pr-text1"; rc=$?
     case $rc in
       0) echo "  PASS  leak check: the PR's commits, branch, title and body hold nothing of the person's side" ;;
       124) ws_bad "leak check: no result within $tmo s" ;;

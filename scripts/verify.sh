@@ -407,7 +407,7 @@ CLIENT_LEAK=$(grep -rlE 'SUPABASE_SERVICE_ROLE_KEY|service_role' --include='*.ts
 if [ "$WS_MODE" = 1 ]; then
   echo "[leak check]"
   LC_OUT="$LOG_DIR/leak-check.log"; WS_DENY="$LOG_DIR/deny.txt"
-  if ! command -v node >/dev/null 2>&1; then
+  if [ -n "$(ws_missing_tools)" ]; then
     bad "leak check (node not found on PATH)"
   elif [ -z "$MERGE_BASE" ]; then
     bad "leak check (base branch $BASE not found)"
@@ -419,8 +419,7 @@ if [ "$WS_MODE" = 1 ]; then
     bad "leak check (LEAK_CHECK_TIMEOUT is not a number of seconds from 1 to 3600)"
   else
     new_log "$LC_OUT"
-    ws_timeout "$LC_T" "$LC_OUT" node "$WS_FW/scripts/leak-check.mjs" "$WS_APP" "$MERGE_BASE..$(git rev-parse --verify -q HEAD)" \
-      --branch "$BRANCH" --workspace-deny "$WS_DENY"; LC_RC=$?
+    ws_leak_check "$LC_T" "$LC_OUT" "$MERGE_BASE..$(git rev-parse --verify -q HEAD)" "$BRANCH" "$WS_DENY"; LC_RC=$?
     case "$LC_RC" in
       0) ok "leak check: nothing of the person's side on the app branch" ;;
       124) bad "leak check (no result within $LC_T s)" ;;

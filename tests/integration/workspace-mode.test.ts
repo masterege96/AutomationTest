@@ -74,7 +74,7 @@ function git(cwd: string, args: string[], extra: Record<string, string> = {}): s
 function writeFiles(dir: string, files: Record<string, string | null>) {
   for (const [rel, content] of Object.entries(files)) {
     const p = join(dir, rel);
-    rmSync(p, { force: true }); // never write through a symlink left by an earlier step
+    rmSync(p, { force: true, recursive: true }); // never write through a symlink left by an earlier step
     if (content !== null) {
       mkdirSync(dirname(p), { recursive: true });
       writeFileSync(p, content);
@@ -367,7 +367,7 @@ describe("AC3 / W4: --workspace and --app", () => {
       writeFiles(t, {
         "tasks/1/TASK_BRIEF.md": "# Task 1: One\n\n| State | DONE |\n| Owner role | x |\n",
         "tasks/2b/TASK_BRIEF.md": "# Task 2b: Two\n\n| State | NOPE |\n",
-        "tasks/lessons.md": "## L1. A (open)\n## L2. B (fixed)\n",
+        "tasks/lessons.md": "## L1. A (open)\n## L2. B (fixed)\n", // the frozen archive
         "tasks/2b/lessons.md": "## L2b.1. C (open)\n## L2b.x. bad\n",
       });
       for (const s of ["board.sh", "lessons.sh"] as Script[]) {
@@ -519,6 +519,34 @@ describe("AC3 / W4: --workspace and --app", () => {
       for (const unseen of ["Side lesson", "Worktree lesson"]) expect(l.out).not.toContain(unseen);
       expect(status()).toEqual(before);
       for (const d of [FW, ws, a.dir, scratch]) expect(existsSync(join(d, "pwned"))).toBe(false);
+    },
+    TIMEOUT,
+  );
+  it(
+    "W5: board.sh and lessons.sh with git missing from PATH, without the framework's scripts/lib/workspace.sh, or with a workspace main whose tasks/ can't be read: no table, non-zero",
+    () => {
+      const ws = makeWorkspace();
+      const a = makeApp();
+      for (const s of ["board.sh", "lessons.sh"] as Script[]) {
+        const r = run(s, ["--workspace", ws, "--app", a.dir], { path: pathWithout("git") });
+        expect(r.code, r.out).toBe(1);
+        expect(r.out).not.toMatch(/\| Id \||open \(/);
+      }
+      // An exported copy (no scripts/lib/workspace.sh) has no workspace mode: a usage error, never single-repo mode.
+      const bare = join(tmp("ws-bare-"), "scripts");
+      mkdirSync(bare);
+      for (const s of ["board.sh", "lessons.sh"] as Script[]) {
+        cpSync(join(FW, "scripts", s), join(bare, s));
+        const r = run(s, ["--workspace", ws, "--app", a.dir], { scriptPath: join(bare, s), cwd: ROOT });
+        expect(r.code, r.out).toBe(2);
+        expect(r.out).toContain("workspace mode needs the framework's scripts/lib/workspace.sh");
+      }
+      // tasks/ on main is a file, not a folder: nothing to list, and that is said.
+      commit(ws, { "tasks/README.md": null, "tasks/decisions/README.md": null, "tasks/1a/TASK_BRIEF.md": null }, "no tasks dir");
+      commit(ws, { tasks: "not a folder\n" }, "tasks as a file");
+      const r = run("board.sh", ["--workspace", ws, "--app", a.dir]);
+      expect(r.code, r.out).toBe(2);
+      expect(r.out).toContain("board.sh: no tasks/ directory");
     },
     TIMEOUT,
   );

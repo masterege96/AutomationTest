@@ -16,6 +16,10 @@
 #   ws_extract_tasks <dest> <kind>  board|lessons: the briefs or lesson files of workspace main, copied as regular
 #                               files under <dest>/tasks (symlinks and unsafe paths are reported, never followed).
 #   ws_timeout <secs> <out> <cmd...>  runs cmd with stdout+stderr to <out>; 124 when it ran out of time.
+#   ws_leak_check <secs> <out> <range> <branch> <deny file> [<pr-text file>]  the framework's leak-check.mjs on the
+#                               app clone, in time (ws_timeout's exit codes; leak-check's own otherwise).
+#   ws_missing_tools <tool...>  prints node and each given tool that isn't on PATH (W5).
+#   ws_pr_fields <json> <text out>  gate-check's reader of a `gh api .../pulls/<n>` answer (W1.7, W2.7).
 #
 # Workspace layout (templates/workspace/README.md): WORKSPACE at the root of main holds exactly two lines,
 # "customer: <id>" and "app: <owner>/<repo>". The app repo holds no WORKSPACE file. Neither dir is the framework.
@@ -159,18 +163,18 @@ ws_blob() {
   wsg -C "$WS_DIR" cat-file blob "$oid" > "$2" 2>/dev/null || { WS_ERR="can't be read"; return 1; }
 }
 
-# ws_extract_tasks <dest> <board|lessons>: copies tasks/lessons.md, tasks/<dir>/TASK_BRIEF.md (board) or
-# tasks/<dir>/lessons.md (lessons) from workspace main into <dest>/tasks. Prints one "<path>: <problem>" line per
-# entry it refuses (a symlink, a submodule, an unsafe path) and returns 1 if there was one.
+# ws_extract_tasks <dest> <board|lessons>: copies tasks/<dir>/TASK_BRIEF.md (board), or tasks/<dir>/lessons.md and
+# the frozen archive tasks/lessons.md (lessons), from workspace main into <dest>/tasks. Prints one "<path>: <problem>"
+# line per entry it refuses (a symlink, a submodule, an unsafe path) and returns 1 if there was one.
 ws_extract_tasks() {
   local dest=$1 kind=$2 rec meta p mode oid rc=0 want
-  wsg -C "$WS_DIR" cat-file -e "$WS_MAIN:tasks" 2>/dev/null || return 0
+  [ "$(wsg -C "$WS_DIR" cat-file -t "$WS_MAIN:tasks" 2>/dev/null)" = tree ] || return 0  # no tasks/ folder on main
   mkdir -p -- "$dest/tasks" || return 2
   while IFS= read -r -d '' rec; do
     meta=${rec%%$'\t'*}; p=${rec#*$'\t'}; mode=${meta%% *}; oid=${meta##* }
     want=0
     case "$kind:$p" in
-      lessons:tasks/lessons.md) want=1 ;;
+      lessons:tasks/lessons.md) want=1 ;;  # the frozen archive, as lessons.sh reads it
       board:tasks/*/TASK_BRIEF.md|lessons:tasks/*/lessons.md) [[ ${p#tasks/} != */*/* ]] && want=1 ;;
     esac
     [ $want = 1 ] || continue
@@ -208,4 +212,48 @@ ws_leak_timeout() {
   local t=${LEAK_CHECK_TIMEOUT:-600}
   [[ $t =~ ^[1-9][0-9]{0,3}$ ]] && [ "$t" -le 3600 ] || return 1
   printf '%s' "$t"
+}
+
+# ws_leak_check <secs> <out> <base>..<head> <branch> <deny file> [<pr-text file>]
+ws_leak_check() {
+  local secs=$1 out=$2 range=$3 branch=$4 deny=$5 text=${6-}
+  if [ -n "$text" ]; then
+    ws_timeout "$secs" "$out" node "$WS_FW/scripts/leak-check.mjs" "$WS_APP" "$range" --branch "$branch" \
+      --workspace-deny "$deny" --pr-text "$text"
+  else
+    ws_timeout "$secs" "$out" node "$WS_FW/scripts/leak-check.mjs" "$WS_APP" "$range" --branch "$branch" --workspace-deny "$deny"
+  fi
+}
+
+ws_missing_tools() {
+  local t
+  for t in node "$@"; do command -v "$t" >/dev/null 2>&1 || printf '%s\n' "$t"; done
+}
+
+# ws_pr_fields <json file> <text out>: prints OK, number, state, base repo, head repo ("-" when gone), head sha, base
+# sha, head ref (one per line), and writes the title and body to <text out>; or prints "ERR <what>". The JSON is data:
+# it is parsed, checked against fixed patterns and never evaluated.
+ws_pr_fields() {
+  node - "$1" "$2" <<'JS'
+const fs = require("fs");
+const [file, textOut] = process.argv.slice(2);
+const no = (why) => { console.log(`ERR ${why}`); process.exit(0); };
+let j;
+try { j = JSON.parse(fs.readFileSync(file, "utf8")); } catch { no("the answer is not JSON"); }
+const get = (path) => path.split(".").reduce((a, k) => (a !== null && typeof a === "object" ? a[k] : undefined), j);
+const str = (path, re) => { const v = get(path); if (typeof v !== "string" || !re.test(v)) no(`${path} is missing or malformed`); return v; };
+const plain = /^[^\x00-\x1f\x7f]{1,255}$/;
+if (!Number.isSafeInteger(get("number"))) no("number is missing or malformed");
+const state = str("state", /^[a-z]+$/);
+const baseRepo = str("base.repo.full_name", /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/);
+const headRepo = get("head.repo") === null ? "-" : str("head.repo.full_name", /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/);
+const head = str("head.sha", /^[0-9a-fA-F]{40}$/).toLowerCase();
+const base = str("base.sha", /^[0-9a-fA-F]{40}$/).toLowerCase();
+const ref = str("head.ref", plain);
+const title = get("title"), body = get("body");
+if (typeof title !== "string") no("title is missing or malformed");
+if (body !== null && typeof body !== "string") no("body is malformed");
+fs.writeFileSync(textOut, `${title}\n\n${body ?? ""}\n`);
+console.log(["OK", get("number"), state, baseRepo, headRepo, head, base, ref].join("\n"));
+JS
 }
