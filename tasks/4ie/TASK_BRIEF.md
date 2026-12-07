@@ -5,7 +5,7 @@
 | State | DONE (4ie-1 PR 45, 4ie-2 PR 46, 4ie-3 PR 47 merged; template 0.1.1 published as agent-team-framework PR 3) |
 | Owner role | devops-cicd (scripts, workflows, plugin files, README); qa-test (tests under `tests/integration/**`); the orchestrator (role frontmatter text); git-release (template 0.1.1, with the person) |
 | Branch | `fix/4ie-1-followups` (4ie-1), `feat/4ie-2-plugin-skills` (4ie-2), `feat/4ie-3-self-checks` (4ie-3), `chore/4ie-4-template-0.1.1` (4ie-4 record) and `release/template-0.1.1` in `agent-team-framework` |
-| Worktree | `/home/claude/wt-4ie3` (agent machine, 4ie-3) |
+| Worktree | none (removed after the close) |
 | Depends on | 4ia, 4ib-1, 4ib-2, 4ib-3, 4ic, 4id (all merged) |
 
 ## Goal
@@ -68,7 +68,7 @@ the 0.1.1 metadata rules. The source of truth is `tasks/4i/TASK_BRIEF.md` sectio
 
 ### Release (4ie-4)
 
-- [x] **AC-R1:** template 0.1.1 is published by the 4id procedure (AC-G1, G2, G4 again), plus the 0.1.1 metadata rules
+- [x] **AC-R1** (met except security note A, carried as a follow-up; see Handoff 4ie-4)**:** template 0.1.1 is published by the 4id procedure (AC-G1, G2, G4 again), plus the 0.1.1 metadata rules
   in `tasks/4id/live-checks.md`: the release commit message names neither the source repo nor its owner; squash merge
   with an edited message; the person's GitHub e-mail privacy is on; the release PR's commit metadata is scanned
   before merge. Security note A: the dry run checks that `ci` and `drift` still start under the `allow-gate` policy.

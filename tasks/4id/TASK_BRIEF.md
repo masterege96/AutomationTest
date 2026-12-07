@@ -5,7 +5,7 @@
 | State | DONE (template 0.1.0 published, PR 2; AC-G3 (a) and (b) PASS; follow-ups done in 4ie, template 0.1.1 published, PR 3) |
 | Owner role | git-release with the person; devops-cicd for the hash lines in `scripts/template/checks.txt` |
 | Branch | AutomationTest: `chore/4id-template-publish` (PR 42), `chore/4id-template-brief` (PR 43), `chore/4id-dryrun-record` (PR 44); `release/template-<version>` in `agent-team-framework` |
-| Worktree | `/home/claude/wt-4id3` (agent machine, PR 44) |
+| Worktree | none (removed after the close) |
 | Depends on | 4ia, 4ib-1, 4ib-2, 4ib-3, 4ic (all merged) |
 
 ## Goal
@@ -30,7 +30,7 @@ slice come first.
   repo, then checks Settings > Environments and deletes any environment that appeared; git-release records both in
   `tasks/4id/live-checks.md`.
 
-- [x] **AC-G1:** Given the rulesets of AC-G5, When the first export is published, Then the template repo's `main`
+- [x] **AC-G1** (met for the trees; metadata traces accepted by the person, live-checks.md)**:** Given the rulesets of AC-G5, When the first export is published, Then the template repo's `main`
   holds the exported tree of a named AutomationTest commit (version file), with a history that contains no
   AutomationTest commit (`git log` of the template shows only template commits); deny list and shape scan 0 hits over
   every commit's tree and message in the template repo; commit messages carry no `Claude-Session` or other session

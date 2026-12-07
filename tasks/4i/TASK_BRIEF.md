@@ -1408,6 +1408,10 @@ Finding 1 was fixed by the orchestrator in a06d650. The contract entry above is 
   follow-up 6: the person uses no second e-mail, so no local hash line). Records: `tasks/4id/live-checks.md`,
   `tasks/4ie/TASK_BRIEF.md`. The acceptance criteria were checked per slice in each sub-brief and gate file;
   their boxes here are left as written.
+- Open after the close, for a later task (none blocks 4i): security note A (`ci`/`drift` under the `allow-gate`
+  policy, read on the next repo made from the template) and a bootstrap-check line for that policy (4id handoff); the
+  4ie-3 gate follow-ups (listed in `tasks/4ie/TASK_BRIEF.md`); GitHub writes the person's profile name as author of a
+  squash merge (change it before the next release); the license (Q3; default: none); D4 and D5.
 
 ## Blocked (fill in only when BLOCKED)
 
