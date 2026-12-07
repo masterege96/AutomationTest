@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  APP_ID, freshState, goodProtection, REPO, REPO_ID, repo, run, setup, tokenPosts, writes, type Fx, type Run, type State,
+  APP_ID, freshState, goodProtection, onlyTools, REPO, REPO_ID, repo, run, setup, tokenPosts, writes, type Fx, type Run, type State,
 } from "./gate-app-fixture";
 
 const TIMEOUT = 120_000;
@@ -29,8 +29,9 @@ describe.concurrent("onboard-customer.sh", { timeout: TIMEOUT }, () => {
     expect(lastPut(r)).toEqual({
       required_status_checks: { strict: true, checks: [{ context: "merge-gate", app_id: APP_ID }] },
       enforce_admins: true,
-      required_pull_request_reviews: { required_approving_review_count: 0, dismiss_stale_reviews: false, require_code_owner_reviews: false },
+      required_pull_request_reviews: { required_approving_review_count: 0, dismiss_stale_reviews: false, require_code_owner_reviews: false, require_last_push_approval: false },
       restrictions: null, required_linear_history: false, allow_force_pushes: false, allow_deletions: false, required_conversation_resolution: false,
+      lock_branch: false, block_creations: false, allow_fork_syncing: false,
     });
     expect(R.rulesets.map((x) => [x.name, x.target, x.enforcement])).toEqual([["protect-tags", "tag", "active"]]);
     expect(JSON.parse(readFileSync(join(fx.keyDir, "repos.json"), "utf8"))).toEqual({ repos: { [REPO]: { id: REPO_ID } } });
@@ -38,7 +39,7 @@ describe.concurrent("onboard-customer.sh", { timeout: TIMEOUT }, () => {
 
   it("AC2: gh missing -> exit 1, nothing asked or changed", async () => {
     const fx = fresh();
-    const r = await onboard(fx, [REPO], { PATH: `/usr/bin:/bin:${process.execPath.replace(/\/node$/, "")}` });
+    const r = await onboard(fx, [REPO], { PATH: onlyTools(fx, ["bash", "node", "dirname"]) });
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain("gh is not installed");
     expect(r.calls).toEqual([]);
@@ -58,6 +59,7 @@ describe.concurrent("onboard-customer.sh", { timeout: TIMEOUT }, () => {
     add("with another name ('owner/erp'): renamed or moved", (s) => { s.alias["Owner/Erp"] = REPO; }, "Owner/Erp");
     add("GitHub answered HTTP 500", (s) => { s.routes[`GET /repos/${REPO}/contents/`] = { status: 500, body: {} }; });
     add("your GitHub plan is Free", (s) => { s.repos[REPO].private = true; s.user.plan.name = "free"; });
+    add("renamed or moved (GitHub answers with a redirect)", (s) => { s.routes[`GET /repos/${REPO}`] = { status: 301, body: { message: "Moved Permanently" }, who: "person" }; });
     for (const [arg, s, want] of cases) {
       const r = await onboard(fresh(s), [arg]);
       expect(r.code, `${arg}: ${r.out}`).toBe(1);
@@ -87,17 +89,18 @@ describe.concurrent("onboard-customer.sh", { timeout: TIMEOUT }, () => {
     }
   });
 
-  it("P2: the installation also reaching a workspace (on page 2 of 101 repos) -> FAIL, no setting changed, list token revoked", async () => {
+  // ~100 fake gh calls (one node process each): slow on a loaded runner, so this test has its own, longer limits
+  it("P2: the installation also reaching a workspace (on page 2 of 101 repos) -> FAIL, no setting changed, list token revoked", { timeout: 300_000 }, async () => {
     const s = freshState();
     for (let i = 0; i < 100; i++) s.installation!.repos.push(`owner/app${i}`);
     s.repos["owner/app99"] = repo("owner/app99", { id: 99, root: [{ name: "WORKSPACE", type: "file" }] });
-    const r = await onboard(fresh(s));
+    const r = await run(fresh(s), "onboard-customer.sh", [REPO], {}, undefined, 280_000);
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain("also reaches owner/app99 is a workspace repo");
     expect(r.calls.some((c) => c.url === "/installation/repositories?per_page=100&page=2")).toBe(true);
     expect(settingWrites(r)).toEqual([]);
     expect(tokenPosts(r).map((c) => c.body)).toEqual([{ permissions: { metadata: "read" } }]);
-    expect(Object.values(r.state.tokens).map((t) => t.revoked)).toEqual([true]);
+    expect(Object.values(r.state.tokens).map((t) => t.revoked), r.out).toEqual([true]);
   });
 
   it("P3: Actions settings already right -> no PUT; wrong -> exactly one PUT with read and false", async () => {
@@ -218,6 +221,16 @@ describe.concurrent("onboard-customer.sh", { timeout: TIMEOUT }, () => {
     const r = await onboard(fresh(s));
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("could not add a tag ruleset (HTTP 403); tags stay unprotected");
+  });
+
+  it("AC2: a private repo when gh shows no plan -> onboarding goes on; a Free plan's 403 on the protection PUT stops with the Pro hint", async () => {
+    const s = freshState(); s.repos[REPO].private = true; delete (s.user as { plan?: unknown }).plan;
+    let r = await onboard(fresh(s));
+    expect(r.code, r.out).toBe(0);
+    s.routes[`PUT /repos/${REPO}/branches/main/protection`] = { status: 403, body: { message: "Upgrade to GitHub Pro" } };
+    r = await onboard(fresh(s));
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("a private repo needs GitHub Pro");
   });
 
   it("U2: the recorded id differs from GitHub's (re-created or renamed) -> FAIL, zero writes", async () => {

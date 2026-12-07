@@ -1,7 +1,7 @@
 // Task 6b: `scripts/gate-app.sh report` (AC4, AC5), the only writer of the merge-gate check, and threat model rows
 // R1-R6 and T5 (specs/6b/threat-model.md). Each `it` starts with its row. `report` runs the framework checkout's own
 // scripts/gate-check.sh; here that checkout is the fixture's sample framework, whose gate-check.sh is a fake that prints
-// what FAKE_GATE says (gate-app-fixture.ts). Fake GitHub on 127.0.0.1, throwaway key, no network.
+// what GATE_TEST_GATE says (gate-app-fixture.ts). Fake GitHub on 127.0.0.1, throwaway key, no network.
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -54,20 +54,20 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
 
   it("R1: gate-check exiting 0 with a FAIL last line, exiting 1 or 2, timing out, or reading another head -> failure, never success", async () => {
     for (const [mode, extra] of [["pass-wrong-line", {}], ["fail", {}], ["usage", {}], ["sleep", { GATE_CHECK_TIMEOUT: "2" }], ["other-head", {}]] as const) {
-      const r = await report(setup(ready()), {}, { FAKE_GATE: mode, ...extra });
+      const r = await report(setup(ready()), {}, { GATE_TEST_GATE: mode, ...extra });
       expect(r.code, `${mode}: ${r.out}`).toBe(1);
       expect(posted(r), mode).toEqual(["failure"]);
     }
   });
 
   it("R1: the caller says pass while gate-check FAILs -> failure", async () => {
-    const r = await report(setup(ready()), { verdict: "pass" }, { FAKE_GATE: "fail" });
+    const r = await report(setup(ready()), { verdict: "pass" }, { GATE_TEST_GATE: "fail" });
     expect(posted(r)).toEqual(["failure"]);
     expect(r.out).toContain("gate-check exited 1");
   });
 
   it("R2: the PR's head changes between gate-check and the POST -> nothing posted, exit 1, 'run the gate again'", async () => {
-    const r = await report(setup(ready()), {}, { FAKE_GATE: "mutate", FAKE_GATE_PATCH: JSON.stringify({ "pull.7": pull(7, OTHER) }) });
+    const r = await report(setup(ready()), {}, { GATE_TEST_GATE: "mutate", GATE_TEST_GATE_PATCH: JSON.stringify({ "pull.7": pull(7, OTHER) }) });
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain("run the gate again");
     expect(posted(r)).toEqual([]);
@@ -79,9 +79,16 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
       expect(r.code, r.out).toBe(2);
       expect(r.calls).toEqual([]);
     }
-    const r = await report(setup(ready()), { head: OTHER }, { FAKE_GATE_HEAD: OTHER });
+    const r = await report(setup(ready()), { head: OTHER }, { GATE_TEST_GATE_HEAD: OTHER });
     expect(r.code, r.out).toBe(1);
     expect(posted(r)).toEqual([]);
+  });
+
+  it("R2: gate-check PASSed on another head sharing the first 12 characters -> no success (all 40 are compared)", async () => {
+    const r = await report(setup(ready()), {}, { GATE_TEST_GATE: "other-head" });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("gate-check did not check this head");
+    expect(posted(r)).not.toContain("success");
   });
 
   it("R2: a closed PR, or one whose head is in a fork -> nothing posted", async () => {
@@ -118,7 +125,7 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
 
   it("R4: two reports started together: one posts, the other exits 1", async () => {
     const fx = setup(ready());
-    const first = report(fx, {}, { FAKE_GATE: "slow" });
+    const first = report(fx, {}, { GATE_TEST_GATE: "slow" });
     await new Promise((ok) => setTimeout(ok, 1500));
     const second = await report(fx);
     const one = await first;
@@ -135,13 +142,14 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
     expect(r.out).toContain("a newer merge-gate check run (id 999999)");
   });
 
-  it("R5: a symlinked, FIFO or 70 KB summary -> exit 2; JSON-looking text is sent as data, the conclusion unchanged", async () => {
+  it("R5: a symlinked, FIFO, empty or 70 KB summary -> exit 2 before gate-check; JSON-looking text is sent as data, the conclusion unchanged", async () => {
     const fx = setup(ready());
     const real = summary(fx);
     symlinkSync(real, join(fx.tmp, "link.md"));
     spawnSync("mkfifo", [join(fx.tmp, "fifo")]);
     writeFileSync(join(fx.tmp, "big.md"), "x".repeat(70_000));
-    for (const f of ["link.md", "fifo", "big.md"]) {
+    writeFileSync(join(fx.tmp, "empty.md"), "");
+    for (const f of ["link.md", "fifo", "big.md", "empty.md"]) {
       const r = await report(fx, { file: join(fx.tmp, f) });
       expect(r.code, `${f}: ${r.out}`).toBe(2);
       expect(r.calls).toEqual([]);

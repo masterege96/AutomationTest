@@ -4,7 +4,7 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { APP_ID, freshState, git, MARK, PEM, PEM_LINE, readCalls, run, setup, VALID_CODE, type Fx, type Run, type State } from "./gate-app-fixture";
+import { APP_ID, fakeWindows, freshState, git, MY_SID, MARK, PEM, PEM_LINE, readCalls, run, setup, VALID_CODE, type Fx, type Run, type State } from "./gate-app-fixture";
 
 const TIMEOUT = 120_000;
 const fresh = (s: State = freshState()) => setup(s, { key: false, record: false, repos: {} });
@@ -86,19 +86,26 @@ describe.concurrent("gate-app.sh create", { timeout: TIMEOUT }, () => {
     expect(existsSync(join(fx.tmp, "realdir", "key.pem"))).toBe(false);
   });
 
-  it("K3: on Windows (OSTYPE msys) create limits the key with icacls /inheritance:r /grant:r <user>:F, then checks it", async () => {
+  it("K3: on Windows create grants *<SID>:F with icacls, writes app.json before the check, and a failed check is recovered by a rerun", async () => {
     const fx = fresh();
-    const ilog = join(fx.tmp, "icacls.log");
-    writeFileSync(join(fx.bin, "icacls"), `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> '${ilog}'\n` +
-      `case "$*" in *"/grant:r"*) echo "processed file: $1"; echo "Successfully processed 1 files; Failed processing 0 files" ;;\n` +
-      `*) printf '%s tester:(F)\\n\\nSuccessfully processed 1 files; Failed processing 0 files\\n' "$1" ;; esac\n`);
-    chmodSync(join(fx.bin, "icacls"), 0o755);
     writeFileSync(join(fx.bin, "rundll32"), `#!/usr/bin/env bash\n[ "$1" = url.dll,FileProtocolHandler ] && exec "$(dirname "$0")/xdg-open" "$2"\n`);
     chmodSync(join(fx.bin, "rundll32"), 0o755);
-    const r = await create(fx, { OSTYPE: "msys", USERNAME: "tester" });
-    expect(r.code, r.out).toBe(0);
-    expect(readFileSync(ilog, "utf8").split("\n").filter(Boolean)).toEqual([`${fx.key} /inheritance:r /grant:r tester:F`, fx.key]);
-    expect(r.out).toContain("key file: only you can read it (icacls)");
+    const w = fakeWindows(fx, { sddl: "D:AI(A;ID;FA;;;BU)", grant_exit: 5 });
+    const r = await create(fx, w.env);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("could not limit the key file to you (icacls exited 5)");
+    expect(r.out).toContain(`MSYS_NO_PATHCONV=1 icacls "$(cygpath -w '${fx.key}')" /inheritance:r /grant:r "*${MY_SID}:F"`);
+    expect(readFileSync(fx.key, "utf8")).toBe(PEM);
+    expect(existsSync(join(fx.keyDir, "app.json"))).toBe(true);
+    w.set({ grant_exit: 0 });
+    const again = await create(fx, w.env);
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toContain("already exists and its key works; nothing changed");
+    expect(again.out).toContain("key file: only you can read it (icacls, by SID)");
+    expect(opened(again)).toEqual([]);
+    const log = readFileSync(join(w.dir, "icacls.log"), "utf8").split("\n").filter(Boolean);
+    expect(log[0]).toBe(`${fx.key} /inheritance:r /grant:r *${MY_SID}:F`);
+    expect(log.slice(1).map((l) => l.replace(/ \S+acl\.txt$/, " <tmp>"))).toEqual([`${fx.key} /inheritance:r /grant:r *${MY_SID}:F`, `${fx.key} /save <tmp>`]);
   });
 
   it("K4: under bash -x, create exits 2 before anything; a normal run leaves the PEM nowhere but the key file", async () => {
@@ -118,7 +125,7 @@ describe.concurrent("gate-app.sh create", { timeout: TIMEOUT }, () => {
       { query: `code=${VALID_CODE}&state=STATE`, host: "evil.test" }, { query: `code=${VALID_CODE}&state=STATE`, host: "localhost:PORT" },
       { query: "code=not-hex-code-zzzzzzzzzzzz&state=STATE" }, { query: `code=${VALID_CODE}&state=STATE` }, { query: `code=${VALID_CODE}&state=STATE` },
     ];
-    const r = await create(fx, { STUB_BROWSER: JSON.stringify(plan) });
+    const r = await create(fx, { GATE_TEST_BROWSER: JSON.stringify(plan) });
     expect(r.code, r.out).toBe(0);
     const answers = () => readCalls(fx).filter((c) => c.browser !== undefined);
     for (let i = 0; i < 100 && answers().length < 7; i++) await new Promise((ok) => setTimeout(ok, 100)); // the browser outlives the script
@@ -130,7 +137,7 @@ describe.concurrent("gate-app.sh create", { timeout: TIMEOUT }, () => {
 
   it("M1: no valid callback in time -> exit 1, no conversion, no key", async () => {
     const fx = fresh();
-    const r = await create(fx, { STUB_BROWSER: JSON.stringify([{ query: `code=${VALID_CODE}&state=bad` }]), GATE_CREATE_WAIT: "3" });
+    const r = await create(fx, { GATE_TEST_BROWSER: JSON.stringify([{ query: `code=${VALID_CODE}&state=bad` }]), GATE_CREATE_WAIT: "3" });
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain("no answer from GitHub within 3 s");
     expect(conversions(r)).toEqual([]);

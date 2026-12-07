@@ -23,6 +23,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { createPrivateKey, randomBytes, sign } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
+import { tmpdir as os_tmp } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { esc } from "./scan.mjs";
@@ -82,6 +84,24 @@ function apiBase() {
 }
 const shownPath = (p) => esc(p.split("?")[0]);
 
+// send: one request on a new connection (agent: false). A kept-alive socket that the server closed while idle (a long
+// gate-check, many gh calls) would otherwise fail the next call (UND_ERR_SOCKET), a revoke included. Redirects are
+// never followed (a 3xx is just a status not in ok). The whole exchange has the TIMEOUT limit.
+function send(method, url, headers, body) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const mod = u.protocol === "https:" ? https : http;
+    const req = mod.request(u, { method, headers: body === undefined ? headers : { ...headers, "content-length": Buffer.byteLength(body) }, agent: false }, (res) => {
+      let text = "";
+      res.setEncoding("utf8").on("data", (d) => { text += d; }).on("end", () => { clearTimeout(t); resolve({ res: { status: res.statusCode, headers: res.headers }, text }); })
+        .on("error", (e) => { clearTimeout(t); reject(e); });
+    });
+    const t = setTimeout(() => { req.destroy(Object.assign(new Error("timeout"), { code: "TIMEOUT" })); }, TIMEOUT * 1000);
+    req.on("error", (e) => { clearTimeout(t); reject(e); });
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
 // api(method, path, {auth, body, ok, allow404, codes}): one HTTPS call, the answer parsed and checked. auth is the
 // whole Authorization value (in memory only). Any status not in ok (or an allowed 404), a timeout, a redirect,
 // non-JSON or X-RateLimit-Remaining: 0 stops the run; the message never holds the answer's body.
@@ -92,15 +112,11 @@ async function api(method, p, { auth, body, ok: okCodes = [200], allow404 = fals
   if (body !== undefined) headers["content-type"] = "application/json";
   let res, text;
   try {
-    res = await fetch(API + p, {
-      method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: "error",
-      signal: AbortSignal.timeout(TIMEOUT * 1000),
-    });
-    text = await res.text();
+    ({ res, text } = await send(method, API + p, headers, body === undefined ? undefined : JSON.stringify(body)));
   } catch (e) {
-    stop(`${method} ${shownPath(p)}: ${e && e.name === "TimeoutError" ? `no answer within ${TIMEOUT} s` : "no answer from GitHub"}`);
+    stop(`${method} ${shownPath(p)}: ${e && e.code === "TIMEOUT" ? `no answer within ${TIMEOUT} s` : `no answer from GitHub (${esc((e && e.code) || "network error")})`}`);
   }
-  if (res.headers.get("x-ratelimit-remaining") === "0") stop(`${method} ${shownPath(p)}: GitHub's rate limit is used up; try again later`);
+  if (res.headers["x-ratelimit-remaining"] === "0") stop(`${method} ${shownPath(p)}: GitHub's rate limit is used up; try again later`);
   if (codes[res.status]) stop(codes[res.status]);
   if (allow404 && res.status === 404) return { status: 404, json: null, headers: res.headers };
   if (!okCodes.includes(res.status)) stop(`${method} ${shownPath(p)}: GitHub answered HTTP ${res.status}`);
@@ -211,35 +227,53 @@ function keyPlace(key, keySet, create) {
   return { key, dir };
 }
 
-// icacls (Windows): every ACE of the file is the person, SYSTEM or Administrators; anything else, or an answer that
-// can't be read, FAILs (K3).
-export function aclProblem(out, file, user) {
-  const lines = String(out).split(/\r?\n/).filter((l) => l.trim() !== "");
-  const end = lines.findIndex((l) => /^Successfully processed [0-9]+ files; Failed processing 0 files$/.test(l.trim()));
-  if (end < 1) return "icacls' answer can't be read";
-  const aces = lines.slice(0, end);
-  if (!aces[0].toLowerCase().startsWith(file.toLowerCase())) return "icacls' answer is not about the key file";
-  aces[0] = aces[0].slice(file.length);
-  const me = String(user).toLowerCase();
-  for (const a of aces) {
-    const m = /^\s*(.+?):((?:\([A-Za-z,]+\))+)\s*$/.exec(a);
-    if (!m) return "icacls' answer can't be read";
-    const who = m[1].trim().toLowerCase();
-    if (/\(DENY\)/i.test(m[2])) continue;
-    if (who === "nt authority\\system" || who === "builtin\\administrators" || who === me || who.endsWith(`\\${me}`)) continue;
-    return `the key file can be read by ${m[1].trim()}`;
+// Windows (K3, threat model 13): language-independent. The person's SID comes from `whoami /user /fo csv /nh`; the key
+// is limited with `icacls <file> /inheritance:r /grant:r *<SID>:F`; the check reads the DACL as SDDL (`icacls <file>
+// /save <tmp>`): protected, and every allow ACE is that SID, SYSTEM (SY) or Administrators (BA). Only exit codes and the
+// SDDL are read, never localized text or a user name (the same name can exist in another domain). whoami and icacls
+// are run from %SystemRoot%\System32 by full path: Git Bash's own whoami would shadow Windows' on PATH.
+const sys32 = (exe) => {
+  const root = process.env.SYSTEMROOT || process.env.SystemRoot || "";
+  if (!root) stop("SYSTEMROOT is not set: can't find whoami and icacls");
+  return path.join(root, "System32", exe);
+};
+const SID_RE = /^S-1-[0-9]+(-[0-9]+){1,14}$/;
+function winRun(exe, args) {
+  const r = spawnSync(sys32(exe), args, { encoding: "utf8", windowsHide: true, timeout: 60_000 });
+  if (r.error) stop(`${exe} could not run: can't check who may read the key file`);
+  return r;
+}
+export function sidFromWhoami(out) { // "<domain>\<user>","<SID>"
+  const m = /,"?(S-1-[0-9-]+)"?\s*$/.exec(String(out).trim());
+  return m && SID_RE.test(m[1]) ? m[1] : "";
+}
+function mySid() {
+  const r = winRun("whoami.exe", ["/user", "/fo", "csv", "/nh"]);
+  const sid = r.status === 0 ? sidFromWhoami(r.stdout) : "";
+  if (!sid) stop("can't read your Windows account's SID (whoami /user)", 1, "in Git Bash run: MSYS_NO_PATHCONV=1 /c/Windows/System32/whoami.exe /user /fo csv /nh");
+  return sid;
+}
+// sddlProblem(sddl, sid): "" when the DACL is protected and allows only <sid>, SY and BA
+export function sddlProblem(sddl, sid) {
+  const m = /(?:^|[^A-Z])D:([A-Z]*)((?:\([^()]*\))+)/.exec(String(sddl));
+  if (!m) return "the key file's access list can't be read";
+  if (!m[1].includes("P")) return "the key file inherits access from its folder";
+  const ok = new Set([sid, "SY", "BA", "S-1-5-18", "S-1-5-32-544"]);
+  for (const ace of m[2].slice(1, -1).split(")(")) {
+    const f = ace.split(";");
+    if (f.length !== 6) return "the key file's access list can't be read";
+    if (f[0] === "D" || f[0] === "OD") continue; // a deny entry only narrows access
+    if (f[0] !== "A" && f[0] !== "OA") return "the key file's access list has an entry it can't judge";
+    if (!ok.has(f[5])) return `the key file can be read by ${f[5]}`;
   }
   return "";
 }
-function winUser() {
-  const u = process.env.USERNAME || "";
-  if (!/^[^\\/:*?"<>|\x00-\x1f]{1,104}$/.test(u)) stop("USERNAME is not set: can't check the key file's owner-only access");
-  return u;
-}
-function icacls(args) {
-  const r = spawnSync("icacls", args, { encoding: "utf8", windowsHide: true, timeout: 60_000 });
-  if (r.error) stop("icacls is not available: can't check who may read the key file", 1, "run this in Git Bash on Windows, where icacls is part of Windows");
-  return r;
+const aclHint = (key, sid) => `in Git Bash run: MSYS_NO_PATHCONV=1 icacls "$(cygpath -w '${key}')" /inheritance:r /grant:r "*${sid || "<your SID from: MSYS_NO_PATHCONV=1 /c/Windows/System32/whoami.exe /user>"}:F"   then try again`;
+function limitKey({ key }, os) { // owner-only: icacls on Windows, chmod 600 elsewhere
+  if (os !== "windows") { fs.chmodSync(key, 0o600); return; }
+  const sid = mySid();
+  const r = winRun("icacls.exe", [key, "/inheritance:r", "/grant:r", `*${sid}:F`]);
+  if (r.status !== 0) stop("could not limit the key file to you (icacls exited " + r.status + ")", 1, aclHint(key, sid));
 }
 // keyFile(place, os): the key file exists, is a regular file and only the person can read it (K3)
 function keyFile({ key }, os) {
@@ -247,10 +281,17 @@ function keyFile({ key }, os) {
   try { st = fs.lstatSync(key); } catch { stop(`no key file at ${key}`, 1, "run: bash scripts/gate-app.sh create   (or set GATE_APP_KEY_FILE to where your key is)"); }
   if (!st.isFile()) stop("the key file is not a regular file (a symlink, folder or device is refused)");
   if (os === "windows") {
-    const r = icacls([key]);
-    const bad = r.status !== 0 ? "icacls failed" : aclProblem(r.stdout, key, winUser());
-    if (bad) stop(`${bad}: the key must be readable by you only`, 1, `in Git Bash run: icacls "$(cygpath -w '${key}')" /inheritance:r /grant:r "%USERNAME%:F"   then try again`);
-    say("   key file: only you can read it (icacls)");
+    const sid = mySid();
+    const tmp = fs.mkdtempSync(path.join(os_tmp(), "gate-app-acl-"));
+    try {
+      const out = path.join(tmp, "acl.txt");
+      const r = winRun("icacls.exe", [key, "/save", out]);
+      let sddl = "";
+      if (r.status === 0) { try { sddl = fs.readFileSync(out).toString("utf16le").replace(/^﻿/, ""); } catch { sddl = ""; } }
+      const bad = r.status !== 0 ? `icacls /save exited ${r.status}` : sddlProblem(sddl, sid);
+      if (bad) stop(`${bad}: the key must be readable by you only`, 1, aclHint(key, sid));
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    say("   key file: only you can read it (icacls, by SID)");
   } else {
     if ((st.mode & 0o777) !== 0o600) stop(`the key file's mode is ${(st.mode & 0o777).toString(8)}, not 600`, 1, `run: chmod 600 '${key}'`);
     if (typeof process.getuid === "function" && st.uid !== process.getuid()) stop("the key file belongs to another user");
@@ -343,7 +384,7 @@ export function tokenProblem(j, kind, repoId, repoName, now = Date.now()) {
 }
 async function revoke(tok) {
   try { await api("DELETE", "/installation/token", { auth: `token ${tok}`, ok: [204] }); }
-  catch { say("   note: a token could not be revoked; it expires within an hour"); }
+  catch (e) { say(`   note: a token could not be revoked (${e.message}); it expires within an hour`); }
 }
 // mint(jwt, installation id, kind, repo id, repo name): explicit repository_ids and permissions (T1), the answer
 // checked and the token revoked on any mismatch (T2, T3).
@@ -432,6 +473,7 @@ async function create(o) {
   const recThere = fs.existsSync(recFile) || (() => { try { fs.lstatSync(recFile); return true; } catch { return false; } })();
   // M6: a second run verifies and changes nothing; half a setup is never "make a new one"
   if (keySt && recThere) {
+    if (keySt.isFile()) limitKey(place, o.os); // a rerun after a failed check (K3) tightens the key again, then checks
     keyFile(place, o.os);
     const rec = appRecord(place.dir, true);
     await checkApp(makeJwt(rec.id, place.key), rec);
@@ -464,12 +506,10 @@ async function create(o) {
   process.umask(0o077);
   try { writeFileOnce(place.key, pem); } catch (e) { drop(`could not write the key file (${esc(e.code)})`); }
   pem = "";
-  if (o.os === "windows") {
-    const r = icacls([place.key, "/inheritance:r", "/grant:r", `${winUser()}:F`]);
-    if (r.status !== 0) stop("could not limit the key file to you (icacls)", 1, `in Git Bash run: icacls "$(cygpath -w '${place.key}')" /inheritance:r /grant:r "%USERNAME%:F"`);
-  }
-  keyFile(place, o.os);
+  // the record right after the key, before the access check: if the check fails, a rerun finds both and recovers (M6)
   writeFileOnce(recFile, `${JSON.stringify({ id, slug, owner: owner.login }, null, 2)}\n`);
+  limitKey(place, o.os);
+  keyFile(place, o.os);
   say(`gate-app: App ${slug} (id ${id}) made; its key is in ${place.key} (never printed)`);
   say(`   Next: install it on your customer app repos only: https://github.com/apps/${slug}/installations/new  ('Only select repositories')`);
   return 0;
@@ -517,7 +557,7 @@ function workspaceLines(ws) { // the WORKSPACE file of the workspace's main, a r
   return { customer, app };
 }
 // runGate: the 6a gate-check in workspace mode, as a child of this process, in time. PASS only when it exits 0, its
-// last line is exactly "gate-check: PASS" and the head it read is <head> (R1, R2).
+// last line is exactly "gate-check: PASS" and the head it read is <head>, all 40 characters (R1, R2, threat model 13).
 function runGate(o, ws, app, pr, head) {
   const limit = secs("GATE_CHECK_TIMEOUT", 1800, 7200);
   const script = path.join(FW, "scripts", "gate-check.sh").split(path.sep).join("/");
@@ -529,18 +569,23 @@ function runGate(o, ws, app, pr, head) {
     const add = (d) => { if (out.length < 1_000_000) out += d; };
     c.stdout.setEncoding("utf8").on("data", add);
     c.stderr.setEncoding("utf8").on("data", add);
-    const t = setTimeout(() => { timedOut = true; try { process.kill(-c.pid, "SIGKILL"); } catch { c.kill("SIGKILL"); } }, limit * 1000);
+    const t = setTimeout(() => {
+      timedOut = true;
+      // the whole tree: gate-check's own children (git, gh, leak-check) too
+      if (process.platform === "win32") spawnSync(sys32("taskkill.exe"), ["/pid", String(c.pid), "/T", "/F"], { windowsHide: true });
+      else { try { process.kill(-c.pid, "SIGKILL"); } catch { c.kill("SIGKILL"); } }
+    }, limit * 1000);
     c.on("error", () => { clearTimeout(t); resolve({ pass: false, why: "gate-check could not run", out }); });
     c.on("close", (code) => {
       clearTimeout(t);
       const lines = out.split(/\r?\n/).filter((l) => l.trim() !== "");
       const last = lines[lines.length - 1] || "";
-      const read = lines.map((l) => /^ {2}PASS {2}PR read from GitHub: .* head ([0-9a-f]{12})$/.exec(l)).filter(Boolean);
+      const read = lines.map((l) => /^ {2}PASS {2}PR read from GitHub: .* head ([0-9a-f]{40})$/.exec(l)).filter(Boolean);
       let why = "";
       if (timedOut) why = `gate-check gave no result within ${limit} s`;
       else if (code !== 0) why = `gate-check exited ${code}`;
       else if (last !== "gate-check: PASS") why = "gate-check's last line is not 'gate-check: PASS'";
-      else if (read.length !== 1 || read[0][1] !== head.slice(0, 12)) why = "gate-check did not check this head";
+      else if (read.length !== 1 || read[0][1] !== head) why = "gate-check did not check this head";
       resolve({ pass: !why, why, out });
     });
   });
@@ -572,6 +617,7 @@ async function report(o, a) {
   try { st = fs.lstatSync(summaryFile); } catch { stop("report: the summary file doesn't exist", 2); }
   if (!st.isFile()) stop("report: the summary file is not a regular file (a symlink, FIFO or device is refused)", 2);
   if (st.size > 60000) stop("report: the summary file is larger than 60000 bytes", 2);
+  if (st.size === 0) stop("report: the summary file is empty", 2);
   const summary = fs.readFileSync(summaryFile, "utf8");
   for (const d of [fl["--workspace"], fl["--app"]]) if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) stop("report: --workspace and --app must be folders", 2);
   const wsInfo = workspaceLines(fl["--workspace"]);
@@ -670,11 +716,13 @@ export function wantedProtection(cur, appId) {
     required_pull_request_reviews: {
       required_approving_review_count: rv && Number.isInteger(rv.required_approving_review_count) ? rv.required_approving_review_count : 0,
       dismiss_stale_reviews: !!(rv && rv.dismiss_stale_reviews), require_code_owner_reviews: !!(rv && rv.require_code_owner_reviews),
-    }, // no bypass_pull_request_allowances: the PUT replaces the whole protection, so any bypass list is dropped
+      require_last_push_approval: !!(rv && rv.require_last_push_approval),
+    }, // no bypass_pull_request_allowances (nor dismissal_restrictions, organization repos only): the PUT replaces the whole protection, so any bypass list is dropped
     restrictions: null,
     required_linear_history: en("required_linear_history"),
     allow_force_pushes: false, allow_deletions: false,
     required_conversation_resolution: en("required_conversation_resolution"),
+    lock_branch: en("lock_branch"), block_creations: en("block_creations"), allow_fork_syncing: en("allow_fork_syncing"),
   };
 }
 export function protectionProblem(cur, appId) {
@@ -707,7 +755,10 @@ async function onboard(o, a) {
   // P1: the right repo
   const me = ghLogin();
   if (me.login !== rec.owner) stop(`gh is signed in as ${me.login}, but the App belongs to ${rec.owner}`, 1, `run: gh auth login   (as ${rec.owner})`);
-  const { json: r } = gh("GET", `/repos/${repo}`);
+  const got = gh("GET", `/repos/${repo}`, { soft: true });
+  if (got.status === 301 || got.status === 302 || got.status === 307) stop(`${repo} was renamed or moved (GitHub answers with a redirect)`, 1, "use the repo's current name");
+  if (got.status < 200 || got.status > 299 || !got.json) stop(`gh api GET /repos/${repo}: GitHub answered HTTP ${got.status}`);
+  const r = got.json;
   if (typeof r.full_name !== "string" || r.full_name !== repo) stop(`GitHub answers for ${repo} with another name ('${esc(r.full_name)}'): renamed or moved`, 1, "use the repo's current name");
   if (!isId(r.id)) stop("the repo answer has no valid id");
   if (!r.owner || r.owner.type !== "User") stop(`${repo} is owned by an organization; only repos under your own account are onboarded`);
@@ -716,7 +767,9 @@ async function onboard(o, a) {
   if (r.archived !== false) stop(`${repo} is archived`);
   if (!r.permissions || r.permissions.admin !== true) stop(`your gh login has no admin rights on ${repo}`);
   if (!isRef(r.default_branch)) stop("the repo's default branch can't be read");
-  if (r.private === true && !(me.plan && typeof me.plan.name === "string" && me.plan.name !== "free"))
+  // a private repo is refused only when the plan says free (as setup-repo.sh). A plan gh can't see is no reason to stop:
+  // then the protection PUT itself fails on a Free plan, and that answer names GitHub Pro (below).
+  if (r.private === true && me.plan && me.plan.name === "free")
     stop(`${repo} is private and your GitHub plan is Free: branch protection needs GitHub Pro for private repos`, 1, "make the repo public or upgrade to Pro, then run this again");
   const fwName = frameworkRepo();
   const rp = rootProblem(repo, fwName);
@@ -790,7 +843,9 @@ async function onboard(o, a) {
   if (!bad) ok(`${r.default_branch}: PR, up to date, merge-gate from App ${rec.id} only, admins included, no force push or deletion`);
   else {
     if (!DRY) {
-      gh("PUT", pp, { input: wantedProtection(cur, rec.id) });
+      const put = gh("PUT", pp, { input: wantedProtection(cur, rec.id), soft: true });
+      if (put.status === 403) stop(`GitHub refused branch protection on ${repo} (HTTP 403)`, 1, "a private repo needs GitHub Pro: make it public or upgrade, then run this again");
+      if (put.status < 200 || put.status > 299) stop(`gh api PUT ${shownPath(pp)}: GitHub answered HTTP ${put.status}`);
       const back = gh("GET", pp, { allow404: true }).json;
       const still = protectionProblem(back, rec.id);
       if (still) stop(`the protection GitHub shows after the change is not right (${still})`, 1, "check Settings > Branches by hand");

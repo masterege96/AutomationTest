@@ -44,6 +44,21 @@ HERE=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
 # K1, K5: the key's path, then the variable is gone before any child process starts
 if [ -n "${GATE_APP_KEY_FILE+x}" ]; then KEY_SET=1; KEY=$GATE_APP_KEY_FILE
 else KEY_SET=0; KEY="${HOME:?HOME is not set}/.gate-app/key.pem"; fi
-unset GATE_APP_KEY_FILE NODE_OPTIONS NODE_DEBUG NODE_EXTRA_CA_CERTS_DEBUG
 case "${OSTYPE:-}" in msys*|cygwin*) OS=windows ;; *) OS=posix ;; esac
+unset GATE_APP_KEY_FILE
+# K4, K5, U4: node starts with an allow-listed environment. Every other exported variable is unset here (not passed on
+# argv, so no value is shown in a process list): what an agent's or a runner's environment adds (tokens such as
+# GITHUB_TOKEN or ACTIONS_*, NODE_OPTIONS, NODE_DEBUG, NODE_TLS_REJECT_UNAUTHORIZED, NODE_EXTRA_CA_CERTS,
+# NODE_USE_ENV_PROXY, GIT_* overrides) never reaches the process that holds the key. Kept: what node, git, gh (your
+# login, for create, onboarding and gate-check's read) and Windows need, the GATE_* settings, and GATE_TEST_* (names
+# used only by the tests' fakes; never read by the scripts).
+for v in $(compgen -e); do
+  case "${v^^}" in
+    PATH|HOME|USER|USERNAME|LOGNAME|LANG|LANGUAGE|LC_ALL|LC_CTYPE|LC_MESSAGES|TERM|TZ|TMPDIR|TEMP|TMP|SHELL) ;;
+    SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA) ;;
+    PROGRAMFILES|COMPUTERNAME|USERDOMAIN|MSYSTEM|XDG_CONFIG_HOME|GH_CONFIG_DIR|GH_TOKEN|HTTPS_PROXY|HTTP_PROXY|NO_PROXY) ;;
+    GATE_GITHUB_API|GATE_API_TIMEOUT|GATE_CHECK_TIMEOUT|GATE_CREATE_WAIT|GH_API_TIMEOUT|LEAK_CHECK_TIMEOUT|GATE_TEST_*) ;;
+    *) unset "$v" 2>/dev/null ;;
+  esac
+done
 exec node "$HERE/lib/gate-app.mjs" "$1" --os "$OS" --key-set "$KEY_SET" --key "$KEY" --bash "$BASH" -- "${@:2}"

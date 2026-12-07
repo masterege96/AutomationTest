@@ -2,11 +2,11 @@
 // concern installation tokens, the key's readers and GitHub's answers: T1-T5, T8, K3 (readers), K4, K5, K6, U1-U4,
 // V1-V3. Each `it` starts with its row. Fixture: gate-app-fixture.ts (fake GitHub on 127.0.0.1, fake gh, throwaway key).
 import { spawnSync } from "node:child_process";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  APP_ID, deletes, freshState, MARK, PEM_LINE, REPO, REPO_ID, repo, run, SECRET_MARKS, setup, tokenPosts, type Run, type State,
+  APP_ID, deletes, fakeWindows, freshState, MARK, MY_SID, PEM_LINE, REPO, REPO_ID, repo, run, SECRET_MARKS, setup, tokenPosts, type Run, type State,
 } from "./gate-app-fixture";
 
 const TIMEOUT = 60_000;
@@ -102,32 +102,43 @@ describe.concurrent("gate-app.sh token push", { timeout: TIMEOUT }, () => {
     expect(ok.out).toContain("key file: mode 600, yours (POSIX check; icacls is used on Windows only)");
   });
 
-  it("K3: on Windows (OSTYPE msys) a reader runs icacls: Everyone:(R) or an icacls failure -> FAIL; user, SYSTEM, Administrators -> PASS", async () => {
+  it("K3: on Windows a reader judges the SDDL by SID: only the person's SID, SY and BA, protected -> PASS (the Swedish listing is never read)", async () => {
     const fx = setup(freshState());
-    const icacls = (out: string, code: number) => {
-      writeFileSync(join(fx.bin, "icacls"), `#!/usr/bin/env bash\nprintf '%s' '${out.replace(/'/g, "'\\''")}' | sed "s|KEY|$1|"\nexit ${code}\n`);
-      chmodSync(join(fx.bin, "icacls"), 0o755);
-    };
-    const tail = "\nSuccessfully processed 1 files; Failed processing 0 files\n";
-    const win = { OSTYPE: "msys", USERNAME: "tester" };
-    icacls(`KEY DESKTOP-1\\tester:(F)\n    Everyone:(R)${tail}`, 0);
-    let r = await run(fx, "gate-app.sh", ["token", "push", REPO], win);
-    failedClean(r);
-    expect(r.out).toContain("can be read by Everyone");
-    icacls("Access is denied.\n", 1);
-    r = await run(fx, "gate-app.sh", ["token", "push", REPO], win);
-    failedClean(r);
-    icacls(`KEY DESKTOP-1\\tester:(F)\n    NT AUTHORITY\\SYSTEM:(F)\n    BUILTIN\\Administrators:(F)${tail}`, 0);
-    r = await run(fx, "gate-app.sh", ["token", "push", REPO], win);
+    const w = fakeWindows(fx);
+    const r = await run(fx, "gate-app.sh", ["token", "push", REPO], w.env);
     expect(r.code, r.out).toBe(0);
-    expect(r.out).toContain("key file: only you can read it (icacls)");
+    expect(r.out).toContain("key file: only you can read it (icacls, by SID)");
+    const calls = readFileSync(join(w.dir, "icacls.log"), "utf8").split("\n").filter(Boolean);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].startsWith(`${fx.key} /save `) && calls[0].endsWith("acl.txt")).toBe(true);
   });
 
-  it("K3: on Windows with no icacls on PATH -> FAIL (fail closed)", async () => {
+  it("K3: on Windows Everyone, Users, Authenticated Users, the same user name's SID from another domain, or an inherited DACL -> FAIL", async () => {
+    const other = "S-1-5-21-9999999999-8888888888-7777777777-1001"; // another domain's 'tester'
+    for (const sddl of [`D:PAI(A;;FA;;;${MY_SID})(A;;FR;;;WD)`, `D:PAI(A;;FA;;;${MY_SID})(A;;FR;;;BU)`, `D:PAI(A;;FA;;;${MY_SID})(A;;FR;;;AU)`,
+      `D:PAI(A;;FA;;;${other})`, `D:AI(A;ID;FA;;;${MY_SID})`, "garbage"]) {
+      const fx = setup(freshState());
+      const r = await run(fx, "gate-app.sh", ["token", "push", REPO], fakeWindows(fx, { sddl }).env);
+      failedClean(r);
+      expect(r.out, sddl).toContain("the key must be readable by you only");
+      expect(r.out).toContain("MSYS_NO_PATHCONV=1 icacls");
+      expect(r.out).not.toContain("%USERNAME%");
+      expect(tokenPosts(r)).toEqual([]);
+    }
+  });
+
+  it("K3: on Windows icacls /save failing, whoami failing, or no icacls.exe in System32 -> FAIL (judged by exit codes, fail closed)", async () => {
+    for (const o of [{ save_exit: 5 }, { whoami_exit: 1 }]) {
+      const fx = setup(freshState());
+      const r = await run(fx, "gate-app.sh", ["token", "push", REPO], fakeWindows(fx, o).env);
+      failedClean(r);
+    }
     const fx = setup(freshState());
-    const r = await run(fx, "gate-app.sh", ["token", "push", REPO], { OSTYPE: "msys", USERNAME: "tester", PATH: `${fx.bin}:/usr/bin:/bin:${process.execPath.replace(/\/node$/, "")}` });
+    const w = fakeWindows(fx);
+    rmSync(join(w.dir, "System32", "icacls.exe"));
+    const r = await run(fx, "gate-app.sh", ["token", "push", REPO], w.env);
     failedClean(r);
-    expect(r.out).toContain("icacls is not available");
+    expect(r.out).toContain("icacls.exe could not run");
   });
 
   it("K4: under bash -x, `token push` exits 2 before anything is read or asked", async () => {
@@ -137,7 +148,7 @@ describe.concurrent("gate-app.sh token push", { timeout: TIMEOUT }, () => {
     expect(r.calls).toEqual([]);
   });
 
-  it("K5: no PEM line, JWT or token in any child's argv or environment; GATE_APP_KEY_FILE reaches no child", async () => {
+  it("K5: no PEM line, JWT or token in any child's argv or environment; the caller's own tokens, NODE_* and GATE_APP_KEY_FILE reach no child", async () => {
     const fx = setup(freshState());
     const log = join(fx.tmp, "k5.log");
     const wrap = join(fx.tmp, "wrap");
@@ -147,9 +158,15 @@ describe.concurrent("gate-app.sh token push", { timeout: TIMEOUT }, () => {
       writeFileSync(join(wrap, tool), `#!/usr/bin/env bash\n{ printf 'ARGV ${tool}'; printf ' %q' "$@"; printf '\\n'; env | sed 's/^/ENV /'; } >> '${log}'\nexec '${real}' "$@"\n`);
       chmodSync(join(wrap, tool), 0o755);
     }
-    const r = await run(fx, "gate-app.sh", ["token", "push", REPO], { PATH: `${wrap}:${fx.bin}:${process.env.PATH}`, GATE_APP_KEY_FILE: fx.key });
+    // what an agent's or a CI runner's environment carries: none of it may reach node (the wrappers' allow-list)
+    const planted = { ACTIONS_RUNTIME_TOKEN: ["eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiJ4In0", "planted"].join(".") /* built at run time so the secret scan sees no token-shaped literal */, GITHUB_TOKEN: "ghs_" + "P".repeat(36),
+      NODE_TLS_REJECT_UNAUTHORIZED: "0", NODE_EXTRA_CA_CERTS: "/tmp/planted-ca.pem", NODE_USE_ENV_PROXY: "1", NODE_OPTIONS: "--no-warnings" };
+    const r = await run(fx, "gate-app.sh", ["token", "push", REPO], { PATH: `${wrap}:${fx.bin}:${process.env.PATH}`, GATE_APP_KEY_FILE: fx.key, ...planted });
     expect(r.code, r.out).toBe(0);
     const seen = (await import("node:fs")).readFileSync(log, "utf8");
+    for (const k of Object.keys(planted)) expect(seen).not.toContain(`${k}=`);
+    for (const v of [planted.ACTIONS_RUNTIME_TOKEN, planted.GITHUB_TOKEN, planted.NODE_EXTRA_CA_CERTS]) expect(seen).not.toContain(v);
+    expect(seen).not.toContain(tokenLine(r));
     expect(seen).toContain("ARGV node");
     expect(seen).not.toContain(PEM_LINE);
     expect(seen).not.toContain("BEGIN RSA PRIVATE KEY");

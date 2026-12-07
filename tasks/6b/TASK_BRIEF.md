@@ -223,3 +223,93 @@ cd ~/gate-test && gh pr merge --merge
 Record: `report` ends `merge-gate success posted` (if it posts `failure` because "the default branch's protection
 doesn't require merge-gate from this App", departure 3 is real: tell the orchestrator), and the merge now succeeds.
 Afterwards uninstall nothing; delete `gate-test`, `~/gate-test`, `~/ws-gatetest` and `~/summary.md` if you like.
+
+CI fix (PR 53, after bc8d482): the wrappers now start node with an allow-listed environment (runner tokens, `NODE_*`,
+`GIT_*` never reach it; test fakes use `GATE_TEST_*` names), App HTTP calls use a new connection each (`agent: false`:
+a kept-alive socket closed while ~100 `gh` calls ran made the P2 revoke fail with `UND_ERR_SOCKET` under load), and the
+"gh missing" test builds a PATH holding only bash, node and dirname (CI has `/usr/bin/gh`).
+
+**Round 2 (security gate FAIL x2 Medium, review should-fixes), builder:**
+
+- R2 (Medium): gate-check's workspace-mode line now prints the full head (`... head $PR_HEAD`, inside the 6a-2 block;
+  `workspace-mode.test.ts` updated, `pilot-history-gate` passes); `report` compares all 40 characters. Test `R2: gate-check
+  PASSed on another head sharing the first 12 characters -> no success`.
+- K3 (Medium): Windows check rewritten by SID, language-independent: `%SystemRoot%\System32\whoami.exe /user /fo csv /nh`
+  for the SID, `icacls.exe <key> /inheritance:r /grant:r *<SID>:F`, then `icacls.exe <key> /save <tmp>` read as SDDL:
+  protected DACL, allow ACEs only that SID, `SY`, `BA`; exit codes judged, no text parsed (both tools run by full path:
+  Git Bash's own `whoami` would shadow Windows'). `create` writes `app.json` right after the key, before the check;
+  a rerun re-applies the grant (chmod 600 on POSIX) and checks, so a failed check is recoverable. Tests (fake
+  System32): Swedish listing ignored; `WD`, `BU`, `AU`, another domain's SID for the same name, inherited DACL,
+  unreadable SDDL, `/save` or `whoami` failing, no `icacls.exe` -> FAIL; failed grant then a successful rerun.
+- Hints work in Git Bash: `MSYS_NO_PATHCONV=1 icacls "$(cygpath -w '<key>')" /inheritance:r /grant:r "*<SID>:F"`, no
+  `%USERNAME%`.
+- Env: the wrappers' allow-list (CI fix above) already drops `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_EXTRA_CA_CERTS`,
+  `NODE_USE_ENV_PROXY`; the K5 test plants them. **6c must start `token` and `report` with its own allow-listed
+  environment that never includes `GATE_GITHUB_API`** (the wrappers keep it only because tests need it).
+- The P2 "101 repos" test has its own 300 s limit (run limit 280 s).
+- Plan (review 7): onboarding refuses a private repo only when `gh api user` says `plan.name: free` (as
+  `setup-repo.sh`). A plan gh can't show is not read as Free: onboarding goes on, and on a Free plan the protection PUT's
+  403 stops it with the GitHub Pro hint (tested).
+- Nits done: the protection PUT keeps `require_last_push_approval`, `lock_branch`, `block_creations`,
+  `allow_fork_syncing` (dismissal restrictions are organization-only, not sent); a redirect (301) on the repo read says
+  "renamed or moved"; an empty summary file exits 2 before gate-check; on Windows a gate-check timeout kills its whole
+  tree (`taskkill /T /F`).
+
+**AC6, revised (replaces the steps above).** Run every block in order **in one Git Bash window** (`ME`, `TOKEN`, `SHA`
+and `PR` exist only there). First, on github.com, make a **public** repo `gate-test` with "Add a README file" (on the
+Free plan branch protection works only on public repos; protection needs a default branch).
+
+```
+cd ~/AutomationTest
+git switch main && git pull
+ME=$(gh api user --jq .login); echo "$ME"
+bash scripts/gate-app.sh create
+```
+Click "Create GitHub App"; open the install link it prints, choose "Only select repositories", pick only `gate-test`,
+click Install.
+```
+cd ~/AutomationTest
+bash scripts/onboard-customer.sh "$ME/gate-test" --dry-run
+bash scripts/onboard-customer.sh "$ME/gate-test"
+bash scripts/onboard-customer.sh "$ME/gate-test"
+bash scripts/gate-app.sh token push "$ME/gate-test"
+export TOKEN=$(bash scripts/gate-app.sh token push "$ME/gate-test"); echo "token length ${#TOKEN}"
+```
+```
+cd ~
+git clone "https://github.com/$ME/gate-test.git" && cd gate-test
+mkdir -p .github/workflows && printf 'on: push\njobs: {}\n' > .github/workflows/x.yml
+git add -A && git commit -m "try a workflow"
+git -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo "password=$TOKEN"; }; f' push origin HEAD:refs/heads/try-wf
+git reset --hard HEAD~1
+git switch -c feat/1a-try && echo hi > a.txt && git add a.txt && git commit -m "a"
+git -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo "password=$TOKEN"; }; f' push origin feat/1a-try
+PR=$(gh pr create --fill --base main | sed 's#.*/##'); echo "PR $PR"
+SHA=$(git rev-parse HEAD)
+printf 'header = "Authorization: token %s"\n' "$TOKEN" | curl -sS -K - -o /dev/null -w '%{http_code}\n' -X POST -d "{\"name\":\"merge-gate\",\"head_sha\":\"$SHA\",\"status\":\"completed\",\"conclusion\":\"success\"}" "https://api.github.com/repos/$ME/gate-test/check-runs"
+gh api "repos/$ME/gate-test/statuses/$SHA" -f state=success -f context=merge-gate
+gh pr merge "$PR" --merge
+```
+Record: the second onboarding run prints no `done:` line; `token push` on the screen is refused (exit 2); GitHub
+refuses the workflow push (T6); the check-run POST with the push token answers 403 (T1); the merge is refused although
+a `merge-gate` commit status is green (P4).
+```
+cd ~/AutomationTest
+bash scripts/new-workspace.sh gatetest "$ME/gate-test" ~/ws-gatetest
+cd ~/ws-gatetest && mkdir -p specs/1a
+printf 'Result: PASS\nApp-Repo: %s/gate-test\nPR: %s\nHead: %s\nWorkspace: gatetest\n\nlive check\n' "$ME" "$PR" "$SHA" > specs/1a/security-gate.md
+printf 'Result: APPROVE\nApp-Repo: %s/gate-test\nPR: %s\nHead: %s\nWorkspace: gatetest\n\nlive check\n' "$ME" "$PR" "$SHA" > specs/1a/review.md
+git add -A && git commit -m "gates for the live check"
+```
+```
+cd ~/AutomationTest
+echo "live check" > ~/summary.md
+bash scripts/gate-app.sh report "$ME/gate-test" "$SHA" pass ~/summary.md --workspace ~/ws-gatetest --app ~/gate-test --pr "$PR"
+```
+```
+cd ~/gate-test
+gh pr merge "$PR" --merge
+```
+Record: `report` ends `merge-gate success posted` (if it posts `failure` with "the default branch's protection doesn't
+require merge-gate from this App", departure 3 is real: tell the orchestrator), and the merge now succeeds. Afterwards
+delete the `gate-test` repo, `~/gate-test`, `~/ws-gatetest` and `~/summary.md` if you like.

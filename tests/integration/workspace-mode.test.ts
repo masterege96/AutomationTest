@@ -579,7 +579,7 @@ describe("AC4: gate-check in workspace mode", () => {
       expectGatePass(r);
       expect(passLines(r)).toEqual([
         "  PASS  the framework checkout is a clean origin/main",
-        `  PASS  PR read from GitHub: open, in the workspace's app repo, not from a fork, head ${head(a).slice(0, 12)}`,
+        `  PASS  PR read from GitHub: open, in the workspace's app repo, not from a fork, head ${head(a)}`,
         "  PASS  specs/1a/security-gate.md: PASS (bound to this app repo, PR, head commit and workspace)",
         "  PASS  specs/1a/review.md: APPROVE (bound to this app repo, PR, head commit and workspace)",
         "  PASS  leak check: the PR's commits, branch, title and body hold nothing of the person's side",

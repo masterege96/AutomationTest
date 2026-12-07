@@ -332,7 +332,7 @@ ws_gate() {
     else echo "  PASS  the framework checkout is a clean origin/main"; fi
   fi
   ws_pr 1 || ws_end
-  echo "  PASS  PR read from GitHub: open, in the workspace's app repo, not from a fork, head ${PR_HEAD:0:12}"
+  echo "  PASS  PR read from GitHub: open, in the workspace's app repo, not from a fork, head $PR_HEAD"
   HEAD_REF=$PR_HEAD
   if ! wsg -C "$WS_APP" cat-file -e "$PR_HEAD^{commit}" 2>/dev/null || ! wsg -C "$WS_APP" cat-file -e "$PR_BASE^{commit}" 2>/dev/null; then
     ws_bad "the PR's head or base commit is not in the app clone (fetch the PR first)"; ws_end

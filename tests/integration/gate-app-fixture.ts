@@ -3,20 +3,20 @@
 // Not a test file. No real network, GitHub, key or token: the App key is a throwaway RSA key made at run time, tokens
 // are random `ghs_` strings made by the fake, and identities are test@example.com.
 //
-//   - the fake API (FAKE_API, its own node process): keeps a small GitHub in a JSON state file (STUB_STATE), answers
+//   - the fake API (FAKE_API, its own node process): keeps a small GitHub in a JSON state file (GATE_TEST_STATE), answers
 //     the App's calls (JWT checked against the throwaway public key), installation-token calls and the person's calls
-//     (from the fake gh), and logs every request as one JSON line (STUB_LOG): {method, url, who, body, kind}.
+//     (from the fake gh), and logs every request as one JSON line (GATE_TEST_LOG): {method, url, who, body, kind}.
 //     state.routes["<METHOD> <url or path>"] overrides one answer ({status, body, raw, hang, headers}).
 //   - the fake gh (bin/gh): `gh api -i --method M ... <path> [--input -]` -> the fake API with who=person, printed
 //     like `gh api -i` (status line, headers, blank line, body); it logs {gh: argv} first.
-//   - the fake browser (bin/xdg-open): opens the local manifest page, keeps the manifest (STUB_MANIFEST), then sends
-//     the callbacks of STUB_BROWSER (default: one valid one) and logs each answer {browser, status}.
+//   - the fake browser (bin/xdg-open): opens the local manifest page, keeps the manifest (GATE_TEST_MANIFEST), then sends
+//     the callbacks of GATE_TEST_BROWSER (default: one valid one) and logs each answer {browser, status}.
 //   - fakeFramework(): this worktree's scripts/gate-app.sh, onboard-customer.sh and scripts/lib/ with a fake
-//     scripts/gate-check.sh (FAKE_GATE picks what it prints), committed as main with origin/main at it and origin
+//     scripts/gate-check.sh (GATE_TEST_GATE picks what it prints), committed as main with origin/main at it and origin
 //     https://github.com/owner/fw.git (never contacted).
 import { spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll } from "vitest";
@@ -123,9 +123,9 @@ export function freshState(over: Partial<State> = {}): State {
 // ---------------------------------------------------------------- the fake API (its own process)
 export const FAKE_API = String.raw`
 const http = require("http"), fs = require("fs"), crypto = require("crypto");
-const load = () => JSON.parse(fs.readFileSync(process.env.STUB_STATE, "utf8"));
-const save = (S) => fs.writeFileSync(process.env.STUB_STATE, JSON.stringify(S));
-const log = (o) => fs.appendFileSync(process.env.STUB_LOG, JSON.stringify(o) + "\n");
+const load = () => JSON.parse(fs.readFileSync(process.env.GATE_TEST_STATE, "utf8"));
+const save = (S) => fs.writeFileSync(process.env.GATE_TEST_STATE, JSON.stringify(S));
+const log = (o) => fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify(o) + "\n");
 const kindOf = (p) => { const k = Object.keys(p || {}).filter((x) => x !== "metadata").sort().join(",");
   return { "contents,pull_requests": p && p.contents === "write" ? "push" : "read", checks: "gate", "": "list" }[k] || "other"; };
 const srv = http.createServer((req, res) => {
@@ -140,7 +140,7 @@ const srv = http.createServer((req, res) => {
     else if (auth.startsWith("Bearer ")) {
       const [h, c, sig] = auth.slice(7).split(".");
       let okJwt = false;
-      try { okJwt = crypto.verify("RSA-SHA256", Buffer.from(h + "." + c), process.env.STUB_PUBLIC_PEM, Buffer.from(sig, "base64url"))
+      try { okJwt = crypto.verify("RSA-SHA256", Buffer.from(h + "." + c), process.env.GATE_TEST_PUBLIC_PEM, Buffer.from(sig, "base64url"))
         && JSON.parse(Buffer.from(c, "base64url").toString()).iss === String(S.app.id); } catch {}
       who = okJwt ? "app" : "badjwt";
     } else if (auth.startsWith("token ")) who = S.tokens[auth.slice(6)] && !S.tokens[auth.slice(6)].revoked ? "token" : "badtoken";
@@ -161,9 +161,9 @@ const srv = http.createServer((req, res) => {
     if (p === "/app" && who === "app") return send(200, S.app);
     if (p === "/user" && who === "person") return send(200, S.user);
     if ((m = p.match(/^\/app-manifests\/([^/]+)\/conversions$/)) && req.method === "POST") {
-      return send(201, { id: S.app.id, slug: S.app.slug, owner: S.app.owner, client_id: "Iv1.x", client_secret: process.env.STUB_MARK,
-        webhook_secret: process.env.STUB_MARK, permissions: { contents: "write", pull_requests: "write", checks: "write", metadata: "read" },
-        events: [], pem: process.env.STUB_PEM, ...S.conversion });
+      return send(201, { id: S.app.id, slug: S.app.slug, owner: S.app.owner, client_id: "Iv1.x", client_secret: process.env.GATE_TEST_MARK,
+        webhook_secret: process.env.GATE_TEST_MARK, permissions: { contents: "write", pull_requests: "write", checks: "write", metadata: "read" },
+        events: [], pem: process.env.GATE_TEST_PEM, ...S.conversion });
     }
     const I = S.installation;
     const inInst = (name) => I && (I.selection === "all" || I.repos.includes(name));
@@ -269,7 +269,7 @@ srv.listen(0, "127.0.0.1", () => console.log(srv.address().port));
 export const FAKE_GH = String.raw`#!/usr/bin/env node
 const fs = require("fs"), http = require("http");
 const argv = process.argv.slice(2);
-fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ gh: argv }) + "\n");
+fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify({ gh: argv }) + "\n");
 if (argv[0] !== "api") { process.stderr.write("fake gh: only api\n"); process.exit(3); }
 let method = "GET", path = "", input = false, inc = false;
 for (let i = 1; i < argv.length; i++) {
@@ -278,7 +278,7 @@ for (let i = 1; i < argv.length; i++) {
   else if (a === "-i") inc = true; else path = a;
 }
 const body = input ? fs.readFileSync(0, "utf8") : undefined;
-const u = new URL(process.env.FAKE_API_URL + "/" + path);
+const u = new URL(process.env.GATE_TEST_API_URL + "/" + path);
 const req = http.request(u, { method, headers: { authorization: "person", "content-type": "application/json" } }, (res) => {
   let out = ""; res.setEncoding("utf8").on("data", (d) => (out += d)).on("end", () => {
     if (inc) {
@@ -296,13 +296,13 @@ if (body !== undefined) req.write(body);
 req.end();
 `;
 
-// The fake browser. STUB_BROWSER: JSON list of callbacks, each {query, host} where query may hold STATE (the page's
+// The fake browser. GATE_TEST_BROWSER: JSON list of callbacks, each {query, host} where query may hold STATE (the page's
 // state) and host PORT; default one valid callback.
 export const VALID_CODE = "abcdef0123456789abcdef";
 export const FAKE_BROWSER = String.raw`#!/usr/bin/env node
 const fs = require("fs"), http = require("http");
 const url = process.argv[2];
-const log = (o) => fs.appendFileSync(process.env.STUB_LOG, JSON.stringify(o) + "\n");
+const log = (o) => fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify(o) + "\n");
 log({ open: url });
 const port = new URL(url).port;
 const get = (path, host) => new Promise((ok) => {
@@ -315,8 +315,8 @@ const get = (path, host) => new Promise((ok) => {
   const page = await get("/", "127.0.0.1:" + port);
   const state = (page.text.match(/state=([0-9a-f]+)/) || [])[1] || "";
   const man = (page.text.match(/name="manifest" value="([^"]*)"/) || [])[1] || "";
-  fs.writeFileSync(process.env.STUB_MANIFEST, man.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"));
-  const plan = process.env.STUB_BROWSER ? JSON.parse(process.env.STUB_BROWSER) : [{ query: "code=${VALID_CODE}&state=STATE" }];
+  fs.writeFileSync(process.env.GATE_TEST_MANIFEST, man.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"));
+  const plan = process.env.GATE_TEST_BROWSER ? JSON.parse(process.env.GATE_TEST_BROWSER) : [{ query: "code=${VALID_CODE}&state=STATE" }];
   for (const s of plan) {
     const r = await get("/done?" + s.query.replace("STATE", state), (s.host || "127.0.0.1:PORT").replace("PORT", port));
     log({ browser: s.query.replace("STATE", "<state>"), host: s.host || "", status: r.status });
@@ -341,27 +341,26 @@ export function fakeFramework(tmp: string, gateCheck = FAKE_GATE_CHECK): string 
   git(fw, "update-ref", "refs/remotes/origin/main", "HEAD");
   return fw;
 }
-// FAKE_GATE: pass (default) | pass-wrong-line | fail | usage | sleep | other-head | mutate (applies FAKE_GATE_PATCH, a
-// JSON object of top-level state fields, or "pull.<n>" for a PR of owner/erp, to the fake's state, then passes). FAKE_GATE_HEAD: the head it "read".
+// GATE_TEST_GATE: pass (default) | pass-wrong-line | fail | usage | sleep | other-head (same first 12 characters, then different) | mutate (applies GATE_TEST_GATE_PATCH, a
+// JSON object of top-level state fields, or "pull.<n>" for a PR of owner/erp, to the fake's state, then passes). GATE_TEST_GATE_HEAD: the head it "read".
 export const FAKE_GATE_CHECK = String.raw`#!/usr/bin/env bash
 printf '{"gate": "%s"}
-' "$*" >> "$STUB_LOG"
-h=$FAKE_GATE_HEAD; [ -n "$h" ] || h=__HEAD__
-H12=$(printf %.12s "$h")
+' "$*" >> "$GATE_TEST_LOG"
+h=$GATE_TEST_GATE_HEAD; [ -n "$h" ] || h=__HEAD__
 read_line() { echo "  PASS  PR read from GitHub: open, in the workspace's app repo, not from a fork, head $1"; }
 echo "gate-check (workspace mode) for PR 7"
-case "$FAKE_GATE" in
-  ""|pass) read_line "$H12"; echo "gate-check: PASS"; exit 0 ;;
-  pass-wrong-line) read_line "$H12"; echo "gate-check: FAIL"; exit 0 ;;
-  other-head) read_line bbbbbbbbbbbb; echo "gate-check: PASS"; exit 0 ;;
+case "$GATE_TEST_GATE" in
+  ""|pass) read_line "$h"; echo "gate-check: PASS"; exit 0 ;;
+  pass-wrong-line) read_line "$h"; echo "gate-check: FAIL"; exit 0 ;;
+  other-head) read_line "$(printf %.12s "$h")bbbbbbbbbbbbbbbbbbbbbbbbbbbb"; echo "gate-check: PASS"; exit 0 ;;
   fail) echo "  FAIL  something"; echo "gate-check: FAIL"; exit 1 ;;
   usage) echo "gate-check: FAIL usage"; exit 2 ;;
   sleep) sleep 30; echo "gate-check: PASS"; exit 0 ;;
-  slow) sleep 3; read_line "$H12"; echo "gate-check: PASS"; exit 0 ;;
-  mutate) node -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.env.STUB_STATE,"utf8"));const p=JSON.parse(process.env.FAKE_GATE_PATCH);
+  slow) sleep 3; read_line "$h"; echo "gate-check: PASS"; exit 0 ;;
+  mutate) node -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.env.GATE_TEST_STATE,"utf8"));const p=JSON.parse(process.env.GATE_TEST_GATE_PATCH);
     for (const [k,v] of Object.entries(p)) { if (k.startsWith("pull.")) s.repos["owner/erp"].pulls[k.slice(5)]=v; else s[k]=v; }
-    fs.writeFileSync(process.env.STUB_STATE, JSON.stringify(s))'
-    read_line "$H12"; echo "gate-check: PASS"; exit 0 ;;
+    fs.writeFileSync(process.env.GATE_TEST_STATE, JSON.stringify(s))'
+    read_line "$h"; echo "gate-check: PASS"; exit 0 ;;
 esac
 exit 3
 `.replace("__HEAD__", HEAD);
@@ -395,7 +394,7 @@ export interface Call { method?: string; url?: string; who?: string; body?: Reco
 export interface Run { code: number | null; stdout: string; stderr: string; out: string; calls: Call[]; state: State; manifest: string }
 
 async function startApi(fx: Fx): Promise<{ url: string; kill: () => void }> {
-  const env = { ...process.env, STUB_STATE: fx.stateFile, STUB_LOG: fx.log, STUB_PEM: PEM, STUB_PUBLIC_PEM: PUBLIC_PEM, STUB_MARK: MARK };
+  const env = { ...process.env, GATE_TEST_STATE: fx.stateFile, GATE_TEST_LOG: fx.log, GATE_TEST_PEM: PEM, GATE_TEST_PUBLIC_PEM: PUBLIC_PEM, GATE_TEST_MARK: MARK };
   const api = spawn(process.execPath, ["-e", FAKE_API], { env, stdio: ["ignore", "pipe", "inherit"] });
   servers.push(api);
   const port = await new Promise<string>((ok) => api.stdout!.once("data", (d: Buffer) => ok(d.toString().trim())));
@@ -404,20 +403,61 @@ async function startApi(fx: Fx): Promise<{ url: string; kill: () => void }> {
 export function baseEnv(fx: Fx, url: string, extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const k of Object.keys(env)) {
-    if (/^(GIT_|GH_|GITHUB_|GATE_|NODE_OPTIONS|NODE_DEBUG|STUB_|FAKE_|DB_LOCK_)|^(CI|TMPDIR|TEMP|TMP|HTTPS?_PROXY|https?_proxy)$/i.test(k)) delete env[k];
+    if (/^(GIT_|GH_|GITHUB_|GATE_|NODE_OPTIONS|NODE_DEBUG|GATE_TEST_|FAKE_|DB_LOCK_)|^(CI|TMPDIR|TEMP|TMP|HTTPS?_PROXY|https?_proxy)$/i.test(k)) delete env[k];
   }
   Object.assign(env, GIT_ENV, {
     HOME: fx.home, PATH: `${fx.bin}:${process.env.PATH}`, TMPDIR: join(fx.tmp, "t"), OSTYPE: "linux-gnu", NO_PROXY: "127.0.0.1",
-    GATE_GITHUB_API: url, FAKE_API_URL: url, STUB_LOG: fx.log, STUB_STATE: fx.stateFile, STUB_MANIFEST: fx.manifest,
+    GATE_GITHUB_API: url, GATE_TEST_API_URL: url, GATE_TEST_LOG: fx.log, GATE_TEST_STATE: fx.stateFile, GATE_TEST_MANIFEST: fx.manifest,
   });
   for (const [k, v] of Object.entries(extra)) { if (v === undefined) delete env[k]; else env[k] = v; }
   return env;
+}
+// fakeWindows(fx, o): %SystemRoot%\System32\whoami.exe and icacls.exe as scripts in <tmp>/win (the scripts run them by
+// full path), with their answers in files there so a test can change them between runs: sid, sddl (what `/save`
+// writes, as UTF-16LE like icacls), grant_exit, save_exit, whoami_exit. A successful `/grant:r *<SID>:F` makes the SDDL
+// owner-only. Plain `icacls <file>` answers in Swedish (never read). Calls go to win/icacls.log. Returns the env to add.
+export const MY_SID = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+export interface Win { sid?: string; sddl?: string; grant_exit?: number; save_exit?: number; whoami_exit?: number }
+export function fakeWindows(fx: Fx, o: Win = {}): { env: Record<string, string>; dir: string; set: (o: Win) => void } {
+  const dir = join(fx.tmp, "win");
+  mkdirSync(join(dir, "System32"), { recursive: true });
+  const set = (w: Win) => { for (const [k, v] of Object.entries(w)) writeFileSync(join(dir, k), String(v)); };
+  set({ sid: MY_SID, sddl: `D:PAI(A;;FA;;;${MY_SID})(A;;FA;;;SY)(A;;FA;;;BA)`, grant_exit: 0, save_exit: 0, whoami_exit: 0, ...o });
+  exe(join(dir, "System32", "whoami.exe"), `#!/usr/bin/env bash
+d=$(dirname "$0")/..
+[ "$*" = "/user /fo csv /nh" ] || exit 9
+printf '"OTHERDOM\\\\tester","%s"\\r\\n' "$(cat "$d/sid")"
+exit "$(cat "$d/whoami_exit")"
+`);
+  exe(join(dir, "System32", "icacls.exe"), `#!/usr/bin/env bash
+d=$(dirname "$0")/..
+printf '%s\n' "$*" >> "$d/icacls.log"
+case "$*" in
+  *" /grant:r "*) e=$(cat "$d/grant_exit"); [ "$e" = 0 ] && printf 'D:PAI(A;;FA;;;%s)' "$(printf %s "$4" | sed 's/^\\*//; s/:F$//')" > "$d/sddl"; exit "$e" ;;
+  *" /save "*) e=$(cat "$d/save_exit"); [ "$e" = 0 ] || exit "$e"
+    node -e 'require("fs").writeFileSync(process.argv[1], Buffer.from("\\ufeffkey.pem\\r\\n" + process.argv[2] + "\\r\\n", "utf16le"))' "$3" "$(cat "$d/sddl")"; exit 0 ;;
+  *) echo "Bearbetade 1 filer; misslyckades med att bearbeta 0 filer"; exit 0 ;;
+esac
+`);
+  return { env: { OSTYPE: "msys", SYSTEMROOT: dir }, dir, set };
+}
+// onlyTools(fx, tools): a folder holding just these tools (links to the real ones), for a PATH that has nothing else:
+// a runner's own gh in /usr/bin must not be found (CI).
+export function onlyTools(fx: Fx, tools: string[]): string {
+  const d = join(fx.tmp, `only-${tools.join("-")}`);
+  mkdirSync(d, { recursive: true });
+  for (const t of tools) {
+    const real = t === "node" ? process.execPath : spawnSync("bash", ["-c", `command -v ${t}`], { encoding: "utf8" }).stdout.trim();
+    if (!real) throw new Error(`no ${t}`);
+    symlinkSync(real, join(d, t));
+  }
+  return d;
 }
 export function readCalls(fx: Fx): Call[] {
   return readFileSync(fx.log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Call);
 }
 // run(fx, script, args, env): scripts/<script> of the fake framework, with the fake API up for the run
-export async function run(fx: Fx, script: string, args: string[], extra: Record<string, string | undefined> = {}, wrap?: (cmd: string[]) => string[]): Promise<Run> {
+export async function run(fx: Fx, script: string, args: string[], extra: Record<string, string | undefined> = {}, wrap?: (cmd: string[]) => string[], limit = 90_000): Promise<Run> {
   writeFileSync(fx.log, "");
   const api = await startApi(fx);
   const env = baseEnv(fx, api.url, extra);
@@ -428,7 +468,7 @@ export async function run(fx: Fx, script: string, args: string[], extra: Record<
     let stdout = "", stderr = "";
     c.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
     c.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
-    const t = setTimeout(() => c.kill("SIGKILL"), 90_000);
+    const t = setTimeout(() => c.kill("SIGKILL"), limit);
     c.on("close", (code) => { clearTimeout(t); ok({ code, stdout, stderr }); });
   });
   api.kill();
