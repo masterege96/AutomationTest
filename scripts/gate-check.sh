@@ -172,6 +172,36 @@
 #     pull_request runs get no secrets, so no key exposure.
 #
 # Usage: scripts/gate-check.sh [--base <branch>] [--head <sha>] [--branch <name>]
+#        scripts/gate-check.sh --workspace <dir> --app <dir> --pr <number>     (workspace mode, task 6a-2)
+#
+# Workspace mode (a customer's app repo and its workspace repo; threat model specs/6a W2, W4, W5). The three flags go
+# together, each once; --base/--head/--branch are refused there (exit 2). Both dirs are checked by
+# scripts/lib/workspace.sh (W4.2, W4.3). Passes only if:
+#   - this checkout's HEAD is its origin/main, with no change and no untracked file under scripts/ (W2.6);
+#   - `gh api repos/<app: line of the workspace>/pulls/<number>` answers (any gh error, non-JSON or missing field is a
+#     FAIL, W2.7) with that number, state open, base repo = the app: repo, head repo = base repo (no fork);
+#   - the head and base commits are in the app clone (never fetched here), the PR's branch is <type>/<id>-<name> with
+#     <id> matching ^[0-9]+[a-z0-9]*$;
+#   - specs/<id>/security-gate.md (Result: PASS) and specs/<id>/review.md (Result: APPROVE), read from the workspace's
+#     refs/heads/main with git cat-file only (a symlink, another branch or the working tree never counts), each begin:
+#         Result: PASS                    line 1 (or **Result:** PASS, as in single-repo mode)
+#         App-Repo: <owner>/<repo>        = the workspace's app: line (case-insensitive)
+#         PR: <number>                    = --pr
+#         Head: <40 hex>                  = the PR's head.sha from the API (case-insensitive, never abbreviated)
+#         Workspace: <customer>           = the workspace's customer: line
+#         <blank line>, then free text
+#     The four fields come in any order on lines 2.., each exactly once, as "<Field>: <value>" (one space); an unknown
+#     or repeated field, a missing one, or one of the four field names starting a line after the blank line FAILs.
+#     Commit dates are never read: a gate is bound to the head commit, not to when it was written (W2.1);
+#   - no workflow of the head tree's .github/workflows can report merge-gate: the S14-A and B1-B4 checks below run on
+#     every file, with no exempt gate.yml and no drift.yml exception (W2.8);
+#   - scripts/leak-check.mjs PASSes on <merge-base of the API's base.sha and head.sha>..<head.sha>, with the PR's
+#     branch, its title and body from the API (--pr-text) and the workspace's deny.txt from main (required), within
+#     LEAK_CHECK_TIMEOUT seconds (default 600; no result in time is a FAIL) (W2.9);
+#   - a second API read, after every other check, reports the same head (W2.2).
+# The label, push-time and current-state inputs (FRAMEWORK_*, PR_*) and GITHUB_* are not read in workspace mode, and
+# every git call goes to the app clone with the safe options of scripts/lib/workspace.sh (W1.9, W4.5). Exit 2 on a
+# usage or setup error, 1 on any FAIL.
 #
 # In CI this runs from a pull_request_target workflow: the script and workflow
 # come from main, and the PR's commit is only READ with git (never checked out
@@ -180,6 +210,190 @@
 set -uo pipefail
 export LC_ALL=C  # byte order for sort and [[ < > ]], ASCII ranges in regexes, on any machine
 BASE="origin/main"; HEAD_REF="HEAD"; BRANCH_ARG=""
+# >>> 6a-2 workspace mode: everything up to the matching <<< line, and each line ending in "# 6a-2 workspace mode",
+# is workspace mode only. No single-repo line is changed (pilot-history-gate.test.ts AC13/AC19 removes exactly these).
+OLD_N=0; WS_N=0; APP_N=0; PR_N=0; WS_ARG=""; APP_ARG=""; PR_ARG=""
+# Round 3: workspace flags count only in flag positions (a copy of the arguments, read in pairs like the loop below), so
+# a value such as `--branch --pr` leaves single-repo mode and its arguments as they were.
+WS_ARGV=("$@"); WS_ANY=0; WS_I=0
+while [ $WS_I -lt ${#WS_ARGV[@]} ]; do
+  case "${WS_ARGV[$WS_I]}" in --workspace|--app|--pr) WS_ANY=1 ;; esac; WS_I=$((WS_I + 2))
+done
+case $WS_ANY in
+  1)
+    while [ $# -gt 0 ]; do
+      [ -n "${2:-}" ] || { echo "gate-check: FAIL $1 needs a value"; exit 2; }
+      case "$1" in
+        --base|--head|--branch) OLD_N=1 ;;
+        --workspace) WS_ARG="$2"; WS_N=$((WS_N + 1)) ;; --app) APP_ARG="$2"; APP_N=$((APP_N + 1)) ;;
+        --pr) PR_ARG="$2"; PR_N=$((PR_N + 1)) ;;
+        *) echo "gate-check: FAIL unknown argument $1"; exit 2 ;;
+      esac; shift 2
+    done ;;
+esac
+# ---------- Workspace mode (task 6a-2, AC4; threat model specs/6a W2.1-W2.9, W4, W5) ----------
+# Every git call goes to the app clone with the safe options of scripts/lib/workspace.sh (W1.9, W4.5); no env input
+# (FRAMEWORK_*, PR_*, GITHUB_*) is read. The PR comes from `gh api repos/<app: line>/pulls/<n>`, never from the gate
+# file or the environment.
+ws_end() { echo "gate-check: FAIL"; exit 1; }
+ws_bad() { echo "  FAIL  $1"; FAIL=1; }
+# ws_pr <k>: reads the PR (call k) into PR_* and, for k=1, the title and body into $WS_T/pr-text. Any trouble FAILs (W2.7).
+ws_pr() {
+  local j="$WS_T/pr$1.json" rc out gt
+  # Round 2, security S4: the API read has a time limit too (GH_API_TIMEOUT seconds, 1-3600, default 60).
+  if ! gt=$(ws_secs "${GH_API_TIMEOUT:-60}"); then ws_bad "GH_API_TIMEOUT is not a number of seconds from 1 to 3600"; return 1; fi
+  (unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
+    ws_timeout "$gt" "$WS_T/gh$1.err" ws_to_file "$j" gh api "repos/$WS_APP_REPO/pulls/$PR_ARG"); rc=$?
+  if [ $rc = 124 ]; then ws_bad "no answer from GitHub within $gt s"; return 1; fi
+  if [ $rc != 0 ]; then ws_bad "could not read the PR from GitHub (gh exit $rc)"; return 1; fi
+  out=$(ws_pr_fields "$j" "$WS_T/pr-text$1") || { ws_bad "could not read the PR's answer (the parser failed)"; return 1; }
+  { IFS= read -r PR_OK; IFS= read -r PR_NUM; IFS= read -r PR_STATE; IFS= read -r PR_BASE_REPO; IFS= read -r PR_HEAD_REPO
+    IFS= read -r PR_HEAD; IFS= read -r PR_BASE; IFS= read -r PR_REF; } <<< "$out"
+  if [ "$PR_OK" != OK ]; then ws_bad "GitHub's PR answer can't be used (${out#ERR })"; return 1; fi
+  local lc_app lc_base lc_head
+  lc_app=$(printf '%s' "$WS_APP_REPO" | tr 'A-Z' 'a-z'); lc_base=$(printf '%s' "$PR_BASE_REPO" | tr 'A-Z' 'a-z')
+  lc_head=$(printf '%s' "$PR_HEAD_REPO" | tr 'A-Z' 'a-z')
+  if [ "$PR_NUM" != "$PR_ARG" ]; then ws_bad "GitHub answered for another PR number"; return 1; fi
+  if [ "$lc_base" != "$lc_app" ]; then ws_bad "the PR is not in the app repo the workspace names (W2.3)"; return 1; fi
+  if [ "$lc_head" != "$lc_base" ]; then ws_bad "the PR comes from a fork (or its head repo is gone): not gated (W2.3)"; return 1; fi
+  if [ "$PR_STATE" != open ]; then ws_bad "the PR is not open"; return 1; fi
+  return 0
+}
+# ws_gate_file <file> <result> <shown name>: the header of a gate file of workspace main (format: tasks/6a brief, 6a-2).
+ws_gate_file() {
+  local f=$1 want=$2 name=$3 ln=0 inhdr=1 line k v seen=" " errs="" app="" pr="" head="" wsn="" lc
+  gerr() { errs="$errs${errs:+; }$1"; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    ln=$((ln + 1)); line=${line%$'\r'}
+    if [ $ln = 1 ]; then
+      [[ $line =~ ^(\*\*)?Result:(\*\*)?[[:space:]]*$want[[:space:]]*$ ]] || gerr "first line is not 'Result: $want'"
+      continue
+    fi
+    if [ $inhdr = 1 ]; then
+      if [ -z "$line" ]; then inhdr=0; continue; fi
+      if [[ $line =~ ^([A-Za-z-]+):\ (.*)$ ]]; then
+        k=${BASH_REMATCH[1]}; v=${BASH_REMATCH[2]}
+        case "$k" in
+          App-Repo|PR|Head|Workspace) ;;
+          *) gerr "unknown header field on line $ln"; continue ;;
+        esac
+        case "$seen" in *" $k "*) gerr "header field $k given twice"; continue ;; esac
+        seen="$seen$k "
+        case "$k" in App-Repo) app=$v ;; PR) pr=$v ;; Head) head=$v ;; Workspace) wsn=$v ;; esac
+      else
+        gerr "header line $ln is not '<Field>: <value>'"
+      fi
+    elif [[ $line =~ ^(App-Repo|PR|Head|Workspace): ]]; then
+      gerr "a header field outside the header (line $ln)"
+    fi
+  done < "$f"
+  [ $ln -ge 1 ] || gerr "empty file"
+  for k in App-Repo PR Head Workspace; do case "$seen" in *" $k "*) ;; *) gerr "header field $k missing" ;; esac; done
+  # Every field that is present is checked, an empty value included (round 2, review 1): its pattern, then its binding.
+  case "$seen" in *" App-Repo "*)
+    lc=$(printf '%s' "$app" | tr 'A-Z' 'a-z')
+    if ! [[ $app =~ $WS_APP_RE ]]; then gerr "App-Repo is not '<owner>/<repo>'"
+    elif [ "$lc" != "$(printf '%s' "$WS_APP_REPO" | tr 'A-Z' 'a-z')" ]; then gerr "App-Repo is not the workspace's app repo"; fi ;;
+  esac
+  case "$seen" in *" PR "*)
+    if ! [[ $pr =~ ^[1-9][0-9]{0,9}$ ]]; then gerr "PR is not a PR number"
+    elif [ "$pr" != "$PR_ARG" ]; then gerr "PR is not this PR's number"; fi ;;
+  esac
+  case "$seen" in *" Head "*)
+    if ! [[ $head =~ ^[0-9a-fA-F]{40}$ ]]; then gerr "Head is not a full 40-hex commit id"
+    elif [ "$(printf '%s' "$head" | tr 'A-F' 'a-f')" != "$PR_HEAD" ]; then gerr "Head is not the PR's current head"; fi ;;
+  esac
+  case "$seen" in *" Workspace "*)
+    if ! [[ $wsn =~ $WS_CUSTOMER_RE ]]; then gerr "Workspace is not a customer id"
+    elif [ "$wsn" != "$WS_CUSTOMER" ]; then gerr "Workspace is not this workspace"; fi ;;
+  esac
+  if [ -z "$errs" ]; then echo "  PASS  $name: $want (bound to this app repo, PR, head commit and workspace)"; return 0; fi
+  ws_bad "$name: $errs"; return 1
+}
+ws_gate() {
+  local t rc tmo g want
+  FAIL=0
+  echo "gate-check (workspace mode) for PR $PR_ARG"
+  for t in $(ws_missing_tools gh); do ws_bad "$t not found on PATH (required in workspace mode)"; done
+  [ $FAIL = 0 ] || ws_end
+  WS_T=$(mktemp -d) || { ws_bad "could not create a temp dir"; ws_end; }
+  trap 'rm -rf -- "$WS_T"' EXIT
+  # W2.6: this script and its helpers are the framework's main, unchanged (the 6c runner makes this binding).
+  local h o u
+  h=$(wsg -C "$WS_FW" rev-parse --verify -q "HEAD^{commit}" 2>/dev/null)
+  o=$(wsg -C "$WS_FW" rev-parse --verify -q "refs/remotes/origin/main^{commit}" 2>/dev/null)
+  if [ -z "$h" ] || [ "$h" != "$o" ]; then
+    ws_bad "the framework checkout is not at origin/main: gate-check runs from the framework's main only"
+  elif ! wsg -C "$WS_FW" diff --quiet HEAD -- scripts/ 2>/dev/null; then
+    ws_bad "the framework checkout has changes under scripts/"
+  else
+    u=$(wsg -C "$WS_FW" ls-files --others -z -- scripts/ 2>/dev/null | tr '\000' '\n' | grep -vxF scripts/template/checks.local.txt)
+    if [ -n "$u" ]; then ws_bad "the framework checkout has untracked files under scripts/"
+    else echo "  PASS  the framework checkout is a clean origin/main"; fi
+  fi
+  ws_pr 1 || ws_end
+  echo "  PASS  PR read from GitHub: open, in the workspace's app repo, not from a fork, head ${PR_HEAD:0:12}"
+  HEAD_REF=$PR_HEAD
+  if ! wsg -C "$WS_APP" cat-file -e "$PR_HEAD^{commit}" 2>/dev/null || ! wsg -C "$WS_APP" cat-file -e "$PR_BASE^{commit}" 2>/dev/null; then
+    ws_bad "the PR's head or base commit is not in the app clone (fetch the PR first)"; ws_end
+  fi
+  # The task id from the PR's branch <type>/<id>-<name>; <id> is checked before it is used in a path (W4.4).
+  ID=""; [[ $PR_REF =~ ^[a-z]+/([0-9]+[a-z0-9]*)- ]] && ID=${BASH_REMATCH[1]}
+  if [ -z "$ID" ] || ! [[ $ID =~ $WS_TASK_ID_RE ]]; then
+    ws_bad "the PR's branch doesn't name a task (<type>/<id>-<name>, <id> like 6a or 42)"; ws_end
+  fi
+  echo "  (task $ID)"
+  # W2.1-W2.5: the gate files of workspace main, bound to this app repo, PR, head and workspace.
+  for g in security-gate.md:PASS review.md:APPROVE; do
+    want=${g#*:}; g=${g%%:*}
+    if ! ws_blob "specs/$ID/$g" "$WS_T/$g"; then ws_bad "specs/$ID/$g on the workspace's main: $WS_ERR"; continue; fi
+    ws_gate_file "$WS_T/$g" "$want" "specs/$ID/$g"
+  done
+  # W2.9: leak-check on the PR's range, branch, title and body, with the workspace's deny list (W3.12), in time.
+  local mb
+  if ! ws_blob deny.txt "$WS_T/deny.txt"; then ws_bad "leak check: deny.txt on the workspace's main: $WS_ERR"
+  elif ! mb=$(wsg -C "$WS_APP" merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null) || [ -z "$mb" ]; then
+    ws_bad "leak check: the PR's base and head have no merge-base"
+  elif ! tmo=$(ws_leak_timeout); then
+    ws_bad "leak check: LEAK_CHECK_TIMEOUT is not a number of seconds from 1 to 3600"
+  else
+    ws_leak_check "$tmo" "$WS_T/leak.out" "$mb..$PR_HEAD" "$PR_REF" "$WS_T/deny.txt" "$WS_T/pr-text1"; rc=$?
+    case $rc in
+      0) echo "  PASS  leak check: the PR's commits, branch, title and body hold nothing of the person's side" ;;
+      124) ws_bad "leak check: no result within $tmo s" ;;
+      *) ws_bad "leak check failed (exit $rc):"; sed 's/^/          /' "$WS_T/leak.out" ;;
+    esac
+  fi
+}
+# W2.2: the head GitHub reports now must be the head that was checked.
+ws_recheck() {
+  local first=$PR_HEAD
+  if ws_pr 2; then
+    if [ "$PR_HEAD" != "$first" ]; then ws_bad "the PR's head moved while it was checked: run the gate again"
+    # Round 2, security S1: the title and body leak-check scanned must still be the PR's.
+    elif ! cmp -s "$WS_T/pr-text1" "$WS_T/pr-text2"; then ws_bad "the PR's title or body changed while it was checked: run the gate again"
+    else echo "  PASS  the PR's head, title and body are unchanged since the check started"; fi
+  fi
+}
+WS_MODE=0
+if [ $WS_N -gt 0 ] || [ $APP_N -gt 0 ] || [ $PR_N -gt 0 ]; then
+  WS_MODE=1
+  ws_usage() { echo "gate-check: FAIL $1"; echo "usage: scripts/gate-check.sh --workspace <dir> --app <dir> --pr <number>"; exit 2; }
+  [ $OLD_N = 0 ] || ws_usage "--base, --head and --branch are not used in workspace mode (the PR is read from GitHub)"
+  { [ $WS_N = 1 ] && [ $APP_N = 1 ] && [ $PR_N = 1 ]; } || ws_usage "--workspace, --app and --pr go together, each once"
+  case "$WS_ARG" in -*) ws_usage "the value of --workspace can't start with '-'" ;; esac
+  case "$APP_ARG" in -*) ws_usage "the value of --app can't start with '-'" ;; esac
+  [[ $PR_ARG =~ ^[1-9][0-9]{0,9}$ ]] || ws_usage "--pr must be a PR number"
+  WS_LIB="$(dirname -- "${BASH_SOURCE[0]}")/lib/workspace.sh"
+  [ -f "$WS_LIB" ] || ws_usage "workspace mode needs the framework's scripts/lib/workspace.sh"
+  # shellcheck source=lib/workspace.sh
+  . "$WS_LIB" || exit 2
+  ws_setup "$WS_ARG" "$APP_ARG"; rc=$?
+  [ $rc = 0 ] || { echo "gate-check: FAIL $WS_ERR"; exit $rc; }
+  git() { wsg -C "$WS_APP" "$@"; }
+  ws_gate
+fi
+# <<< 6a-2 workspace mode
 while [ $# -gt 0 ]; do
   [ -n "${2:-}" ] || { echo "gate-check: FAIL $1 needs a value"; exit 2; }
   case "$1" in
@@ -187,6 +401,7 @@ while [ $# -gt 0 ]; do
     *) echo "gate-check: FAIL unknown argument $1"; exit 2 ;;
   esac; shift 2
 done
+if [ "$WS_MODE" = 0 ]; then  # 6a-2 workspace mode (single-repo mode below, unchanged and not indented, up to its "fi")
 cd "$(git rev-parse --show-toplevel)" || exit 2
 BRANCH="${BRANCH_ARG:-${GITHUB_HEAD_REF:-$(git rev-parse --abbrev-ref HEAD)}}"
 ID=$(printf '%s' "$BRANCH" | sed -nE 's#^[a-z]+/([A-Za-z0-9]+)-.*#\1#p')
@@ -329,6 +544,7 @@ if [ -n "${PR_CURRENT_BASE+set}" ]; then
     echo "  FAIL  PR base is not main (GitHub reports '$(printf '%s' "$PR_CURRENT_BASE" | tr -d '\000-\037' | cut -c1-100)'): merge-gate only approves PRs into main"; FAIL=1
   fi
 fi
+fi  # 6a-2 workspace mode (end of single-repo mode)
 
 # merge-gate spoofing (task 4c, S14; header). The awk reader prints facts, one per line:
 #   U<TAB><line><TAB><why>  file can't be read safely (nothing else is printed)
@@ -632,6 +848,7 @@ b4_text() {
 spoof_file() {
   local p="$1" b="$2" changed="$3" size facts why line exempt=0 is_gate=0 r T w D
   [ "$p" = ".github/workflows/gate.yml" ] && is_gate=1
+  [ "$WS_MODE" = 1 ] && is_gate=0  # 6a-2 workspace mode (W2.8: no exempt file)
   # The blob is written once to a temp file and every check reads the file: each decision is made on
   # the captured output ([ -n "$line" ]), never on a pipeline's status, so a big file can't make a
   # check skip through SIGPIPE (review B-1), and the reader's line and reason are always reported.
@@ -676,6 +893,9 @@ spoof_file() {
   # B2. Drift exception (task 4ea, decision 2026-11-27-4ea-drift-issues-write-exception.md): exactly
   # .github/workflows/drift.yml, its only B2 write grant is one issues: write, all triggers allowlisted.
   w=$(printf '%s\n' "$facts" | sed -n "s/^W$TB//p")
+  if [ "$WS_MODE" = 1 ] && [ -n "$w" ]; then  # 6a-2 workspace mode (W2.8: no drift.yml exception, a B2 grant FAILs)
+    r=$(printf '%s\n' "$w" | sed -n 1p); sfail "$p" "grants write access to checks, statuses, issues, pull-requests, actions or security-events (line ${r%%$TB*})"; w=""  # 6a-2 workspace mode
+  fi  # 6a-2 workspace mode
   if [ -n "$w" ]; then
     D=$(printf '%s\n' "$facts" | sed -n "s/^D$TB//p")
     if [ "$p" = ".github/workflows/drift.yml" ] && [ "$(printf '%s\n' "$w" | grep -c .)" = 1 ] && [ "${w#*$TB}" = issues ] && [ "$D" = ok ]; then
@@ -692,6 +912,7 @@ spoof_file() {
 }
 SPOOF_TMP=$(mktemp) || { echo "  FAIL  merge-gate spoofing: could not create a temp file"; echo "gate-check: FAIL"; exit 1; }
 trap 'rm -f "$SPOOF_TMP"' EXIT
+[ "$WS_MODE" = 1 ] && trap 'rm -f "$SPOOF_TMP"; rm -rf -- "$WS_T"' EXIT  # 6a-2 workspace mode
 if ! HEAD_C=$(git rev-parse --verify -q "$HEAD_REF^{commit}") || ! TREE=$(git -c core.quotePath=true ls-tree -r --full-tree "$HEAD_C"); then
   sfail "$HEAD_REF" "the head commit's tree can't be listed"
 else
@@ -710,6 +931,7 @@ else
     case "$lp" in *.yml|*.yaml) ;; *) continue ;; esac
     base_b=$(git rev-parse -q --verify "$BASE:$p" 2>/dev/null || true)
     changed=1; [ -n "$base_b" ] && [ "$base_b" = "$b" ] && changed=0
+    [ "$WS_MODE" = 1 ] && changed=1  # 6a-2 workspace mode (W2.8: every app workflow gets every check)
     # Exempt gate file (a): exactly this path, same blob as the base's.
     [ "$p" = ".github/workflows/gate.yml" ] && [ $changed = 0 ] && continue
     spoof_file "$p" "$b" "$changed"
@@ -721,4 +943,5 @@ else
   FAIL=1
 fi
 
+[ "$WS_MODE" = 1 ] && ws_recheck  # 6a-2 workspace mode (W2.2: last, after every other check)
 if [ $FAIL = 0 ]; then echo "gate-check: PASS"; exit 0; else echo "gate-check: FAIL"; exit 1; fi

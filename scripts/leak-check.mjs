@@ -12,8 +12,9 @@
 //   - an edited copy at our own path (scripts/, templates/, .claude/, AGENTS.md, CLAUDE.md): half or more of our
 //     file's non-trivial lines (trimmed, 8+ characters, not only braces), and at least 3, are in the app's file;
 //   - a workspace path: our note names under tasks/ or specs/ at the root (TASK_BRIEF.md, lessons.md, PLAN.md, the
-//     gate files, threat-model.md, schema.md, test-plan.md, live-checks.md, decisions.md, decisions/*.md, incidents/*.md), and anything in a task
-//     folder tasks/<id>/ or specs/<id>/ (<id> like 6a or 42); an app's own tasks/queue.py passes;
+//     gate files, threat-model.md, schema.md, test-plan.md, live-checks.md, decisions.md, decisions/*.md, incidents/*.md), and any .md
+//     file in a task folder tasks/<id>/ or specs/<id>/ (<id> like 6a or 42); an app's own tasks/queue.py,
+//     specs/2fa/login.spec.ts or tasks/2024/cleanup.ts passes (task 6a-2: the task-folder rule is .md only);
 //   - a deny or hash value (scripts/template/checks.txt from this checkout's HEAD, the git-ignored checks.local.txt,
 //     the workspace's own list from --workspace-deny), in blobs, paths, raw commit objects (message, author,
 //     committer, every header), the branch name and the PR title and body (--pr-text);
@@ -47,7 +48,7 @@ const WS_DIRS = new Set(["tasks", "specs"]);
 const WS_NAMES = new Set(["task_brief.md", "lessons.md", "security-gate.md", "review.md", "post-deploy.md", "threat-model.md", "plan.md",
   "schema.md", "test-plan.md", "live-checks.md", "decisions.md"]);
 const WS_NOTE_DIRS = new Set(["decisions", "incidents"]); // tasks/decisions/*.md, tasks/incidents/*.md
-const TASK_ID = /^[0-9]+[a-z0-9]*$/; // tasks/<id>/ and specs/<id>/ are task folders: anything in them FAILs
+const TASK_ID = /^[0-9]+[a-z0-9]*$/; // tasks/<id>/ and specs/<id>/ are task folders: any .md file in them FAILs
 // An edited copy at our own path (scripts/, templates/, AGENTS.md, CLAUDE.md, .claude/): FAILs when at least half of
 // the framework file's non-trivial lines (trimmed, 8+ characters, not just braces) are in it, and at least MIN_SHARED.
 const SAME_PATH = (p) => /^(scripts|templates|\.claude)\//.test(p) || ["AGENTS.md", "CLAUDE.md"].includes(p);
@@ -220,7 +221,7 @@ try {
   const isWsPath = (fp) => {
     const segs = fp.split("/"), name = segs.at(-1);
     return segs.length > 1 && WS_DIRS.has(segs[0]) &&
-      (WS_NAMES.has(name) || (WS_NOTE_DIRS.has(segs.at(-2)) && name.endsWith(".md")) || (segs.length > 2 && TASK_ID.test(segs[1])));
+      (WS_NAMES.has(name) || (WS_NOTE_DIRS.has(segs.at(-2)) && name.endsWith(".md")) || (segs.length > 2 && TASK_ID.test(segs[1]) && name.endsWith(".md")));
   };
   const normalized = (buf) => Buffer.from(buf.toString("latin1").replace(/\r\n?/g, "\n").replace(/[ \t\f\v]+$/gm, "").replace(/\n+$/, ""), "latin1");
   const fwHashes = new Set();

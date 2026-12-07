@@ -345,7 +345,33 @@ describe("pilot history: gate.yml and the gate scripts against main at 2ba244c (
     // Task 4ie (AC-F5) added one protected path, .claude-plugin; that line is put back before the comparison.
     const undo4ie = (lines: string[]) =>
       lines.map((l) => l.replace(/^( {16}package\.json package-lock\.json supabase\/config\.toml) \.claude-plugin\)$/, "$1)"));
-    expect(undo4ie(strip(CHECK_SH))).toEqual(strip(at4cb("scripts/gate-check.sh")));
+    // Task 6a-2 (workspace mode) only adds lines: one block from "# >>> 6a-2 workspace mode" to "# <<< 6a-2 workspace
+    // mode", and single lines ending in "# 6a-2 workspace mode" (an optional "(...)" note after it). undo6a2 removes
+    // exactly those; every single-repo line is still compared as it is.
+    const undo6a2 = (text: string) => {
+      const lines = text.split("\n");
+      const open = lines.flatMap((l, i) => (/^# >>> 6a-2 workspace mode/.test(l) ? [i] : []));
+      const close = lines.flatMap((l, i) => (/^# <<< 6a-2 workspace mode$/.test(l) ? [i] : []));
+      expect(open.length).toBe(1);
+      expect(close.length).toBe(1);
+      expect(close[0]).toBeGreaterThan(open[0]);
+      const kept = [...lines.slice(0, open[0]), ...lines.slice(close[0] + 1)];
+      const marked = kept.filter((l) => / # 6a-2 workspace mode( \(.*\))?$/.test(l));
+      // Round 3: the marked lines are pinned by their text, in order (a new one fails here until it is reviewed).
+      expect(marked).toEqual([
+        "if [ \"$WS_MODE\" = 0 ]; then  # 6a-2 workspace mode (single-repo mode below, unchanged and not indented, up to its \"fi\")",
+        "fi  # 6a-2 workspace mode (end of single-repo mode)",
+        "  [ \"$WS_MODE\" = 1 ] && is_gate=0  # 6a-2 workspace mode (W2.8: no exempt file)",
+        "  if [ \"$WS_MODE\" = 1 ] && [ -n \"$w\" ]; then  # 6a-2 workspace mode (W2.8: no drift.yml exception, a B2 grant FAILs)",
+        "    r=$(printf '%s\\n' \"$w\" | sed -n 1p); sfail \"$p\" \"grants write access to checks, statuses, issues, pull-requests, actions or security-events (line ${r%%$TB*})\"; w=\"\"  # 6a-2 workspace mode",
+        "  fi  # 6a-2 workspace mode",
+        "[ \"$WS_MODE\" = 1 ] && trap 'rm -f \"$SPOOF_TMP\"; rm -rf -- \"$WS_T\"' EXIT  # 6a-2 workspace mode",
+        "    [ \"$WS_MODE\" = 1 ] && changed=1  # 6a-2 workspace mode (W2.8: every app workflow gets every check)",
+        "[ \"$WS_MODE\" = 1 ] && ws_recheck  # 6a-2 workspace mode (W2.2: last, after every other check)",
+      ]);
+      return kept.filter((l) => !marked.includes(l)).join("\n");
+    };
+    expect(undo4ie(strip(undo6a2(CHECK_SH)))).toEqual(strip(at4cb("scripts/gate-check.sh")));
   });
 
 

@@ -4,7 +4,7 @@
 |-------|-------|
 | State | IN_PROGRESS |
 | Owner role | devops-cicd (scripts, workspace skeleton and its README); qa-test (tests) |
-| Branch | `feat/6a-workspace` (slice 6a-1); 6a-2 on its own branch after 6a-1 merges |
+| Branch | `feat/6a-workspace` (slice 6a-1, merged); `feat/6a2-cross-repo` (slice 6a-2) |
 | Worktree | none |
 | Depends on | PR 50 (plan) merged |
 
@@ -46,9 +46,9 @@ work across the two, and adds the check that keeps them apart.
     the `next dev` block in `AGENTS.md`) are not framework files (orchestrator decision, 2026-12-07, round 2);
   - a **workspace path**: our note names under `tasks/` or `specs/` at the app's root (`TASK_BRIEF.md`,
     `lessons.md`, `PLAN.md`, `security-gate.md`, `review.md`, `post-deploy.md`, `threat-model.md`, `schema.md`,
-    `test-plan.md`, `live-checks.md`, `decisions.md`, `decisions/*.md`, `incidents/*.md`), any file in a task folder `tasks/<id>/` or `specs/<id>/`
+    `test-plan.md`, `live-checks.md`, `decisions.md`, `decisions/*.md`, `incidents/*.md`), any `.md` file in a task folder `tasks/<id>/` or `specs/<id>/`
     (`<id>` matches `^[0-9]+[a-z0-9]*$`), or any file there that matches by content or phrase as above; an app's own
-    `tasks/queue.py` or `specs/test_api.py` passes;
+    `tasks/queue.py`, `specs/test_api.py`, `specs/2fa/login.spec.ts` or `tasks/2024/cleanup.ts` passes (6a-2: `.md` only);
   - a **deny or hash value**: the `deny` and `hash` lines of `scripts/template/checks.txt`, `checks.local.txt` and the
     workspace's own deny list.
   It scans every commit in the range (a file added then deleted stays in history), commit messages, author and
@@ -260,5 +260,156 @@ now has 33 tests and `export-template.test.ts` has 253. eslint is clean.
   and `tasks/2024/cleanup.ts` FAIL today); gate-check and verify always pass `--workspace-deny <workspace>/deny.txt`
   and run leak-check with a timeout that counts as a FAIL; known limits in W3.13 (partial copies under 50% at our
   path, edited copies at another path).
+
+### devops-cicd + qa-test (6a-2), 2026-12-07
+
+Slice 6a-2: AC3, AC4, AC6's cross-repo cases, and the two orchestrator follow-ups. Files: `scripts/board.sh`,
+`scripts/lessons.sh`, `scripts/gate-check.sh`, `scripts/verify.sh`, new `scripts/lib/workspace.sh` (pilot-only through
+the existing `P scripts/lib/**` line; a second line for it would be "classified twice"), `scripts/leak-check.mjs`,
+`templates/workspace/README.md`, `scripts/template/manifest.txt` (`P tests/integration/workspace-mode.test.ts`), new
+`tests/integration/workspace-mode.test.ts`, `tests/integration/leak-check.test.ts`.
+
+**Contract.**
+- `board.sh | lessons.sh --workspace <dir> --app <dir>`; `verify.sh --workspace <dir> --app <dir> [--base <b>] [--no-db]`
+  (`--brief` refused); `gate-check.sh --workspace <dir> --app <dir> --pr <n>` (`--base/--head/--branch` refused). Both
+  flags or neither: one alone, twice, empty, or a value starting with `-` is exit 2 (W4.1). Without the flags nothing
+  changes: the scripts never load the lib, and a test compares all four with their copies at `db2ec00`.
+- `scripts/lib/workspace.sh` `ws_setup` (W4.2, exit 2): both dirs resolved, different, not nested, each the top of its
+  own git repo, different git common dirs, neither inside, around or sharing a repo with the framework, nor holding
+  `ORCHESTRATOR.md` + `roles/`. The workspace's `refs/heads/main` has `WORKSPACE` as a regular file with exactly one
+  `customer:` and one `app:` line (W1.8 patterns), nothing else. The app has no `WORKSPACE` (worktree or HEAD).
+  W4.3 (exit 1): `remote.origin.url` and, if set, `remote.origin.pushurl` are github.com https/ssh URLs naming the `app:`
+  repo (case-insensitive); a local `url.*.insteadOf` FAILs.
+- W1.9/W4.5: in workspace mode every git call goes to `-C <dir>` with `core.fsmonitor=false`, `core.hooksPath=/dev/null`,
+  `core.attributesFile=/dev/null`, `diff.external=`, `core.untrackedCache=false`, `log.showSignature=false`,
+  `--no-replace-objects`, `GIT_CONFIG_NOSYSTEM=1`; the same settings go to child processes through `GIT_CONFIG_COUNT`.
+  Inherited `GIT_*` location variables are dropped. `GITHUB_*`, `FRAMEWORK_*` and `PR_*` are not read.
+- board/lessons copy `tasks/lessons.md`, `tasks/*/TASK_BRIEF.md` or `tasks/*/lessons.md` from workspace main (cat-file)
+  into a temp dir and run the old logic there; a symlink or unsafe path is reported (exit 1) and not read (W4.6, W1.3).
+- gate-check (header of the script has the full rule list): framework checkout `HEAD` = its `origin/main`, nothing
+  changed or untracked under `scripts/` except the git-ignored `checks.local.txt` (W2.6); `gh api
+  repos/<app: line>/pulls/<n>`, parsed by node in the lib (W2.7: gh error, non-JSON, missing field, null, wrong number,
+  not open, base repo not the `app:` repo, fork or gone head repo: FAIL); head and base must already be in the app
+  clone (gate-check never fetches: a fetch would run the clone's credential helpers); task id from the API's head ref;
+  gate files from workspace main; spoof checks on every app workflow, no exemption (W2.8); leak-check on
+  `merge-base(base.sha, head.sha)..head.sha` with the API's ref, title and body and `deny.txt` from main (W2.9); a
+  second API read at the end must give the same head (W2.2).
+- verify: checks run in the app clone; brief `tasks/<id>/TASK_BRIEF.md` from workspace main, `<id>` from the app's own
+  branch and `^[0-9]+[a-z0-9]*$`; `tasks/**` and the gate files are not always allowed (W4.4); gitleaks is required and
+  runs on `merge-base..HEAD` with the framework's `scripts/template/gitleaks.toml` (the repo has no `.gitleaks.toml`),
+  an empty `--gitleaks-ignore-path`, `--ignore-gitleaks-allow`, `GITLEAKS_CONFIG*` unset, and log options
+  `--no-ext-diff --no-textconv --no-show-signature`; a `[leak check]` section runs leak-check with `deny.txt`.
+- Follow-up (b): gate-check and verify always pass `--workspace-deny` (deny.txt from workspace main, written to a temp
+  file; missing or a symlink FAILs) and run leak-check under a timeout: `LEAK_CHECK_TIMEOUT` seconds, 1-3600, default
+  600; no result in time, or a malformed value, is a FAIL.
+- Follow-up (a): leak-check's task-folder rule applies to `.md` files only (AC5 reworded above).
+
+**Gate file header (workspace mode).** Line 1 `Result: PASS` / `Result: APPROVE` (or `**Result:** ...`, as today).
+Lines 2.. until the first blank line: exactly `App-Repo: <owner>/<repo>`, `PR: <n>`, `Head: <40 hex>`,
+`Workspace: <customer>`, any order, each once, `<Field>: <value>` with one space. Unknown, repeated or missing fields,
+a header line of another shape, or one of the four names starting a line after the blank line: FAIL. Written down in
+`templates/workspace/README.md` and the gate-check header.
+
+**Rows covered, by test name** (`workspace-mode.test.ts`, 26 tests, all pass):
+- W4.1: "W4.1: --workspace or --app alone, an empty or '-x' value, or a flag twice is exit 2 in all four scripts,
+  never single-repo mode"; "W4.1: without the flags the four scripts print exactly what main's copies print (board,
+  lessons, gate-check, verify)"
+- W4.2: "W4.2: swapped flags, one dir twice, an app inside the workspace, the framework as either dir, ..."
+- W4.3: "W4.3: an app clone whose origin is another repo, missing, not github.com, with a different push URL or
+  rewritten by insteadOf: exit 1 in all four scripts"
+- W4.4: "W4.4: an app branch adding tasks/1a/notes.md or specs/1a/security-gate.md FAILs ..."
+- W4.5: "W4.5: run from inside the framework with GITHUB_HEAD_REF=feat/9-x set, verify.sh reads the app's own branch"
+- W4.6 and W1.3 (board/lessons): "W4.6/W1.3: board.sh and lessons.sh read the workspace's main only ..."
+- AC4: "AC4: gate files on the workspace's main bound to the app repo, PR number, head SHA and workspace PASS; ..."
+- W2.1 to W2.9: "W2.1: a gate for HEAD~1, ...", "W2.2: the PR's head moves ...", "W2.3: a gate for another repo, workspace
+  B's gate copied into A, ...", "W2.4: a gate with PR: 7 checked for PR 8, ...", "W2.5: a PASS only in the workspace's
+  working tree or on a side branch, ...", "W2.6: gate-check run from a framework checkout with an extra commit, ...",
+  "W2.7: gh exiting 1, non-JSON, {}, ...", "W2.8: app workflows with a merge-gate job, ...", "W2.9: leaks of each kind
+  with PASS gate files FAIL the gate: ..."
+- W1.3 (gate-check, verify): "W1.3: a gate file or deny.txt committed on the workspace's main as a symlink ...", "W1.3:
+  a brief committed on the workspace's main as a symlink, or only on a side branch: FAIL, not followed"
+- W1.7 (gate-check): "W1.7: a PR body with $(...) and backticks is data; a 2 MiB body FAILs (can't scan); nothing runs"
+- W1.9: "W1.9: the app's fsmonitor, hooksPath, clean/smudge filters, textconv, external diff and gpg program never run
+  in gate-check, verify, board or lessons" (it also proves the trap fires for a plain `git status`)
+- W5: "W5: board.sh and lessons.sh with git missing from PATH, ...", "W2.9/W5: deny.txt missing on the workspace's main,
+  a leak-check that never finishes (LEAK_CHECK_TIMEOUT) or a malformed timeout: FAIL", "W5: in workspace mode a missing
+  gitleaks or node is a FAIL, never a skip; ...", and W2.7's gh/node/git-missing cases
+- AC3/AC6: "AC3: end to end: brief from the workspace's main, scope, gitleaks with the framework's config, leak check
+  with deny.txt, the project steps: PASS", "AC3: leaks of each kind on the app branch FAIL verify's leak check: ..."
+
+Other test runs (one file at a time, through db-lock): leak-check 35, task-scripts 35, new-workspace 30, gate-check 87,
+gate-spoof 299, verify-fixes 123, export-template 253, all pass. eslint clean on the changed TS/MJS files;
+`tsc --noEmit` reports only the known `app/layout.tsx` error. shellcheck was not run: it isn't installed here and
+running a downloaded copy was refused; CI's shellcheck step decides.
+
+**Decisions and departures.**
+- `gate-check.sh` gets a third flag, `--pr <n>`: the PR number can't come from anywhere else safely.
+- AC32 of task 4c (gate-check.sh names no node/python/jq) still holds for the file: the node parts of workspace mode
+  (the PR JSON reader, leak-check) live in `scripts/lib/workspace.sh`. Workspace mode does need node (W1.7, W2.9).
+- W2.8: every app workflow gets S14-A and B1-B4, B3 included, so a customer CI file without `permissions:` FAILs. The
+  threat model lists only reserved names, merge-gate text, the environment and checks/statuses write; I kept B3
+  (fail closed). Security to confirm or relax.
+- The PR's base branch is not checked (any base of the app repo); the gate binds repo, number and head only.
+- verify in workspace mode lists committed changes and untracked files only: a worktree diff of tracked files would
+  run the clone's clean filters (W1.9). The leak check and gate-check see every commit. The app's own package.json
+  scripts still run, as in single-repo mode: that executes app code by design (A5 limit; the 6c runner's sandbox).
+- `LEAK_CHECK_TIMEOUT` is an env knob (default 600 s); a smaller value only fails sooner, a bad one FAILs.
+- Exported copies of the four scripts (F lines) have no workspace mode: without `scripts/lib/workspace.sh` they stop
+  with exit 2. The export test still passes.
+- W4.2 errors are exit 2, W4.3 errors exit 1 (a FAIL), in all four scripts.
+
+**For security (threat model wording, not edited here).** W3.3/W3.13: the task-folder rule is `.md` files only. W2.6:
+the git-ignored `scripts/template/checks.local.txt` is the one untracked file allowed under `scripts/`. W2.8: B3 and
+the drift.yml/gate.yml exemptions (off in workspace mode). W4.3: push URL and `insteadOf` are checked too. W2.7: head
+and base must be in the app clone (no fetch). W1.3: board/lessons report symlinked notes. Header format above (W2).
+
+**Limits.** W2.6 is only as strong as the runner (a modified copy can drop the check). Uncommitted tracked edits are
+not in verify's workspace-mode scope list. `gitleaks` scans the branch range only, not the app's whole history.
+
+**Round 2 (review CHANGES_REQUESTED, security PASS with Low findings), devops-cicd + qa-test, 2026-12-07.**
+`workspace-mode.test.ts` now has 27 tests. Other runs (one file each, via db-lock): task-scripts 35,
+pilot-history-tasks 4, pilot-history-gate 29, db-lock 65, gate-check 87, gate-spoof 299, verify-fixes 123, export-template
+253, new-workspace 30, leak-check 35; all pass.
+- Review 1 (must-fix): every header field that is present is checked against its pattern (App-Repo `<owner>/<repo>`,
+  PR digits, Head 40 hex, Workspace customer id) and then its binding; an empty value FAILs. Test: the W2.1 table gains
+  the four empty-value cases, an all-empty header and a wrong-shape case (`acme-co/shop/x`, `07`, `Acme`).
+- Security S1: the second API read must also give the same title and body (compared byte for byte with what
+  leak-check scanned). Test: W2.2, a changed body and a changed title on the second read FAIL.
+- Security S3: verify.sh reads `$CHANGED` one path per line (`while IFS= read -r`) in the scope check and the
+  fallback secret scan, in both modes, so a path is never glob-expanded or split on spaces. Paths that hold a newline
+  are quoted by git (core.quotePath), so a line loop is enough; I didn't use `-d ''`. Single-repo output is otherwise
+  the same (the db2ec00 comparison test still passes). Test: "W4.4/S3: a committed path with a glob character
+  (sr?/e.ts) deleted from the working tree is still checked ..., in workspace and single-repo mode".
+- Security S4: `gh api` runs under `ws_timeout` (`GH_API_TIMEOUT`, 1-3600 s, default 60); no answer in time or a bad
+  value FAILs. Test: W2.7, a fake gh that sleeps 60 s with `GH_API_TIMEOUT=1`.
+- Review 2: `ws_timeout` starts the command in its own process group (job control on while it starts) and kills the
+  whole group on a timeout. Test: W2.9/W5, the hanging leak-check starts a child `sleep`, which must be gone after the
+  FAIL, and no "Terminated" line is printed.
+- Review 3: `templates/workspace/README.md` says a customer workflow without `permissions:`, with a B2 write grant, a
+  reserved merge-gate name or the text `merge-gate` fails the gate in workspace mode, by design.
+- Review 4: board.sh and lessons.sh say "the workspace's main has no tasks/ directory" in workspace mode. Test: the
+  W5 board/lessons test.
+- Review 5: the verify.sh header says the test lock lives in the app clone's git dir in workspace mode.
+- Security 2 (the PR's base branch is not checked) is left for 6b, as the orchestrator decided.
+- CI, db-lock AC34 (verify.sh sources nothing): `scripts/lib/workspace.sh` can now also run as a command (`bash
+  workspace.sh setup|blob|secs|leak-check|tasks ...`). verify.sh, board.sh and lessons.sh call it as a separate process
+  and read its output as data (`setup` prints four values, then `unset GIT_x` / `export GIT_x=value` lines that
+  verify.sh applies name by name, never evaluated). gate-check.sh still sources the lib: it uses about fifteen helpers
+  and shares state (FAIL, HEAD_REF, the temp dir) with the spoof section, AC34 doesn't cover it, and W2.6 requires the
+  lib to be the framework's clean origin/main. db-lock.test.ts: 65 pass.
+- CI, pilot-history-gate AC13/AC19: gate-check.sh's single-repo lines are back to their exact text. All workspace code
+  sits in one block from `# >>> 6a-2 workspace mode` to `# <<< 6a-2 workspace mode`, plus 9 single lines ending in
+  `# 6a-2 workspace mode`: the original argument loop is restored after the block (the block consumes the arguments
+  when a workspace flag is given), and workspace mode is switched on by added lines (`is_gate=0`, `changed=1`, the B2
+  grant FAIL before the drift exception, a second trap, the re-read). The test's new `undo6a2` removes exactly the
+  block and the marked lines (it checks there is one block and at most 12 marked lines) before the line-for-line
+  comparison with 2ba244c. pilot-history-gate.test.ts: 29 pass. pilot-history-tasks, verify-fixes and task-scripts pin
+  no script text that changed.
+
+**Round 3 (review), devops-cicd + qa-test, 2026-12-07.** gate-check.sh reads `--workspace`, `--app` and `--pr` only
+in flag positions (a copy of the arguments, read in pairs), so one of them as a flag's value (`--branch --pr`) stays
+single-repo mode with every argument kept; workspace-mode.test.ts W4.1 checks this against db2ec00 (`--head` at the
+passing commit still PASSes). pilot-history-gate.test.ts now pins the 9 marked lines by their text (one block rule
+kept). pilot-history-gate 29, workspace-mode 27, gate-check 87, gate-spoof 299 pass.
 
 ## Blocked (fill in only when BLOCKED)

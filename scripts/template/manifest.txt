@@ -137,3 +137,4 @@ P scripts/new-workspace.sh
 P templates/workspace/**
 P tests/integration/leak-check.test.ts
 P tests/integration/new-workspace.test.ts
+P tests/integration/workspace-mode.test.ts

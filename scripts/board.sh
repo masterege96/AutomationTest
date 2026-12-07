@@ -4,6 +4,10 @@
 # parallel task branches never edit a shared board file.
 #
 # Usage (from the repo root, no arguments): bash scripts/board.sh
+#        or, for a customer workspace (task 6a-2): bash scripts/board.sh --workspace <dir> --app <dir>
+#        Workspace mode reads the briefs of the workspace's main branch (git objects, never its working tree; a
+#        symlinked brief is reported and skipped), checks both dirs as scripts/lib/workspace.sh says (exit 2 on a
+#        bad pair, 1 when the app clone's origin isn't the workspace's app: repo) and writes nothing anywhere.
 #
 # Output: a Markdown table | Id | Title | State | Owner |, one row per brief, in task
 # order (numeric part ascending, then the letter suffix: 0, 2, 2a, 2b, 3c, 10).
@@ -19,10 +23,24 @@
 set -uo pipefail
 export LC_ALL=C
 
+WS_MODE=0
 if [ $# -gt 0 ]; then
-  echo "usage: bash scripts/board.sh   (no arguments; run from the repo root)" >&2; exit 2
+  case " $* " in
+    *" --workspace "*|*" --app "*|*" --workspace="*|*" --app="*) ;;
+    *) echo "usage: bash scripts/board.sh   (no arguments; run from the repo root)" >&2; exit 2 ;;
+  esac
+  # Workspace mode (task 6a-2): scripts/lib/workspace.sh runs as its own process (nothing is sourced). It checks the
+  # flags and both dirs and copies the notes of the workspace's main into a temp dir; nothing is written anywhere else.
+  WS_LIB="$(dirname -- "${BASH_SOURCE[0]}")/lib/workspace.sh"
+  [ -f "$WS_LIB" ] || { echo "board.sh: workspace mode needs the framework's scripts/lib/workspace.sh" >&2; exit 2; }
+  WS_TMP=$(mktemp -d) || { echo "board.sh: can't create a temp dir" >&2; exit 2; }
+  trap 'rm -rf -- "$WS_TMP"' EXIT
+  "$BASH" "$WS_LIB" tasks board.sh board "$WS_TMP" "$@"; rc=$?
+  case $rc in 0) WS_MODE=1 ;; 10) WS_MODE=2 ;; *) exit $rc ;; esac
+  cd "$WS_TMP" || exit 2
 fi
 if [ ! -d tasks ]; then
+  if [ "$WS_MODE" != 0 ]; then echo "board.sh: the workspace's main has no tasks/ directory" >&2; exit 2; fi
   echo "board.sh: no tasks/ directory (run from the repo root)" >&2; exit 2
 fi
 
@@ -89,4 +107,5 @@ done <<EOF
 $(task_ids)
 EOF
 
+[ "$WS_MODE" = 2 ] && FAIL=1
 exit $FAIL

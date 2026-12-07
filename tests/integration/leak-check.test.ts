@@ -920,7 +920,7 @@ describe("leak-check: round 2 (security gate finding 1-3, review 3-5)", () => {
 
 describe("leak-check: round 3 (security gate at 9d86273)", () => {
   it(
-    "workspace notes: specs/6a/schema.md, test-plan.md, live-checks.md and tasks/6a/notes.md FAIL; task folders FAIL; an app's own tasks/ and specs/ files PASS",
+    "workspace notes: specs/6a/schema.md, test-plan.md, live-checks.md and tasks/6a/notes.md FAIL; .md files in task folders FAIL; an app's own tasks/ and specs/ files PASS",
     () => {
       const [app, base] = cleanApp();
       app.commit({
@@ -928,15 +928,15 @@ describe("leak-check: round 3 (security gate at 9d86273)", () => {
         "specs/6a/test-plan.md": "x\n",
         "specs/6a/live-checks.md": "x\n",
         "tasks/6a/notes.md": "x\n",
-        "tasks/42/data.json": "{}\n",
-        "Specs/7B/anything.txt": "x\n",
+        "tasks/42/sub/data.md": "x\n",
+        "Specs/7B/Anything.MD": "x\n",
         "tasks/incidents/2026-12-01-outage.md": "x\n",
         "tasks/decisions.md": "x\n", // a frozen archive name, as a leak case
       });
       const r = check(app, base);
       expectLeak(r, "specs/6a/schema.md: workspace path", "specs/6a/test-plan.md: workspace path",
-        "specs/6a/live-checks.md: workspace path", "tasks/6a/notes.md: workspace path", "tasks/42/data.json: workspace path",
-        "Specs/7B/anything.txt: workspace path", "tasks/incidents/2026-12-01-outage.md: workspace path",
+        "specs/6a/live-checks.md: workspace path", "tasks/6a/notes.md: workspace path", "tasks/42/sub/data.md: workspace path",
+        "Specs/7B/Anything.MD: workspace path", "tasks/incidents/2026-12-01-outage.md: workspace path",
         "tasks/decisions.md: workspace path"); // a frozen archive name, as a leak case
       const [app2, base2] = cleanApp();
       app2.commit({
@@ -944,6 +944,10 @@ describe("leak-check: round 3 (security gate at 9d86273)", () => {
         "specs/test_api.py": "def test_api():\n    assert True\n",
         "tasks/workers/send.py": "def send():\n    pass\n",
         "specs/v2/test_orders.py": "def test_orders():\n    assert True\n",
+        // Task 6a-2 (review r3 should-fix 1): the task-folder rule covers .md files only.
+        "specs/2fa/login.spec.ts": "test('login', () => {});\n",
+        "tasks/2024/cleanup.ts": "export const cleanup = () => 0;\n",
+        "tasks/42/data.json": "{}\n",
       });
       expectPass(check(app2, base2));
     },
