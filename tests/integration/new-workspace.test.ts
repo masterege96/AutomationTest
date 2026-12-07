@@ -1,11 +1,10 @@
 // Task 6a, AC2 (threat model W1.8): scripts/new-workspace.sh makes a local workspace repo from the framework's
 // committed templates/workspace skeleton, with nothing created on GitHub and nothing left behind on refusal.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { BASH, ROOT, posix, tempDir, temps } from "./bootstrap-fixture";
-import { rmSync } from "node:fs";
 
 const SCRIPT = posix(join(ROOT, "scripts", "new-workspace.sh"));
 const IDENT = {
@@ -15,12 +14,12 @@ const IDENT = {
 function run(cwd: string, args: string[], env: Record<string, string> = IDENT) {
   const r = spawnSync(BASH, [SCRIPT, ...args], {
     cwd, encoding: "utf8", timeout: 60_000,
-    env: { PATH: process.env.PATH ?? "", HOME: cwd, GIT_CONFIG_NOSYSTEM: "1", ...env },
+    env: { PATH: process.env.PATH ?? "", HOME: cwd, GIT_CONFIG_NOSYSTEM: "1", ...env } as NodeJS.ProcessEnv,
   });
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
 const git = (cwd: string, ...a: string[]) =>
-  spawnSync("git", a, { cwd, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: cwd } }).stdout.trim();
+  spawnSync("git", a, { cwd, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: cwd } as NodeJS.ProcessEnv }).stdout.trim();
 
 afterAll(() => { for (const d of temps) rmSync(d, { recursive: true, force: true }); });
 
