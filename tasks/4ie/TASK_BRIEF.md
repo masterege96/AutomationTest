@@ -236,5 +236,13 @@ No. No migration, no data. Rollback: revert the PR.
   `set_config` outside a plain top-level SET/RESET or a function's own SET clause (strings and bodies included) makes
   unqualified names unknown; a statement's strings are also tested joined; bodies are tested as written and without
   comments; `uescape` fails; dollar tags may be non-ASCII. check-rls 71 passed.
+- Gates at a688218: security round 4 PASS, review round 3 APPROVE (gate files committed after, no code change).
+  Non-blocking follow-ups for a later task (none exposes a table by accident; each is a deliberate construction or a
+  nit): security notes 1-2 (a quoted `"search_path"`/`"set_config"` identifier is not tested; `alter system set
+  search_path` should count like `alter role`); review nits 14-16 (write U+FFFF as an escape in three ranges; an
+  inline-table `api = { schemas = [...] }` falls back silently; a SET then SET-in-rolled-back-transaction and `alter
+  schema ... rename` are not followed, only when `public` isn't exposed); README line 175 rewrap (security note 4,
+  review 13). Accepted limits stay in the README: SQL built at run time, views, functions, materialized views, foreign
+  tables.
 
 ## Blocked (fill in only when BLOCKED)
