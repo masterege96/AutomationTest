@@ -93,6 +93,7 @@ T templates/template-repo/supabase/production/auth.json supabase/production/auth
 T templates/template-repo/tasks/README.md tasks/README.md
 T templates/template-repo/tasks/decisions/README.md tasks/decisions/README.md
 T templates/template-repo/tasks/incidents/README.md tasks/incidents/README.md
+T templates/template-repo/tasks/template/TASK_BRIEF.md tasks/template/TASK_BRIEF.md
 
 P tasks/**
 P specs/**

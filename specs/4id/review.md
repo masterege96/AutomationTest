@@ -1,5 +1,85 @@
 Result: APPROVE
 
+## Round 3 (PR 43, head b07a961)
+
+Reviewer: code-reviewer, 2026-12-07, fresh context. Reviewed `git diff origin/main HEAD` on
+`chore/4id-template-brief` (1c77ee9, 7249c02, c97a45c, a339635, b07a961) against `roles/code-reviewer.md`,
+`tasks/4id/TASK_BRIEF.md` (git-release entry of 2026-12-07) and Q5 in `tasks/4i/TASK_BRIEF.md`. Work done in a
+detached scratch worktree, removed afterwards.
+
+### Checks run
+
+- `node scripts/export-template.mjs HEAD <scratch>`, gitleaks on PATH: 83 files (82 + the brief), source b07a961,
+  tree `855cf8f6dc75e81bc85a6c788659140159a259b2`, `export: PASS`.
+- **Scope check simulated with the exported `verify.sh`'s own lines** (helpers, base/CHANGED block, `[scope]` block,
+  `IN_CI=1`): a repo whose `main` is one `README.md` = `placeholder`, then a release commit made as the brief says
+  (`GIT_INDEX_FILE=<tmp> git --work-tree=<export> add -A .` + `GIT_INDEX_FILE=<tmp> git write-tree`, which printed
+  the export's tree id `855cf8f6…`, then `commit-tree -p origin/main`). On `release/template-0.1.0` and on
+  `release/template-0.1.0-r2`: "(brief from branch name: tasks/template/TASK_BRIEF.md)", `PASS all changed files are
+  inside the allowed paths`, 83 changed files. Negative control: an untracked `LICENSE.txt` gives `FAIL files changed
+  outside the allowed paths` naming it, so the list is not vacuous. The exported top-level entries match the 27
+  allowed globs one for one.
+- `bash scripts/board.sh` and `bash scripts/lessons.sh` in that repo: exit 0; board row `template | template
+  maintenance (the template repository's own brief) | IN_PROGRESS (ongoing: …) | git-release with the person`.
+- Bootstrap dry run on the export with `template.yml`'s exact flags, then its exact status test: matches
+  (` D tasks/template/TASK_BRIEF.md  M PROJECT_CONTEXT.md …`). `bootstrap-new-project.sh` removes the brief with
+  `rm -f` (unstaged ` D`), and in `LC_ALL=C` order ` D` (0x44) sorts before ` M` (0x4D); the skeleton line's
+  `find tasks -type f` order is right too.
+- `bash scripts/db-lock.sh run -- npx vitest run tests/integration/export-template.test.ts`: 228 passed.
+  `… tests/integration/bootstrap-new-project.test.ts`: 436 passed.
+- AC-A2: the brief names no pilot task id, repo, owner or person; no line over 120 characters. The export's deny
+  list PASSes.
+- CI on b07a961 at review time: `secrets`, `db-check` green; `verify` and `template-export` still running;
+  `merge-gate`/`gate-run` red as expected until this review and the person's label exist.
+
+### Correctness notes
+
+- The JS translation in the new Q5 test is faithful for the globs the brief uses: `*`/`**` -> `.*` matches `case`,
+  where `*` crosses `/`; `?` -> `.`; regex metacharacters are escaped; `#` comments, blank lines and `!` lines are
+  handled as `verify.sh` does (the test asserts there are none). It escapes `[`, so a bracket class would be literal
+  where `case` treats it as a class; no pattern uses one (nit 16). The `tasks/` skip matches `verify.sh`.
+- The brief is read from the PR head, so a later release that adds a new top-level path ships its own updated list;
+  the new test pins that every exported path is covered, which is the right guard.
+
+### Round 2 nits
+
+| # | Status | Note |
+|---|--------|------|
+| 11 | Resolved in the sub-brief (`tasks/4id/TASK_BRIEF.md:55`) | The umbrella's verbatim AC-G5 (`tasks/4i/TASK_BRIEF.md:442`) still says "an empty default"; see nit 17. |
+| 12 | Resolved | Noreply address named; temporary-index step and tree-id comparison added. See nit 15 for one wording gap. |
+| 13 | Resolved | `:106-107`. |
+| 14 | Resolved (message) | `:71` gives the real message but still calls it "GitHub's default"; it isn't (GitHub's defaults are "Create README.md" / "Update README.md"). Drop the words "GitHub's default". |
+
+### New findings (round 3)
+
+15. **nit: `tasks/4id/TASK_BRIEF.md:68` (owner: git-release / orchestrator).** "`GIT_INDEX_FILE=<tmp> git
+    --work-tree=<export dir> add -A .` then `git write-tree`": the `write-tree` must use the same `GIT_INDEX_FILE`,
+    or it writes the clone's normal index (the placeholder tree). The tree-id comparison right after would catch it,
+    so it is a nit; write `GIT_INDEX_FILE=<tmp> git write-tree`.
+16. **nit: `tests/integration/export-template.test.ts:1600-1605` (owner: qa-test).** The glob translation treats
+    `[` literally (see above), and the branch-name assertion re-implements `verify.sh`'s `sed` in a JS regex rather
+    than reading it, so it would not notice a change in `verify.sh`. Neither matters today; a comment or a check that
+    the brief has no `[` would close the first.
+17. **nit: `tasks/4id/TASK_BRIEF.md:55` vs `tasks/4i/TASK_BRIEF.md:442` (owner: orchestrator).** AC-G5 is no longer
+    byte-identical to the umbrella, which "wins where they differ". The intent is the same; update the umbrella in
+    4ie as nit 11 said.
+18. **nit: `tasks/4id/TASK_BRIEF.md:121-137` (owner: git-release).** The git-release entry of 2026-12-07 sits under
+    "## Blocked (fill in only when BLOCKED)" while the State row says IN_PROGRESS; it belongs under "## Handoff".
+    The State row (`:5`, "waiting for the person: hash lines, template repo settings, license answer") is stale: those
+    are done; it now waits on this fix's merge and the re-publish.
+
+The person's step, not a finding: the PR changes `scripts/template/manifest.txt`, `.github/workflows/template.yml`
+and `templates/**`, so it needs the `framework-change-approved` label.
+
+### Verdict
+
+**APPROVE**, on condition that `verify` and `template-export` finish green on b07a961 (they were running; the other
+required checks are green). The brief's allowed list makes a release PR's full diff against the placeholder pass
+`verify.sh`'s scope check (shown with the exported script's own code, both branch names), board.sh and lessons.sh
+accept it, bootstrap removes it and the `template.yml` lines match. Findings 15-18 are nits.
+
+---
+
 # Code review: task 4id, PR #42 (`chore/4id-template-publish`), round 2
 
 Reviewer: code-reviewer, 2026-12-07, fresh context. Reviewed head **6e58de9** (`git diff bba962d 6e58de9`: 0bf852c

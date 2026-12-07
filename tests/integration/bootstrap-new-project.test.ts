@@ -53,6 +53,7 @@ const ALLOWED_KEYS = (ProdAuth as unknown as { ALLOWED_KEYS: Record<string, unkn
 
 let scratch = "";
 let tpl = ""; // exported tree + .git with one commit
+let realBrief = ""; // the exported tasks/template/TASK_BRIEF.md
 let stubBin = "";
 let realGit = "";
 let realMv = "";
@@ -119,6 +120,10 @@ beforeAll(() => {
     encoding: "utf8",
   });
   if (ex.status !== 0) throw new Error(`export failed (${ex.status}):\n${ex.stdout}\n${ex.stderr}`);
+  // The export ships the template repo's own maintenance brief (Q5). The shared fixture leaves it out, so every test's
+  // "exactly the four targets" holds; the Q5 test below puts the real file back and checks its removal.
+  realBrief = readFileSync(join(tpl, "tasks", "template", "TASK_BRIEF.md"), "utf8");
+  rmSync(join(tpl, "tasks", "template"), { recursive: true });
   git(tpl, "init", "-q", "-b", "main");
   git(tpl, "add", "-A");
   git(tpl, "commit", "-q", "-m", "template");
@@ -493,7 +498,8 @@ describe("AC-C3 / AC-C6: non-interactive run with every answer fills the templat
   it("removes tasks/template/TASK_BRIEF.md when present (Q5) and nothing else", () => {
     const d = work();
     mkdirSync(join(d, "tasks", "template"));
-    writeFileSync(join(d, "tasks", "template", "TASK_BRIEF.md"), "template brief\n");
+    expect(realBrief).toMatch(/^# Task template: /);
+    writeFileSync(join(d, "tasks", "template", "TASK_BRIEF.md"), realBrief);
     git(d, "add", "-A");
     git(d, "commit", "-q", "-m", "brief");
     const r = run(d, [...NI, ...flags(GOOD)]);

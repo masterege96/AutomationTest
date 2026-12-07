@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (waiting for the person: hash lines, template repo settings, license answer) |
+| State | IN_PROGRESS (first release PR in the template repo; then the AC-G3 dry runs) |
 | Owner role | git-release with the person; devops-cicd for the hash lines in `scripts/template/checks.txt` |
 | Branch | `chore/4id-template-publish` in AutomationTest (from main at 6e36623); `release/template-<version>` in `agent-team-framework` |
 | Worktree | `/home/claude/wt-4id` (agent machine) |
@@ -52,7 +52,7 @@ slice come first.
   (read by git-release) shows the update restriction and required checks, and the Claude GitHub App is not a bypass
   actor; the tag ruleset is read back the same way. Recorded in `tasks/4id/live-checks.md` before the first publish
   PR is opened. Before the first publish PR, the repo is shown to be as the person left it: public, no branch other
-  than an empty default (or none), no tags, no environments, no Actions secrets or variables, no deploy keys, no
+  than the default `main` holding only the person's placeholder commit (or none), no tags, no environments, no Actions secrets or variables, no deploy keys, no
   webhooks (`gh api` reads of `repos/<template>`, `/branches`, `/tags`, `/environments`, `/actions/secrets`,
   `/actions/variables`, `/keys`, `/hooks`; the person reads those git-release can't). Anything else found stops 4id and
   goes to security (G3).
@@ -63,9 +63,12 @@ slice come first.
   produced" 1). GitHub can't open a PR between branches with no common history, so the release commit is made with
   the placeholder as its parent: export the AutomationTest commit S from a fresh clone, then
   `git commit-tree <export tree> -p origin/main` in a clone of the template, with the person's GitHub identity as
-  author and committer (D3) and a message without any session link; push it as `release/template-<version>`.
+  author and committer (D3: the login and the noreply address `<id>+<login>@users.noreply.github.com`) and a message
+  without any session link; push it as `release/template-<version>`. The export tree gets into the template clone
+  with a temporary index: `GIT_INDEX_FILE=<tmp> git --work-tree=<export dir> add -A .` then `GIT_INDEX_FILE=<tmp> git write-tree`; the
+  printed tree id must equal the export's `export: tree` line before `commit-tree` runs.
 - AC-G1's scans cover the placeholder commit too: its tree is one `README.md` with `placeholder`, its message is
-  GitHub's default "Create README.md".
+  "Add placeholder text to README.md" (written by the person in the web editor).
 
 ## Changes from the umbrella plan (orchestrator, 2026-12-07)
 
@@ -83,6 +86,11 @@ slice come first.
 
 ```
 scripts/template/checks.txt   # hash lines only
+scripts/template/manifest.txt   # the maintenance brief's T line only
+templates/template-repo/tasks/template/TASK_BRIEF.md
+tests/integration/export-template.test.ts
+tests/integration/bootstrap-new-project.test.ts
+.github/workflows/template.yml   # pilot-only export check: skeleton and post-bootstrap status lines
 specs/4id/**
 ```
 
@@ -95,7 +103,8 @@ specs/4id/**
    "public, rulesets set".
 3. Q3 license: **decided 2026-12-07 07:12 UTC (the person, decision card): no license for now**; no LICENSE file is
    published. The person picks one before any sale.
-4. The provenance re-check and the merge of the publish PR; then disabling `gate` and `drift` there.
+4. The provenance re-check and the merge of the publish PR; then disabling `gate` and `drift` there and
+   re-checking Settings > Environments (delete any).
 5. The two throwaway repos for AC-G3.
 
 ## Handoff (each role appends; never delete earlier entries)
@@ -108,5 +117,23 @@ specs/4id/**
 - Hash lines: the person chose (decision cards, 2026-12-07 07:44 and 08:00 UTC) to keep the second e-mail's hash out
   of this public repo, even though security found that address already public on PR #23's commits; 4ie adds a
   private check for it (4i Handoff follow-up 6).
+
+### git-release, 2026-12-07
+
+- PR 42 merged as 237c7ea. Exported 237c7ea from a fresh clone (82 files, tree `5ecc1233…`, PASS), built the release
+  commit `a2f6a38` on the placeholder (login and noreply identity, no session link), pushed `release/template-0.1.0`
+  and opened agent-team-framework PR 1. gitleaks over both commits: no leaks.
+- The person switched the three required checks to GitHub Actions; read back as integration_id 15368 (live-checks).
+- PR 1's `verify` FAILED: `scope check (no --brief given) (skipped, but required in CI)`. Q5's maintenance brief
+  `tasks/template/TASK_BRIEF.md` was never added to the export (the 4ib-2 review had noted the missing T line).
+  Fix on `chore/4id-template-brief`: the brief's source `templates/template-repo/tasks/template/TASK_BRIEF.md`, its T
+  line, and an export test that its allowed paths cover every exported file. PR 1 is closed unmerged after the fix
+  merges; a new release commit from the new main goes up on `release/template-0.1.0-r2` (the brief is found from
+  the id `template` in either name), so no force-push is needed.
+- Review nits 11-14 (round 2) fixed in this brief: AC-G5 wording, the noreply address and the temporary-index step,
+  the Environments re-check, the placeholder's message.
+- Security re-gate at b07a961: PASS (note C: the bootstrap script's Q5 comment is stale, moved to 4ie). Review round 3:
+  APPROVE, nits 15-18 fixed here except 16 (test reads verify.sh's branch rule) and 17 (umbrella AC-G5 wording),
+  both moved to 4ie.
 
 ## Blocked (fill in only when BLOCKED)
