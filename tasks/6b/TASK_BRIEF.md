@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | SPEC_READY |
+| State | IN_PROGRESS |
 | Owner role | devops-cicd (onboarding script, App manifest); qa-test (tests); security (threat model first) |
 | Branch | `feat/6b-gate-app` |
 | Worktree | `/home/claude/wt-6b` (agent machine) |
@@ -42,14 +42,22 @@ repo only needs the App installed and protected.
   slug, never the key. A second run sees the App exists and changes nothing.
 - [ ] AC2: `scripts/onboard-customer.sh <owner>/<repo>` (the person's own `gh` login) checks the App is installed on
   exactly that repo, then sets: Actions workflow token read-only and Actions can't approve PRs; labels
-  `destructive-approved` and `risky-approved`; branch protection on the default branch (PR required, the App's
-  `merge-gate` check required with the App as its only allowed source, admins included, no force push, no
-  deletion). It refuses a workspace repo, the framework repo, or a repo where the App is installed on all
-  repositories. Every step reads first and changes only what is missing; `--dry-run` changes nothing.
-- [ ] AC3: `scripts/gate-app.sh token push|gate <owner>/<repo>` prints one installation token (stdout only) scoped
-  to that one repo and the listed permissions, and FAILs if GitHub's answer has any other repo or permission.
+  `destructive-approved` and `risky-approved`; branch protection on the default branch (PR required, branch up to date
+  (`strict: true`), the App's `merge-gate` check required with the App's id as its only allowed source (an existing
+  `merge-gate` from another App, e.g. an old per-repo one, is not "done"), admins included, no force push, no
+  deletion). It refuses a workspace repo, the framework repo, a fork, a repo of another owner, or an App installed on
+  all repositories. It warns about default-branch workflows triggered by tags, releases or `repository_dispatch`
+  (a push token can create those) and adds a tag ruleset where the plan allows. The person's approval labels are
+  read by one shared reader in `scripts/lib` that counts only the person's own `labeled` events after the last push
+  (threat model L1-L2). Every step reads first and changes only what is missing; `--dry-run` changes nothing.
+- [ ] AC3: `scripts/gate-app.sh token push <owner>/<repo>` prints one installation token (stdout only, never to a
+  terminal) scoped to that one repo and the push permissions, and FAILs (revoking the token) if GitHub's answer has
+  any other repo or permission. There is no `token gate`: the gate token is made only inside `report`, never printed,
+  and revoked after use (threat model T*).
 - [ ] AC4: `scripts/gate-app.sh report <owner>/<repo> <head-sha> pass|fail <summary-file>` posts the `merge-gate`
-  check run on that exact head with a `gate` token. It is the only thing that writes `merge-gate`.
+  check run on that exact head. It runs the 6a gate-check (workspace mode) itself: `pass` is only a request, posted
+  as success only when gate-check PASSes on that head; `fail` is taken as given. It is the only thing that writes
+  `merge-gate` (threat model R1-R6).
 - [ ] AC5: tests with a fake `gh`/GitHub API cover AC1-AC4, including: a token answer with an extra repo or
   permission, a key file that already exists or sits inside a repo, onboarding a workspace repo, the framework
   repo, an all-repositories install, and a second run that changes nothing.
@@ -88,3 +96,12 @@ its last script push.
 No. New scripts only; nothing existing changes. Rollback: revert the PR, uninstall the App.
 
 ## Handoff (each role appends; never delete earlier entries)
+
+### orchestrator, 2026-12-07
+
+- Security's threat model (`specs/6b/threat-model.md`, ce21276) recommended seven brief changes; all are taken into
+  AC2-AC4 above: no `token gate`; `report` runs gate-check itself; selected-repos install instead of "exactly that
+  repo"; `strict: true`; tag/release/dispatch warning and tag ruleset; `merge-gate` source compared by App id; the
+  L1 label reader in `scripts/lib`.
+- How `merge-gate` is posted (runner directly vs a hosted webhook) is on a decision card to the person; the brief
+  follows the recommended option (runner posts directly) until the person answers.
