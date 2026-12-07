@@ -2,10 +2,10 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW (published as template 0.1.0; AC-G3 (a) and (b) PASS; record and README fix in PR) |
+| State | DONE (template 0.1.0 published, PR 2; AC-G3 (a) and (b) PASS; follow-ups done in 4ie, template 0.1.1 published, PR 3) |
 | Owner role | git-release with the person; devops-cicd for the hash lines in `scripts/template/checks.txt` |
 | Branch | AutomationTest: `chore/4id-template-publish` (PR 42), `chore/4id-template-brief` (PR 43), `chore/4id-dryrun-record` (PR 44); `release/template-<version>` in `agent-team-framework` |
-| Worktree | `/home/claude/wt-4id3` (agent machine, PR 44) |
+| Worktree | none (removed after the close) |
 | Depends on | 4ia, 4ib-1, 4ib-2, 4ib-3, 4ic (all merged) |
 
 ## Goal
@@ -19,36 +19,36 @@ person merges, prove it with the provenance check, and run the two live dry runs
 Section G of `tasks/4i/TASK_BRIEF.md`, copied verbatim below; that brief wins where they differ. Two additions for this
 slice come first.
 
-- [ ] **Pre-publish (AC-B5 (c), hashed entries):** the person's hash lines are in `scripts/template/checks.txt`, made
+- [x] **Pre-publish (AC-B5 (c), hashed entries):** the person's hash lines are in `scripts/template/checks.txt`, made
   by the person with `printf '%s' '<value>' | node scripts/export-template.mjs --hash`: the production Supabase ref,
   the person's full name and the GitHub account e-mail. No production web host exists yet. The second e-mail moved
   to 4ie (follow-up 6 in the 4i Handoff). The export of this PR's head PASSes with them.
-- [ ] **Before the publish merge:** after the publish PR's CI has run once, the person sets the source of each required
+- [x] **Before the publish merge:** after the publish PR's CI has run once, the person sets the source of each required
   check in ruleset `main` to GitHub Actions (it can't be picked before Actions has run; the Claude GitHub App is
   among the other sources); git-release reads it back into `tasks/4id/live-checks.md`.
-- [ ] **After the publish merge, same sitting:** the person disables the `gate` and `drift` workflows in the template
+- [x] **After the publish merge, same sitting:** the person disables the `gate` and `drift` workflows in the template
   repo, then checks Settings > Environments and deletes any environment that appeared; git-release records both in
   `tasks/4id/live-checks.md`.
 
-- [ ] **AC-G1:** Given the rulesets of AC-G5, When the first export is published, Then the template repo's `main`
+- [x] **AC-G1** (met for the trees; metadata traces accepted by the person, live-checks.md)**:** Given the rulesets of AC-G5, When the first export is published, Then the template repo's `main`
   holds the exported tree of a named AutomationTest commit (version file), with a history that contains no
   AutomationTest commit (`git log` of the template shows only template commits); deny list and shape scan 0 hits over
   every commit's tree and message in the template repo; commit messages carry no `Claude-Session` or other session
   link; the author/committer identity is the publisher's GitHub identity (D3) (F7).
-- [ ] **AC-G2:** Given the template repo, Then its CI (`verify`, `db-check`, `secrets`) is green on the publish PR.
-- [ ] **AC-G3:** (a) Given a **public** throwaway repo made from the template by the person, When the README checklist
+- [x] **AC-G2:** Given the template repo, Then its CI (`verify`, `db-check`, `secrets`) is green on the publish PR.
+- [x] **AC-G3:** (a) Given a **public** throwaway repo made from the template by the person, When the README checklist
   is followed, Then `bootstrap-check.sh` ends `PASS` and a throwaway PR gets the App `merge-gate` check. (b) Given a
   **private** throwaway repo made from the template (a free plan is enough), When a PR is opened, Then the `gate-run`
   job's log shows the PR-head fetch succeeding, contains no token, and shows `gate-check.sh` judging the PR (PASS or
   FAIL); `gate-open`/`gate-report` and bootstrap-check are not part of (b). Results recorded in
   `tasks/4id/live-checks.md`.
-- [ ] **AC-G4 (provenance; F5):** Given a release PR in the template repo, Then its head commit's tree id
+- [x] **AC-G4 (provenance; F5):** Given a release PR in the template repo, Then its head commit's tree id
   (`git rev-parse HEAD^{tree}`) equals the tree id printed by the export of the AutomationTest commit S named in the
   version file, where S passes `git merge-base --is-ancestor S origin/main` in a fresh clone of AutomationTest and the
   export ran from that clone with main's export script. Nothing used for publishing is downloaded from a CI run.
   git-release records S, the tree id and the ancestor check output in the PR body; the person re-runs the documented
   one-line check before merging.
-- [ ] **AC-G5 (template repo rulesets; F13):** Given the template repo, Then `gh api repos/<template>/rules/branches/main`
+- [x] **AC-G5 (template repo rulesets; F13):** Given the template repo, Then `gh api repos/<template>/rules/branches/main`
   (read by git-release) shows the update restriction and required checks, and the Claude GitHub App is not a bypass
   actor; the tag ruleset is read back the same way. Recorded in `tasks/4id/live-checks.md` before the first publish
   PR is opened. Before the first publish PR, the repo is shown to be as the person left it: public, no branch other
