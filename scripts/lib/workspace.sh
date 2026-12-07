@@ -1,10 +1,12 @@
 # shellcheck shell=bash
 # workspace.sh: workspace mode (--workspace <dir> --app <dir>) shared by board.sh, lessons.sh, gate-check.sh and
-# verify.sh (task 6a-2, AC3; threat model specs/6a W1.3, W1.9, W4.1-W4.6, W5). Sourced by those scripts only when
-# a workspace flag is given; without the flags they never load it and behave as before. Pilot-only (not exported):
-# an exported copy of the four scripts has no workspace mode (it stops with a usage error).
+# verify.sh (task 6a-2, AC3; threat model specs/6a W1.3, W1.9, W4.1-W4.6, W5), used only when a workspace flag is
+# given; without the flags those scripts never touch it and behave as before. Pilot-only (not exported): an exported
+# copy of the four scripts has no workspace mode (it stops with a usage error).
 #
-# Defines functions and constants only; running it does nothing. Nothing here evaluates repo text: every value read
+# Two ways in. gate-check.sh sources it (functions and constants only; sourcing runs nothing). verify.sh, board.sh and
+# lessons.sh source nothing (verify.sh: db-lock AC34): they run it as a separate process, `bash workspace.sh
+# <command> ...`, with the commands listed at the end of this file. Nothing here evaluates repo text: every value read
 # from a repo is data (compared, matched against fixed patterns, or written to a temp file).
 #
 #   ws_args <script> <args...>  parses the arguments of board.sh/lessons.sh: exactly --workspace <dir> --app <dir>.
@@ -31,7 +33,8 @@ WS_GIT_OPTS=(-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.attribu
   -c core.untrackedCache=false -c log.showSignature=false --no-replace-objects)
 ws_env() {
   local v
-  while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep '^GIT_' \
+  WS_UNSET=()
+  while IFS= read -r v; do unset "$v"; WS_UNSET+=("$v"); done < <(compgen -e | grep '^GIT_' \
     | grep -Ev '^GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)$|^GIT_CONFIG_GLOBAL$' || true)
   export GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
   export GIT_CONFIG_COUNT=6
@@ -89,6 +92,7 @@ ws_setup() {
   [ -d "$1" ] || ws_fail "--workspace is not a directory" || return
   [ -d "$2" ] || ws_fail "--app is not a directory" || return
   ws=$(ws_real "$1") && app=$(ws_real "$2") || ws_fail "can't resolve the --workspace or --app dir" || return
+  [[ $ws$app$WS_FW != *$'\n'* ]] || ws_fail "--workspace, --app or the framework path holds a newline" || return
   # W4.2: two different repos, neither inside the other, neither the framework.
   [ "$ws" != "$app" ] || ws_fail "--workspace and --app are the same dir" || return
   if ws_inside "$ws" "$app" || ws_inside "$app" "$ws"; then ws_fail "--workspace and --app are nested in each other"; return; fi
@@ -265,3 +269,49 @@ fs.writeFileSync(textOut, `${title}\n\n${body ?? ""}\n`);
 console.log(["OK", get("number"), state, baseRepo, headRepo, head, base, ref].join("\n"));
 JS
 }
+
+# ---------- run as a command: bash scripts/lib/workspace.sh <command> ... ----------
+# For callers that source nothing (verify.sh, board.sh, lessons.sh). Output is data for the caller, never code.
+#   setup <workspace> <app>   ws_setup. Exit 0: prints WS_DIR, WS_APP, WS_FW and WS_MAIN (one per line), then one
+#                             "unset <GIT_ name>" or "export <GIT_ name>=<value>" line per setting of ws_env, for the
+#                             caller to apply. Otherwise prints WS_ERR and exits with ws_setup's code.
+#   blob <ws dir> <main sha> <path> <out>   ws_blob; on failure prints WS_ERR, exit 1.
+#   secs <value>              ws_secs.
+#   leak-check <app dir> <secs> <out> <range> <branch> <deny file> [<pr-text file>]   ws_leak_check.
+#   tasks <script name> <board|lessons> <dest> <args...>   board.sh/lessons.sh: ws_args, ws_setup and
+#                             ws_extract_tasks, messages on stderr; exit 0, 10 (some entries refused, listed) or the
+#                             error's exit code.
+ws_main() {
+  local cmd=${1-} rc name kind dest out v
+  shift || true
+  case "$cmd" in
+    setup)
+      ws_setup "${1-}" "${2-}"; rc=$?
+      if [ $rc != 0 ]; then printf '%s\n' "$WS_ERR"; return $rc; fi
+      printf '%s\n' "$WS_DIR" "$WS_APP" "$WS_FW" "$WS_MAIN"
+      for v in "${WS_UNSET[@]}"; do printf 'unset %s\n' "$v"; done
+      while IFS= read -r v; do printf 'export %s=%s\n' "$v" "${!v}"; done < <(compgen -e | grep -E '^GIT_(CONFIG_(NOSYSTEM|COUNT|KEY_[0-9]+|VALUE_[0-9]+)|NO_REPLACE_OBJECTS|OPTIONAL_LOCKS|TERMINAL_PROMPT)$')
+      ;;
+    blob)
+      [ $# = 4 ] || return 2
+      ws_env; WS_DIR=$1; WS_MAIN=$2
+      ws_blob "$3" "$4" || { printf '%s\n' "$WS_ERR"; return 1; } ;;
+    secs) ws_secs "${1-}" ;;
+    leak-check)
+      [ $# -ge 6 ] || return 2
+      ws_env; WS_APP=$1; shift
+      WS_FW=$(ws_real "$(dirname -- "${BASH_SOURCE[0]}")/../..") || return 3
+      ws_leak_check "$@" ;;
+    tasks)
+      name=${1-}; kind=${2-}; dest=${3-}; shift 3 || return 2
+      ws_args "$name" "$@" || return 2
+      ws_setup "$WS_ARG" "$APP_ARG"; rc=$?
+      [ $rc = 0 ] || { echo "$name: $WS_ERR" >&2; return $rc; }
+      out=$(ws_extract_tasks "$dest" "$kind"); rc=$?
+      [ $rc -le 1 ] || { echo "$name: can't copy the workspace's tasks/" >&2; return 2; }
+      [ -n "$out" ] && printf '%s\n' "$out" | sed "s/^/$name: /" >&2
+      [ $rc = 0 ] || return 10 ;;
+    *) echo "workspace.sh: unknown command" >&2; return 2 ;;
+  esac
+}
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then ws_main "$@"; exit $?; fi

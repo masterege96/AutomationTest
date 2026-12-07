@@ -210,16 +210,21 @@
 set -uo pipefail
 export LC_ALL=C  # byte order for sort and [[ < > ]], ASCII ranges in regexes, on any machine
 BASE="origin/main"; HEAD_REF="HEAD"; BRANCH_ARG=""
+# >>> 6a-2 workspace mode: everything up to the matching <<< line, and each line ending in "# 6a-2 workspace mode",
+# is workspace mode only. No single-repo line is changed (pilot-history-gate.test.ts AC13/AC19 removes exactly these).
 OLD_N=0; WS_N=0; APP_N=0; PR_N=0; WS_ARG=""; APP_ARG=""; PR_ARG=""
-while [ $# -gt 0 ]; do
-  [ -n "${2:-}" ] || { echo "gate-check: FAIL $1 needs a value"; exit 2; }
-  case "$1" in
-    --base) BASE="$2"; OLD_N=1 ;; --head) HEAD_REF="$2"; OLD_N=1 ;; --branch) BRANCH_ARG="$2"; OLD_N=1 ;;
-    --workspace) WS_ARG="$2"; WS_N=$((WS_N + 1)) ;; --app) APP_ARG="$2"; APP_N=$((APP_N + 1)) ;;
-    --pr) PR_ARG="$2"; PR_N=$((PR_N + 1)) ;;
-    *) echo "gate-check: FAIL unknown argument $1"; exit 2 ;;
-  esac; shift 2
-done
+case " $* " in
+  *" --workspace "*|*" --app "*|*" --pr "*)
+    while [ $# -gt 0 ]; do
+      [ -n "${2:-}" ] || { echo "gate-check: FAIL $1 needs a value"; exit 2; }
+      case "$1" in
+        --base|--head|--branch) OLD_N=1 ;;
+        --workspace) WS_ARG="$2"; WS_N=$((WS_N + 1)) ;; --app) APP_ARG="$2"; APP_N=$((APP_N + 1)) ;;
+        --pr) PR_ARG="$2"; PR_N=$((PR_N + 1)) ;;
+        *) echo "gate-check: FAIL unknown argument $1"; exit 2 ;;
+      esac; shift 2
+    done ;;
+esac
 # ---------- Workspace mode (task 6a-2, AC4; threat model specs/6a W2.1-W2.9, W4, W5) ----------
 # Every git call goes to the app clone with the safe options of scripts/lib/workspace.sh (W1.9, W4.5); no env input
 # (FRAMEWORK_*, PR_*, GITHUB_*) is read. The PR comes from `gh api repos/<app: line>/pulls/<n>`, never from the gate
@@ -382,8 +387,15 @@ if [ $WS_N -gt 0 ] || [ $APP_N -gt 0 ] || [ $PR_N -gt 0 ]; then
   git() { wsg -C "$WS_APP" "$@"; }
   ws_gate
 fi
-
-if [ "$WS_MODE" = 0 ]; then  # single-repo mode: unchanged since task 4c (not indented, so its history stays readable)
+# <<< 6a-2 workspace mode
+while [ $# -gt 0 ]; do
+  [ -n "${2:-}" ] || { echo "gate-check: FAIL $1 needs a value"; exit 2; }
+  case "$1" in
+    --base) BASE="$2" ;; --head) HEAD_REF="$2" ;; --branch) BRANCH_ARG="$2" ;;
+    *) echo "gate-check: FAIL unknown argument $1"; exit 2 ;;
+  esac; shift 2
+done
+if [ "$WS_MODE" = 0 ]; then  # 6a-2 workspace mode (single-repo mode below, unchanged and not indented, up to its "fi")
 cd "$(git rev-parse --show-toplevel)" || exit 2
 BRANCH="${BRANCH_ARG:-${GITHUB_HEAD_REF:-$(git rev-parse --abbrev-ref HEAD)}}"
 ID=$(printf '%s' "$BRANCH" | sed -nE 's#^[a-z]+/([A-Za-z0-9]+)-.*#\1#p')
@@ -526,7 +538,7 @@ if [ -n "${PR_CURRENT_BASE+set}" ]; then
     echo "  FAIL  PR base is not main (GitHub reports '$(printf '%s' "$PR_CURRENT_BASE" | tr -d '\000-\037' | cut -c1-100)'): merge-gate only approves PRs into main"; FAIL=1
   fi
 fi
-fi  # end of single-repo mode
+fi  # 6a-2 workspace mode (end of single-repo mode)
 
 # merge-gate spoofing (task 4c, S14; header). The awk reader prints facts, one per line:
 #   U<TAB><line><TAB><why>  file can't be read safely (nothing else is printed)
@@ -829,7 +841,8 @@ b4_text() {
 # spoof_file <path> <blob> <changed 0|1>
 spoof_file() {
   local p="$1" b="$2" changed="$3" size facts why line exempt=0 is_gate=0 r T w D
-  [ "$p" = ".github/workflows/gate.yml" ] && [ "$WS_MODE" = 0 ] && is_gate=1  # workspace mode: no exempt file (W2.8)
+  [ "$p" = ".github/workflows/gate.yml" ] && is_gate=1
+  [ "$WS_MODE" = 1 ] && is_gate=0  # 6a-2 workspace mode (W2.8: no exempt file)
   # The blob is written once to a temp file and every check reads the file: each decision is made on
   # the captured output ([ -n "$line" ]), never on a pipeline's status, so a big file can't make a
   # check skip through SIGPIPE (review B-1), and the reader's line and reason are always reported.
@@ -874,9 +887,12 @@ spoof_file() {
   # B2. Drift exception (task 4ea, decision 2026-11-27-4ea-drift-issues-write-exception.md): exactly
   # .github/workflows/drift.yml, its only B2 write grant is one issues: write, all triggers allowlisted.
   w=$(printf '%s\n' "$facts" | sed -n "s/^W$TB//p")
+  if [ "$WS_MODE" = 1 ] && [ -n "$w" ]; then  # 6a-2 workspace mode (W2.8: no drift.yml exception, a B2 grant FAILs)
+    r=$(printf '%s\n' "$w" | sed -n 1p); sfail "$p" "grants write access to checks, statuses, issues, pull-requests, actions or security-events (line ${r%%$TB*})"; w=""  # 6a-2 workspace mode
+  fi  # 6a-2 workspace mode
   if [ -n "$w" ]; then
     D=$(printf '%s\n' "$facts" | sed -n "s/^D$TB//p")
-    if [ "$WS_MODE" = 0 ] && [ "$p" = ".github/workflows/drift.yml" ] && [ "$(printf '%s\n' "$w" | grep -c .)" = 1 ] && [ "${w#*$TB}" = issues ] && [ "$D" = ok ]; then
+    if [ "$p" = ".github/workflows/drift.yml" ] && [ "$(printf '%s\n' "$w" | grep -c .)" = 1 ] && [ "${w#*$TB}" = issues ] && [ "$D" = ok ]; then
       echo "  PASS  merge-gate spoofing: .github/workflows/drift.yml: issues: write allowed (decision 2026-11-27-4ea-drift-issues-write-exception.md; triggers schedule/workflow_dispatch/check_run only)"
     else
       r=$(printf '%s\n' "$w" | sed -n 1p); r="${r%%$TB*}"
@@ -889,7 +905,8 @@ spoof_file() {
   fi
 }
 SPOOF_TMP=$(mktemp) || { echo "  FAIL  merge-gate spoofing: could not create a temp file"; echo "gate-check: FAIL"; exit 1; }
-trap 'rm -f "$SPOOF_TMP"; [ -n "${WS_T:-}" ] && rm -rf -- "$WS_T"' EXIT
+trap 'rm -f "$SPOOF_TMP"' EXIT
+[ "$WS_MODE" = 1 ] && trap 'rm -f "$SPOOF_TMP"; rm -rf -- "$WS_T"' EXIT  # 6a-2 workspace mode
 if ! HEAD_C=$(git rev-parse --verify -q "$HEAD_REF^{commit}") || ! TREE=$(git -c core.quotePath=true ls-tree -r --full-tree "$HEAD_C"); then
   sfail "$HEAD_REF" "the head commit's tree can't be listed"
 else
@@ -906,14 +923,11 @@ else
       sfail "$p" "is a symlink or submodule, can't be read safely"; continue
     fi
     case "$lp" in *.yml|*.yaml) ;; *) continue ;; esac
-    if [ "$WS_MODE" = 1 ]; then
-      changed=1  # workspace mode (W2.8): every app workflow gets every check, no exempt file
-    else
     base_b=$(git rev-parse -q --verify "$BASE:$p" 2>/dev/null || true)
     changed=1; [ -n "$base_b" ] && [ "$base_b" = "$b" ] && changed=0
+    [ "$WS_MODE" = 1 ] && changed=1  # 6a-2 workspace mode (W2.8: every app workflow gets every check)
     # Exempt gate file (a): exactly this path, same blob as the base's.
     [ "$p" = ".github/workflows/gate.yml" ] && [ $changed = 0 ] && continue
-    fi
     spoof_file "$p" "$b" "$changed"
   done < <(printf '%s\n' "$TREE" | grep -E "$TB\"?\\.[Gg][Ii][Tt][Hh][Uu][Bb](/|\$)")  # only .github entries (speed); the case above decides
 fi
@@ -923,5 +937,5 @@ else
   FAIL=1
 fi
 
-[ "$WS_MODE" = 1 ] && ws_recheck  # W2.2: last, after every other check
+[ "$WS_MODE" = 1 ] && ws_recheck  # 6a-2 workspace mode (W2.2: last, after every other check)
 if [ $FAIL = 0 ]; then echo "gate-check: PASS"; exit 0; else echo "gate-check: FAIL"; exit 1; fi

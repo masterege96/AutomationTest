@@ -29,22 +29,15 @@ if [ $# -gt 0 ]; then
     *" --workspace "*|*" --app "*|*" --workspace="*|*" --app="*) ;;
     *) echo "usage: bash scripts/board.sh   (no arguments; run from the repo root)" >&2; exit 2 ;;
   esac
-  # Workspace mode (task 6a-2; scripts/lib/workspace.sh): the workspace's main is read, nothing is written anywhere.
+  # Workspace mode (task 6a-2): scripts/lib/workspace.sh runs as its own process (nothing is sourced). It checks the
+  # flags and both dirs and copies the notes of the workspace's main into a temp dir; nothing is written anywhere else.
   WS_LIB="$(dirname -- "${BASH_SOURCE[0]}")/lib/workspace.sh"
   [ -f "$WS_LIB" ] || { echo "board.sh: workspace mode needs the framework's scripts/lib/workspace.sh" >&2; exit 2; }
-  # shellcheck source=lib/workspace.sh
-  . "$WS_LIB" || exit 2
-  ws_args board.sh "$@" || exit 2
-  ws_setup "$WS_ARG" "$APP_ARG"; rc=$?
-  [ $rc = 0 ] || { echo "board.sh: $WS_ERR" >&2; exit $rc; }
   WS_TMP=$(mktemp -d) || { echo "board.sh: can't create a temp dir" >&2; exit 2; }
   trap 'rm -rf -- "$WS_TMP"' EXIT
-  WS_PROBLEMS=$(ws_extract_tasks "$WS_TMP" board); rc=$?
-  [ $rc -le 1 ] || { echo "board.sh: can't copy the workspace's tasks/" >&2; exit 2; }
-  [ -n "$WS_PROBLEMS" ] && printf '%s\n' "$WS_PROBLEMS" | sed 's/^/board.sh: /' >&2
-  [ $rc = 0 ] || WS_MODE=2
+  "$BASH" "$WS_LIB" tasks board.sh board "$WS_TMP" "$@"; rc=$?
+  case $rc in 0) WS_MODE=1 ;; 10) WS_MODE=2 ;; *) exit $rc ;; esac
   cd "$WS_TMP" || exit 2
-  [ "$WS_MODE" = 2 ] || WS_MODE=1
 fi
 if [ ! -d tasks ]; then
   if [ "$WS_MODE" != 0 ]; then echo "board.sh: the workspace's main has no tasks/ directory" >&2; exit 2; fi

@@ -345,7 +345,22 @@ describe("pilot history: gate.yml and the gate scripts against main at 2ba244c (
     // Task 4ie (AC-F5) added one protected path, .claude-plugin; that line is put back before the comparison.
     const undo4ie = (lines: string[]) =>
       lines.map((l) => l.replace(/^( {16}package\.json package-lock\.json supabase\/config\.toml) \.claude-plugin\)$/, "$1)"));
-    expect(undo4ie(strip(CHECK_SH))).toEqual(strip(at4cb("scripts/gate-check.sh")));
+    // Task 6a-2 (workspace mode) only adds lines: one block from "# >>> 6a-2 workspace mode" to "# <<< 6a-2 workspace
+    // mode", and single lines ending in "# 6a-2 workspace mode" (an optional "(...)" note after it). undo6a2 removes
+    // exactly those; every single-repo line is still compared as it is.
+    const undo6a2 = (text: string) => {
+      const lines = text.split("\n");
+      const open = lines.flatMap((l, i) => (/^# >>> 6a-2 workspace mode/.test(l) ? [i] : []));
+      const close = lines.flatMap((l, i) => (/^# <<< 6a-2 workspace mode$/.test(l) ? [i] : []));
+      expect(open.length).toBe(1);
+      expect(close.length).toBe(1);
+      expect(close[0]).toBeGreaterThan(open[0]);
+      const kept = [...lines.slice(0, open[0]), ...lines.slice(close[0] + 1)];
+      const marked = kept.filter((l) => / # 6a-2 workspace mode( \(.*\))?$/.test(l));
+      expect(marked.length).toBeLessThanOrEqual(12);
+      return kept.filter((l) => !marked.includes(l)).join("\n");
+    };
+    expect(undo4ie(strip(undo6a2(CHECK_SH)))).toEqual(strip(at4cb("scripts/gate-check.sh")));
   });
 
 

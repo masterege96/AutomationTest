@@ -69,12 +69,21 @@ if [ $WS_N -gt 0 ] || [ $APP_N -gt 0 ]; then
   { [ $WS_N = 1 ] && [ $APP_N = 1 ]; } || { echo "verify.sh: --workspace and --app go together, each once"; exit 2; }
   [ -z "$BRIEF" ] || { echo "verify.sh: --brief is not used in workspace mode (the brief comes from the workspace)"; exit 2; }
   [ -f "$SCRIPT_DIR/lib/workspace.sh" ] || { echo "verify.sh: workspace mode needs the framework's scripts/lib/workspace.sh"; exit 2; }
-  # shellcheck source=lib/workspace.sh
-  . "$SCRIPT_DIR/lib/workspace.sh" || exit 2
-  ws_setup "$WS_ARG" "$APP_ARG"; WS_RC=$?
-  [ $WS_RC = 0 ] || { echo "verify.sh: FAIL $WS_ERR"; exit $WS_RC; }
+  # The lib runs as its own process: verify.sh sources nothing (db-lock AC34). Its output is data: four values, then
+  # "unset GIT_x" / "export GIT_x=value" lines (the safe git settings, W1.9), applied here name by name.
+  ws_lib() { "$BASH" "$SCRIPT_DIR/lib/workspace.sh" "$@"; }
+  WS_OUT=$(ws_lib setup "$WS_ARG" "$APP_ARG"); WS_RC=$?
+  [ $WS_RC = 0 ] || { echo "verify.sh: FAIL $WS_OUT"; exit $WS_RC; }
+  { IFS= read -r WS_DIR; IFS= read -r WS_APP; IFS= read -r WS_FW; IFS= read -r WS_MAIN; } <<< "$WS_OUT"
+  while IFS= read -r WS_LINE; do
+    if [[ $WS_LINE =~ ^unset\ (GIT_[A-Z0-9_]+)$ ]]; then unset "${BASH_REMATCH[1]}"
+    elif [[ $WS_LINE =~ ^export\ (GIT_[A-Z0-9_]+)=(.*)$ ]]; then export "${BASH_REMATCH[1]}=${BASH_REMATCH[2]}"; fi
+  done < <(printf '%s\n' "$WS_OUT" | sed 1,4d)
+  WS_TASK_ID_RE='^[0-9]+[a-z0-9]*$'
+  # ws_blob <path> <out>: a regular file of the workspace's main (W1.3); the reason in WS_ERR on failure.
+  ws_blob() { WS_ERR=$(ws_lib blob "$WS_DIR" "$WS_MAIN" "$1" "$2"); }
   WS_MODE=1
-  git() { wsg -C "$WS_APP" "$@"; }
+  git() { command git -C "$WS_APP" "$@"; }  # the safe settings come from the GIT_CONFIG_* values set above
   cd "$WS_APP" || exit 2
 else
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
@@ -367,7 +376,7 @@ if [ "$WS_MODE" = 1 ]; then
     bad "gitleaks not installed (required in workspace mode)" "Install it (scripts/ci/install-gitleaks.sh)."
   elif [ -z "$MERGE_BASE" ]; then
     bad "gitleaks on the app branch (base branch $BASE not found)"
-  elif ! new_log "$GL_CFG" || ! wsg -C "$WS_FW" cat-file blob HEAD:scripts/template/gitleaks.toml > "$GL_CFG" 2>/dev/null; then
+  elif ! new_log "$GL_CFG" || ! command git -C "$WS_FW" cat-file blob HEAD:scripts/template/gitleaks.toml > "$GL_CFG" 2>/dev/null; then
     bad "gitleaks config (the framework's scripts/template/gitleaks.toml) could not be read"
   else
     mkdir -p "$GL_IGN"
@@ -415,7 +424,7 @@ CLIENT_LEAK=$(grep -rlE 'SUPABASE_SERVICE_ROLE_KEY|service_role' --include='*.ts
 if [ "$WS_MODE" = 1 ]; then
   echo "[leak check]"
   LC_OUT="$LOG_DIR/leak-check.log"; WS_DENY="$LOG_DIR/deny.txt"
-  if [ -n "$(ws_missing_tools)" ]; then
+  if ! command -v node >/dev/null 2>&1; then
     bad "leak check (node not found on PATH)"
   elif [ -z "$MERGE_BASE" ]; then
     bad "leak check (base branch $BASE not found)"
@@ -423,11 +432,11 @@ if [ "$WS_MODE" = 1 ]; then
     bad "leak check (the app's HEAD is not on a branch)"
   elif ! new_log "$WS_DENY" || ! ws_blob deny.txt "$WS_DENY"; then
     bad "leak check (deny.txt on the workspace's main: $WS_ERR)"
-  elif ! LC_T=$(ws_leak_timeout); then
+  elif ! LC_T=$(ws_lib secs "${LEAK_CHECK_TIMEOUT:-600}"); then
     bad "leak check (LEAK_CHECK_TIMEOUT is not a number of seconds from 1 to 3600)"
   else
     new_log "$LC_OUT"
-    ws_leak_check "$LC_T" "$LC_OUT" "$MERGE_BASE..$(git rev-parse --verify -q HEAD)" "$BRANCH" "$WS_DENY"; LC_RC=$?
+    ws_lib leak-check "$WS_APP" "$LC_T" "$LC_OUT" "$MERGE_BASE..$(git rev-parse --verify -q HEAD)" "$BRANCH" "$WS_DENY"; LC_RC=$?
     case "$LC_RC" in
       0) ok "leak check: nothing of the person's side on the app branch" ;;
       124) bad "leak check (no result within $LC_T s)" ;;
