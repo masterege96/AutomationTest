@@ -22,6 +22,11 @@ can't be picked until Actions has run in the repo once; the Claude GitHub App is
 PR's CI has run, the person edits ruleset `main` and sets each of `verify`, `db-check`, `secrets` to GitHub Actions;
 git-release reads it back here (`integration_id` 15368) before the merge.
 
-### Read by the person
+### Read by the person (2026-12-07 08:10 UTC, in the project thread, with screenshots of Actions > General)
 
-(pending)
+- Webhooks: none. Deploy keys: none. Secrets and variables > Actions: no secrets, no variables. Environments: none.
+- Actions > General: "Allow all actions and reusable workflows"; fork PR workflows "Require approval for all external
+  contributors"; Workflow permissions "Read repository contents and packages permissions"; "Allow GitHub Actions to
+  create and approve pull requests" unticked.
+
+AC-G5 is met, apart from the required-check source (open item above, before the merge).
