@@ -145,13 +145,13 @@ echo "[scope]"
 WS_BRIEF_ERR=""
 if [ "$WS_MODE" = 1 ]; then
   BRANCH=$(git symbolic-ref -q --short HEAD 2>/dev/null)
-  TASK_ID=""; [[ $BRANCH =~ ^[a-z]+/([0-9]+[a-z0-9]*)- ]] && TASK_ID=${BASH_REMATCH[1]}
-  if [ -z "$TASK_ID" ] || ! [[ $TASK_ID =~ $WS_TASK_ID_RE ]]; then
+  WS_TID=""; [[ $BRANCH =~ ^[a-z]+/([0-9]+[a-z0-9]*)- ]] && WS_TID=${BASH_REMATCH[1]}
+  if [ -z "$WS_TID" ] || ! [[ $WS_TID =~ $WS_TASK_ID_RE ]]; then
     WS_BRIEF_ERR="the app's branch doesn't name a task (<type>/<id>-<name>, <id> like 6a or 42)"
   else
     BRIEF="$LOG_DIR/TASK_BRIEF.md"; new_log "$BRIEF"
-    if ws_blob "tasks/$TASK_ID/TASK_BRIEF.md" "$BRIEF"; then echo "  (brief from the workspace's main: tasks/$TASK_ID/TASK_BRIEF.md)"
-    else WS_BRIEF_ERR="tasks/$TASK_ID/TASK_BRIEF.md on the workspace's main: $WS_ERR"; BRIEF=""; fi
+    if ws_blob "tasks/$WS_TID/TASK_BRIEF.md" "$BRIEF"; then echo "  (brief from the workspace's main: tasks/$WS_TID/TASK_BRIEF.md)"
+    else WS_BRIEF_ERR="tasks/$WS_TID/TASK_BRIEF.md on the workspace's main: $WS_ERR"; BRIEF=""; fi
   fi
 fi
 # No --brief: find it from the branch name <type>/<task-id>-<name> -> tasks/<task-id>/TASK_BRIEF.md
