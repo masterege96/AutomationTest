@@ -79,6 +79,7 @@ always allowed):
 
 ```
 templates/workspace/**
+specs/6a/threat-model.md      # written by security before the build
 scripts/new-workspace.sh
 scripts/leak-check.mjs
 scripts/lib/**                # the shared scanner module (AC5)
