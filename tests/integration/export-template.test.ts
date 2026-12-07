@@ -1579,12 +1579,30 @@ describe("export-template: the real tree (AC-B2, B3, B4, B6, B7)", () => {
     expect(tasks).toEqual(tSkeleton.sort());
     expect(tasks).toContain("tasks/README.md");
     expect(tasks.some((p) => p.startsWith("tasks/decisions/"))).toBe(true);
-    expect(tasks.some((p) => /TASK_BRIEF\.md$|lessons\.md$/.test(p))).toBe(false);
+    // The one brief in the export is the template repo's own maintenance brief (Q5), which bootstrap removes.
+    expect(tasks.filter((p) => /TASK_BRIEF\.md$|lessons\.md$/.test(p))).toEqual(["tasks/template/TASK_BRIEF.md"]);
     expect(exported.some((p) => p.startsWith("specs/"))).toBe(false);
     for (const s of ["scripts/board.sh", "scripts/lessons.sh"]) {
       const r = spawnSync("bash", [s], { cwd: outA, env: cleanEnv(), encoding: "utf8" });
       expect(r.status, `${s}: ${r.stdout}${r.stderr}`).toBe(0);
     }
+  });
+
+  it("Q5: the maintenance brief's allowed paths cover every exported file, so a release PR passes the scope check", () => {
+    const brief = readFileSync(join(outA, "tasks/template/TASK_BRIEF.md"), "utf8");
+    const block = brief.split("**Allowed paths**")[1].split("```")[1];
+    const globs = block
+      .split("\n")
+      .map((l) => l.replace(/#.*$/, "").trim())
+      .filter(Boolean);
+    expect(globs.some((g) => g.startsWith("!"))).toBe(false);
+    // verify.sh matches with a shell `case` pattern, where `*` also matches `/`.
+    const toRe = (g: string) => new RegExp(`^${g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, ".*").replace(/\?/g, ".")}$`);
+    const res = globs.map(toRe);
+    const uncovered = listTree(outA).filter((p) => !p.startsWith("tasks/") && !res.some((r) => r.test(p)));
+    expect(uncovered).toEqual([]);
+    // The branch name verify.sh reads the brief from: release/template-<version> -> tasks/template/TASK_BRIEF.md.
+    expect("release/template-0.1.0".replace(/^[a-z]+\/([A-Za-z0-9]+)-.*$/, "$1")).toBe("template");
   });
 
   it("AC-B7: a second run is byte-identical, same tree id (= git write-tree), TEMPLATE_VERSION names version and sha only", () => {

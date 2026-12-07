@@ -30,3 +30,11 @@ git-release reads it back here (`integration_id` 15368) before the merge.
   create and approve pull requests" unticked.
 
 AC-G5 is met, apart from the required-check source (open item above, before the merge).
+
+## Required-check source (2026-12-07 08:42 UTC, git-release)
+
+The person set the source of each required check in ruleset `main` to GitHub Actions after PR 1's CI had run.
+`gh api repos/masterege96/agent-team-framework/rulesets/28917721` reads back
+`[{"context":"verify","integration_id":15368},{"context":"db-check","integration_id":15368},{"context":"secrets","integration_id":15368}]`;
+`rules/branches/main` lists `deletion`, `non_fast_forward`, `update`, `pull_request`, `required_status_checks`. The
+open item above is closed; AC-G5 is met in full.
