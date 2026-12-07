@@ -12,46 +12,25 @@
 // never exported, and committing it fails the export. Missing = no extra lines.
 // Exit: 0 PASS, 1 a check failed, 2 usage, 3 gitleaks missing or failed. On 1 and 3 <out-dir> is removed.
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { isUtf8 } from "node:buffer";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+// The value checks (deny, hash, fold, ...) are shared with leak-check.mjs (task 6a).
+import { emptyChecks, esc, hashForm, parseChecks as parseChecksInto, sha256, valueHits } from "./lib/scan.mjs";
 
 const MANIFEST = "scripts/template/manifest.txt", CHECKS = "scripts/template/checks.txt";
 const CHECKS_LOCAL = "scripts/template/checks.local.txt";
 const GITLEAKS_CFG = "scripts/template/gitleaks.toml", VERSION_FILE = "TEMPLATE_VERSION";
-const sha256 = (s) => createHash("sha256").update(s).digest("hex");
-// Every printed line has its control, line-separator and bidi characters escaped (\uXXXX), so a file name can't
-// forge an output line or a terminal escape.
-const esc = (s) => String(s).replace(/[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
-  (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const say = (s) => console.log(`export: ${esc(s)}`);
 const usage = (why) => { console.error(`export: ${esc(why)}\nusage: node scripts/export-template.mjs <commit> <out-dir>`); process.exit(2); };
-// Hashed values. Both the value and the tree's text go through fold(): NFKD, then upper and lower case (full case
-// folding, so "ß" is "ss"), then combining marks dropped, then NFC. So "İlker", "ilker", "ILKER" and an NFD "İlker"
-// all match, and accents are ignored ("José" matches "jose"). A value that is wholly one e-mail, one host or one
-// word is hashed as it is; anything else is split on non-letters and non-digits into 1-3 words joined by one space
-// ("Jean-Luc" -> "jean luc"). A hashed host also matches every subdomain of it.
-const WORD = /[\p{L}\p{N}]+/gu;
-const fold = (s) => s.normalize("NFKD").toUpperCase().toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").normalize("NFC");
-const EMAIL_RE = /[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}/g, HOST_RE = /(?:[a-z0-9-]+\.)+[a-z]{2,}/g;
-const isWhole = (re, v) => new RegExp(`^(?:${re.source})$`, "u").test(v);
-const hashForm = (input) => {
-  const v = fold(input.trim());
-  if (!v) usage("--hash: no value on stdin");
-  if (isWhole(EMAIL_RE, v) || isWhole(HOST_RE, v) || /^[\p{L}\p{N}]+$/u.test(v)) return v;
-  if (v.includes("://") || v.includes("/")) usage("--hash: a URL or path never matches; hash its host name (or each name in it) on its own");
-  if (v.includes("@")) usage("--hash: not one e-mail address; hash the whole address on its own");
-  const words = v.match(WORD) ?? [];
-  if (!words.length) usage("--hash: no letters or digits in the value");
-  if (words.length > 3) usage("--hash: at most 3 words (one hash line per name or part)");
-  return words.join(" ");
-};
 
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === "--hash") {
-  console.log(`hash ${sha256(hashForm(readFileSync(0, "utf8")))}`);
+  let form;
+  try { form = hashForm(readFileSync(0, "utf8")); } catch (e) { usage(e.message); }
+  console.log(`hash ${sha256(form)}`);
   process.exit(0);
 }
 if (args.length !== 2) usage("two arguments needed");
@@ -197,24 +176,10 @@ try {
   }
 
   // --- checks stage (F3, F4) ---
-  const checks = { deny: [], word: new Set(), owner: new Set(), host: new Set(), hash: new Set(), binary: new Set() };
-  // A hash line is exactly "hash" and 64 lowercase hex characters (task 4ie): anything else would never match and
-  // silently check nothing. The local file may hold hash lines only.
-  const parseChecks = (text, name, hashOnly) => text.split("\n").forEach((raw, i) => {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) return;
-    const [kind, ...rest] = line.split(/\s+/);
-    if (kind === "hash") {
-      if (rest.length === 1 && /^[0-9a-f]{64}$/.test(rest[0])) checks.hash.add(rest[0]);
-      else fail(`${name} line ${i + 1}: hash (not 64 lowercase hex characters)`);
-    } else if (hashOnly) fail(`${name} line ${i + 1}: not a hash line`); // its word could be a value: never printed
-    else if (kind === "deny" && rest.length) checks.deny.push(rest.join("").toLowerCase().replace(/[^a-z0-9]/g, ""));
-    else if (kind in checks && kind !== "deny" && rest.length >= 1) checks[kind].add(kind === "binary" ? rest.join(" ") : rest[0].toLowerCase());
-    else fail(`${name} line ${i + 1}: ${kind}`);
-  });
+  const checks = emptyChecks();
+  const parseChecks = (text, name, hashOnly) => parseChecksInto(checks, text, name, fail, { hashOnly });
   parseChecks(checksText, "checks", false);
   if (localChecksText !== null) parseChecks(localChecksText, "local checks", true);
-  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
   const EMAIL_OK = new Set(["example.com", "example.test", "example.invalid", "test.local", "email.com"]);
   const SHAPES = [
     ["ref", /(?<![A-Za-z0-9])[a-z]{20}(?![A-Za-z0-9])/g, (m) => !checks.word.has(m[0])],
@@ -228,26 +193,8 @@ try {
   ];
   const shapes = (s, where) => { for (const [kind, re, hit] of SHAPES) for (const m of s.matchAll(re)) if (hit(m)) fail(`shape ${kind}: ${where}`); };
   for (const f of files) {
-    const latin = f.data.toString("latin1");
-    const flat = norm(latin);
-    if (checks.deny.some((d) => flat.includes(d))) fail(`deny-list: ${f.path}`);
-    if (checks.deny.some((d) => norm(f.path).includes(d))) fail(`deny-list in file name: ${f.path}`);
+    for (const kind of valueHits(checks, f.data, f.path)) fail(`${kind}: ${f.path}`);
     shapes(f.path, `${f.path}:0`); // a file name is scanned too (line 0)
-    if (checks.hash.size) {
-      const raw = fold(`${isUtf8(f.data) ? f.data.toString("utf8") : latin}\n${f.path}`);
-      const words = raw.match(WORD) ?? [];
-      const cands = new Set(raw.match(EMAIL_RE) ?? []);
-      for (const m of raw.match(HOST_RE) ?? []) {
-        const labels = m.split(".");
-        for (let i = 0; i <= labels.length - 2; i++) cands.add(labels.slice(i).join(".")); // the host and each parent domain
-      }
-      for (let i = 0; i < words.length; i++) {
-        cands.add(words[i]);
-        if (i + 1 < words.length) cands.add(`${words[i]} ${words[i + 1]}`);
-        if (i + 2 < words.length) cands.add(`${words[i]} ${words[i + 1]} ${words[i + 2]}`);
-      }
-      for (const t of cands) if (checks.hash.has(sha256(t))) { fail(`hashed value: ${f.path}`); break; }
-    }
     const text = !f.data.includes(0) && isUtf8(f.data);
     if (!text) { if (!checks.binary.has(`${f.oid} ${f.path}`)) fail(`binary not allowlisted: ${f.path}`); continue; }
     f.data.toString("utf8").split("\n").forEach((l, i) => shapes(l, `${f.path}:${i + 1}`));

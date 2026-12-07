@@ -2,9 +2,9 @@
 
 | Field | Value |
 |-------|-------|
-| State | BACKLOG |
+| State | IN_PROGRESS |
 | Owner role | devops-cicd (scripts, workspace skeleton and its README); qa-test (tests) |
-| Branch | — |
+| Branch | `feat/6a-workspace` (slice 6a-1); 6a-2 on its own branch after 6a-1 merges |
 | Worktree | none |
 | Depends on | PR 50 (plan) merged |
 
@@ -34,7 +34,7 @@ work across the two, and adds the check that keeps them apart.
   - gate files are read from the workspace's `main`, and gate-check itself runs from the framework's `main` only;
   - the workflow checks that guard this repo today (merge-gate spoofing S14-A, B1-B4) apply to the app repo's
     workflows too.
-- [ ] AC5: `scripts/leak-check.sh <app-dir> <base>..<head> [--pr-text <file>]` FAILs when anything about to leave the person's side holds:
+- [ ] AC5: `scripts/leak-check.mjs <app-dir> <base>..<head> [--pr-text <file>]` FAILs when anything about to leave the person's side holds:
   - a **framework file**: any path under `roles/`, `rules/`, `.claude-plugin/`, `.claude/`, or `ORCHESTRATOR.md`,
     `AGENTS.md`, `CLAUDE.md`; this repo's exact file paths under `scripts/` and `templates/` (customer apps may have
     their own `scripts/` or `templates/` folders); or a file whose content hash equals a framework file of this repo
@@ -53,6 +53,13 @@ work across the two, and adds the check that keeps them apart.
   `verify.sh` in workspace mode.
 - [ ] AC7: every new tracked file is listed in `scripts/template/manifest.txt` as pilot-only (not exported), so the
   template export check stays green.
+
+## Slices (one PR each)
+
+- **6a-1:** AC1, AC2, AC5, AC7 and their tests (workspace skeleton, `new-workspace.sh`, `leak-check.mjs`, the shared
+  scanner module `scripts/lib/scan.mjs`). Threat model rows W1 (leak-check and new-workspace), W3, W5 for leak-check.
+- **6a-2:** AC3, AC4, AC6's cross-repo cases (board, lessons, gate-check, verify in workspace mode). Rows W1 (gate-check,
+  verify), W2, W4, W5 for the four scripts.
 
 ## Inputs
 
@@ -73,7 +80,7 @@ always allowed):
 ```
 templates/workspace/**
 scripts/new-workspace.sh
-scripts/leak-check.sh
+scripts/leak-check.mjs
 scripts/lib/**                # the shared scanner module (AC5)
 scripts/board.sh
 scripts/lessons.sh
