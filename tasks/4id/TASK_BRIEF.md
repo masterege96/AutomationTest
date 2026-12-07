@@ -23,6 +23,9 @@ slice come first.
   by the person with `printf '%s' '<value>' | node scripts/export-template.mjs --hash`: the production Supabase ref,
   the person's full name and the GitHub account e-mail. No production web host exists yet. The second e-mail moved
   to 4ie (follow-up 6 in the 4i Handoff). The export of this PR's head PASSes with them.
+- [ ] **Before the publish merge:** after the publish PR's CI has run once, the person sets the source of each required
+  check in ruleset `main` to GitHub Actions (it can't be picked before Actions has run; the Claude GitHub App is
+  among the other sources); git-release reads it back into `tasks/4id/live-checks.md`.
 - [ ] **After the publish merge, same sitting:** the person disables the `gate` and `drift` workflows in the template
   repo, then checks Settings > Environments and deletes any environment that appeared; git-release records both in
   `tasks/4id/live-checks.md`.
