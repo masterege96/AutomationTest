@@ -121,7 +121,7 @@ No. No migration, no data. Rollback: revert the PR.
   scripts/template/checks.local.txt`. Every `hash` line, in either file, must be `^[0-9a-f]{64}$` or the export fails
   with `<file> line N: hash (not 64 lowercase hex characters)`. The person adds the second e-mail's line there:
   `printf '%s' '<address>' | node scripts/export-template.mjs --hash >> scripts/template/checks.local.txt`.
-- AC-X7: the Q5 comment in `bootstrap-new-project.sh` now says the brief is exported by its T line.
+- AC-X7: the Q5 comment in `bootstrap-new-project.sh` now says every template copy ships the brief and bootstrap removes it.
 - AC-X8: the Q5 test runs the exported `verify.sh`'s own `sed` expression and refuses `[` in the brief's globs (nit 16);
   umbrella AC-G5 now names the placeholder commit (nit 17); template README step 7 says to ask the organization owner
   when an org policy forbids the event (security note B). Nit 23: AutomationTest is public (`gh api` visibility,

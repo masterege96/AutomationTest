@@ -440,8 +440,8 @@ Given/When/Then; each names an observable result. Sections A-E are the slices (o
   actor; the tag ruleset is read back the same way. Recorded in `tasks/4id/live-checks.md` before the first publish
   PR is opened. Before the first publish PR, the repo is shown to be as the person left it: public, no branch other
   than the default `main` holding only the person's placeholder commit (or none), no tags, no environments, no
-  Actions secrets or variables, no deploy keys, no webhooks (`gh api` reads of `repos/<template>`, `/branches`, `/tags`, `/environments`, `/actions/secrets`,
-  `/actions/variables`, `/keys`, `/hooks`; the person reads those git-release can't). Anything else found stops 4id and
+  Actions secrets or variables, no deploy keys, no webhooks (`gh api` reads of `repos/<template>`, `/branches`,
+  `/tags`, `/environments`, `/actions/secrets`, `/actions/variables`, `/keys`, `/hooks`; the person reads those git-release can't). Anything else found stops 4id and
   goes to security (G3).
 
 ### H. Bookkeeping
