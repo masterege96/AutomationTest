@@ -52,23 +52,22 @@ json() {
   node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);const v=('"$1"');
     if(v!==undefined&&v!==null)process.stdout.write(typeof v==="string"?v:JSON.stringify(v));}catch(e){}});'
 }
-# api <method> <path> [gh api args...]: gh api with the answer on stdout; on failure API_ERR holds gh's message.
-API_ERR=""
+# api <method> <path> [gh api args...]: gh api with the answer on stdout. On failure, $(api_err) prints gh's message.
+# The message goes to a file, not a variable: api usually runs inside $(...), and a variable set there is lost.
+API_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/setup-repo.XXXXXX")
+trap 'rm -f "$API_ERR_FILE"' EXIT
 api() {
-  local m=$1 p=$2 out errf; shift 2
-  errf=$(mktemp "${TMPDIR:-/tmp}/setup-repo.XXXXXX")
-  out=$(gh api --method "$m" -H "X-GitHub-Api-Version: 2022-11-28" "$p" "$@" 2>"$errf"); local rc=$?
-  API_ERR=$(tr '\n' ' ' <"$errf"); rm -f "$errf"
-  printf '%s' "$out"
-  return $rc
+  local m=$1 p=$2; shift 2
+  gh api --method "$m" -H "X-GitHub-Api-Version: 2022-11-28" "$p" "$@" 2>"$API_ERR_FILE"
 }
-api_code() { grep -oE 'HTTP [0-9]{3}' <<<"$API_ERR" | tail -1 | cut -d' ' -f2; }
+api_err() { tr '\n' ' ' <"$API_ERR_FILE"; }
+api_code() { api_err | grep -oE 'HTTP [0-9]{3}' | tail -1 | cut -d' ' -f2; }
 
 open_url() { # prints the URL and tries to open it in the default browser
   echo "   Opening in your browser: $1"
   echo "   (if nothing opens, copy that address into your browser)"
   case "${OSTYPE:-}" in
-    msys*|cygwin*) cmd.exe //c start "" "$1" >/dev/null 2>&1 ;;
+    msys*|cygwin*) rundll32 url.dll,FileProtocolHandler "$1" >/dev/null 2>&1 ;; # not cmd.exe: it splits a URL at &
     darwin*) open "$1" >/dev/null 2>&1 ;;
     *) xdg-open "$1" >/dev/null 2>&1 ;;
   esac
@@ -88,15 +87,17 @@ for f in scripts/bootstrap-new-project.sh scripts/bootstrap-check.sh .github/wor
 done
 REMOTE=$(git config --get remote.origin.url 2>/dev/null) || die "the repo has no remote named origin" "clone it from GitHub with: git clone https://github.com/<you>/<repo>.git"
 if [[ $REMOTE =~ github\.com[:/]([^/]+)/([^/]+)$ ]]; then REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}"
-else die "origin is not a github.com repo ($REMOTE)"; fi
+else die "origin is not a github.com repo (${REMOTE#*@})"; fi # never print what is before @: it may be a token
 ME=$(api GET user | json 'j.login') || true
-[ -n "$ME" ] || die "could not read your GitHub account through gh ($API_ERR)" "run: gh auth login"
-REPO_JSON=$(api GET "repos/$REPO") || die "could not read $REPO ($API_ERR)" "check the repo name and that gh is signed in as its owner"
+[ -n "$ME" ] || die "could not read your GitHub account through gh ($(api_err))" "run: gh auth login"
+REPO_JSON=$(api GET "repos/$REPO") || die "could not read $REPO ($(api_err))" "check the repo name and that gh is signed in as its owner"
 OWNER_TYPE=$(json 'j.owner&&j.owner.type' <<<"$REPO_JSON")
 OWNER=$(json 'j.owner&&j.owner.login' <<<"$REPO_JSON")
 PRIVATE=$(json 'String(j.private)' <<<"$REPO_JSON")
 REPO_ID=$(json 'j.id' <<<"$REPO_JSON")
 ADMIN=$(json 'String(!!(j.permissions&&j.permissions.admin))' <<<"$REPO_JSON")
+# GitHub's own spelling of the name: the origin URL may differ in case, and later checks compare names exactly
+FULL=$(json 'j.full_name' <<<"$REPO_JSON"); [ -n "$FULL" ] && REPO=$FULL
 [ "$OWNER_TYPE" = User ] || die "$REPO is owned by an organization: merge-gate label approval needs a repo under your personal account" "make the repo again from the template under your own account (README step 1)"
 [ "$OWNER" = "$ME" ] || die "gh is signed in as $ME, but the repo belongs to $OWNER" "run gh auth login as $OWNER"
 [ "$ADMIN" = true ] || die "your gh login has no admin rights on $REPO"
@@ -139,7 +140,7 @@ for l in framework-change-approved destructive-approved drift; do
   if api GET "repos/$REPO/labels/$l" >/dev/null; then done_ "label $l exists"
   else
     change "create label $l" api POST "repos/$REPO/labels" -f name="$l" -f color="${LABEL_COLOR[$l]}" -f description="${LABEL_DESC[$l]}" >/dev/null \
-      || die "could not create label $l ($API_ERR)"
+      || die "could not create label $l ($(api_err))"
   fi
 done
 
@@ -151,19 +152,19 @@ main_only_env() { # main_only_env <name>
   if api GET "repos/$REPO/environments/$e" | json 'j.deployment_branch_policy&&j.deployment_branch_policy.custom_branch_policies' | grep -qx true; then :
   else
     change "environment $e: selected branches only" api PUT "repos/$REPO/environments/$e" --input - <<<"$body" >/dev/null \
-      || die "could not create or update environment $e ($API_ERR)"
+      || die "could not create or update environment $e ($(api_err))"
     [ "$DRY" = 1 ] && { echo "   would: environment $e: one branch rule, main"; return; }
   fi
-  pols=$(api GET "repos/$REPO/environments/$e/deployment-branch-policies?per_page=100") || die "could not read environment $e's branch rules ($API_ERR)"
+  pols=$(api GET "repos/$REPO/environments/$e/deployment-branch-policies?per_page=100") || die "could not read environment $e's branch rules ($(api_err))"
   # remove every rule that isn't exactly the branch main
   for id in $(json 'j.branch_policies.filter(p=>!(p.name==="main"&&p.type==="branch")).map(p=>p.id).join(" ")' <<<"$pols"); do
     change "environment $e: remove branch rule $id" api DELETE "repos/$REPO/environments/$e/deployment-branch-policies/$id" >/dev/null \
-      || die "could not remove a branch rule from $e ($API_ERR)"
+      || die "could not remove a branch rule from $e ($(api_err))"
   done
   n=$(json 'j.branch_policies.filter(p=>p.name==="main"&&p.type==="branch").length' <<<"$pols")
   if [ "${n:-0}" = 0 ]; then
     change "environment $e: branch rule main" api POST "repos/$REPO/environments/$e/deployment-branch-policies" -f name=main -f type=branch >/dev/null \
-      || die "could not add the main rule to $e ($API_ERR)"
+      || die "could not add the main rule to $e ($(api_err))"
   fi
   done_ "environment $e deploys only from main"
 }
@@ -172,17 +173,17 @@ main_only_env production
 
 # ---------------------------------------------------------------- 4. Actions settings
 say "4/8 Actions settings"
-WF=$(api GET "repos/$REPO/actions/permissions/workflow") || die "could not read the Actions settings ($API_ERR)"
+WF=$(api GET "repos/$REPO/actions/permissions/workflow") || die "could not read the Actions settings ($(api_err))"
 if [ "$(json 'j.default_workflow_permissions' <<<"$WF")" = read ] && [ "$(json 'String(j.can_approve_pull_request_reviews)' <<<"$WF")" = false ]; then
   done_ "workflow token read-only, Actions can't approve PRs"
 else
   change "workflow token read-only, Actions can't approve PRs" \
     api PUT "repos/$REPO/actions/permissions/workflow" -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false >/dev/null \
-    || die "could not change the Actions settings ($API_ERR)"
+    || die "could not change the Actions settings ($(api_err))"
 fi
 if [ "$PRIVATE" = true ] && [ "$(json 'String(j.allow_forking)' <<<"$REPO_JSON")" != false ]; then
   change "forking off (private repo)" api PATCH "repos/$REPO" -F allow_forking=false >/dev/null \
-    || echo "   note: could not turn forking off ($API_ERR); for a private personal repo GitHub may not offer it, that's fine"
+    || echo "   note: could not turn forking off ($(api_err)); for a private personal repo GitHub may not offer it, that's fine"
 fi
 
 # ---------------------------------------------------------------- 5. Actions policy for gate.yml (public repos)
@@ -200,11 +201,11 @@ else
       done_ "policy allow-gate: gate.yml may run on pull_request_target, nothing else"
     else
       change "policy allow-gate: reset to gate.yml + pull_request_target only" api PUT "repos/$REPO/actions/policies/${HAVE%% *}" --input - <<<"$POLICY" >/dev/null \
-        || die "could not update the policy allow-gate ($API_ERR)" "fix it by hand: README step 7"
+        || die "could not update the policy allow-gate ($(api_err))" "fix it by hand: README step 7"
     fi
   else
     change "policy allow-gate: gate.yml may run on pull_request_target" api POST "repos/$REPO/actions/policies" --input - <<<"$POLICY" >/dev/null \
-      || die "could not create the Actions policy allow-gate ($API_ERR)" \
+      || die "could not create the Actions policy allow-gate ($(api_err))" \
          "create it by hand: Repo > Settings > Actions > Policies > New policy, name allow-gate, enforcement Active, target 'Include by pattern' .github/workflows/gate.yml, Restrict events: only pull_request_target. Then run this script again"
   fi
 fi
@@ -221,6 +222,8 @@ const [mode, manifest, state] = process.argv.slice(2);
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const page = (t) => `<!doctype html><meta charset="utf-8"><title>setup-repo</title><body style="font:16px sans-serif;margin:3em">${t}</body>`;
 const srv = http.createServer((req, res) => {
+  // only pages this script opened: a page from another site (DNS rebinding) carries a different Host
+  if (req.headers.host !== `127.0.0.1:${process.env.SETUP_PORT}`) { res.writeHead(400); return res.end(); }
   const u = new URL(req.url, "http://127.0.0.1");
   if (mode === "manifest" && u.pathname === "/") {
     res.writeHead(200, { "content-type": "text/html" });
@@ -275,16 +278,20 @@ else
   wait $SRV || { rm -f "$CODE_FILE"; die "no answer from GitHub (closed or timed out)" "run this script again"; }
   CODE=$(head -1 "$CODE_FILE"); rm -f "$CODE_FILE"
   # GitHub's answer holds the App's id, slug and private key. It stays in this shell's memory and goes to gh only.
-  CONV=$(api POST "app-manifests/$CODE/conversions") || die "GitHub didn't hand over the new App ($API_ERR)" "run this script again within an hour; delete the half-made App in Settings > Developer settings > GitHub Apps"
-  APP_ID=$(json 'j.id' <<<"$CONV"); APP_SLUG=$(json 'j.slug' <<<"$CONV")
-  [[ $APP_ID =~ ^[0-9]+$ ]] && [ -n "$APP_SLUG" ] || die "GitHub's answer had no App id"
-  json 'j.pem' <<<"$CONV" | gh secret set GATE_APP_PRIVATE_KEY --env merge-gate --repo "$REPO" >/dev/null \
+  CONV=$(api POST "app-manifests/$CODE/conversions") || die "GitHub didn't hand over the new App ($(api_err))" "run this script again within an hour; delete the half-made App in Settings > Developer settings > GitHub Apps"
+  # piped, never a here-string: bash may write a here-string to a temp file, and this text holds the key
+  APP_ID=$(printf '%s' "$CONV" | json 'j.id'); APP_SLUG=$(printf '%s' "$CONV" | json 'j.slug')
+  APP_OWNER=$(printf '%s' "$CONV" | json 'j.owner&&j.owner.login')
+  [[ $APP_ID =~ ^[0-9]+$ ]] && [ -n "$APP_SLUG" ] || { CONV=""; die "GitHub's answer had no App id"; }
+  # the App belongs to whoever the browser was signed in as; only an App you own may hold the gate key
+  [ "$APP_OWNER" = "$ME" ] || { CONV=""; die "the new App $APP_SLUG belongs to '$APP_OWNER', not to you ($ME): the browser was signed in to another account" "delete that App (its Settings > Developer settings > GitHub Apps), sign the browser in as $ME, then run this script again"; }
+  printf '%s' "$CONV" | json 'j.pem' | gh secret set GATE_APP_PRIVATE_KEY --env merge-gate --repo "$REPO" >/dev/null \
     || { CONV=""; die "could not store the App key as the merge-gate secret" "on the App's page (Settings > Developer settings > GitHub Apps > $APP_SLUG) delete the App, then run this script again"; }
   # kept in memory (never on disk) only until the installation is checked below, then dropped
-  APP_PEM=$(json 'j.pem' <<<"$CONV"); CONV=""
+  APP_PEM=$(printf '%s' "$CONV" | json 'j.pem'); CONV=""
   api PATCH "repos/$REPO/environments/merge-gate/variables/GATE_APP_ID" -f name=GATE_APP_ID -f value="$APP_ID" >/dev/null \
     || api POST "repos/$REPO/environments/merge-gate/variables" -f name=GATE_APP_ID -f value="$APP_ID" >/dev/null \
-    || die "could not store GATE_APP_ID ($API_ERR)" "Repo > Settings > Environments > merge-gate > Add variable GATE_APP_ID = $APP_ID, then run this script again"
+    || die "could not store GATE_APP_ID ($(api_err))" "Repo > Settings > Environments > merge-gate > Add variable GATE_APP_ID = $APP_ID, then run this script again"
   done_ "App $APP_SLUG (id $APP_ID) made; its key is stored only as the merge-gate secret GATE_APP_PRIVATE_KEY"
 fi
 
@@ -385,8 +392,8 @@ else
     }));' "$APP_ID")
   change "main: PR required, checks verify/db-check/secrets (GitHub Actions) + merge-gate (App $APP_ID), admins included, no force push or deletion" \
     api PUT "repos/$REPO/branches/main/protection" --input - <<<"$PROT" >/dev/null \
-    || { [ "$(api_code)" = 403 ] && die "GitHub refused branch protection ($API_ERR)" "a private repo needs GitHub Pro: make it public or upgrade, then run this script again"
-         die "could not set branch protection ($API_ERR)" "set it by hand (README step 7), then run this script again"; }
+    || { [ "$(api_code)" = 403 ] && die "GitHub refused branch protection ($(api_err))" "a private repo needs GitHub Pro: make it public or upgrade, then run this script again"
+         die "could not set branch protection ($(api_err))" "set it by hand (README step 7), then run this script again"; }
 fi
 
 # ---------------------------------------------------------------- 8. bootstrap-check

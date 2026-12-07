@@ -19,6 +19,7 @@ export interface StubState {
   policies: { id: number; name: string; body: unknown }[];
   installations: { id: number; app_id: number; repos: string[] | "ALL" }[];
   installReaches?: string[] | "ALL"; // what the fake person's Install click grants (default: only the repo)
+  appOwner?: string; // the account the browser made the App under (default: the signed-in user)
   protection: unknown;
   nextId: number;
 }
@@ -103,7 +104,7 @@ if ((m = p.match(/^repos\/[^/]+\/[^/]+\/actions\/policies(?:\/(\d+))?$/))) {
   if (method === "POST") { S.policies.push({ id: S.nextId++, name: body.name, body }); save(); out({}); }
   if (method === "PUT") { const x = S.policies.find((y) => String(y.id) === m[1]); x.body = body; save(); out({}); }
 }
-if ((m = p.match(/^app-manifests\/([^/]+)\/conversions$/)) && method === "POST") out({ id: ${APP_ID}, slug: "erp-merge-gate-ab12", pem: process.env.STUB_PEM });
+if ((m = p.match(/^app-manifests\/([^/]+)\/conversions$/)) && method === "POST") out({ id: ${APP_ID}, slug: "erp-merge-gate-ab12", owner: { login: S.appOwner || S.user.login }, pem: process.env.STUB_PEM });
 if (p === "apps/${APP_ID}") out({ slug: "erp-merge-gate-ab12" });
 if (p === R + "/branches/main/protection" && method === "PUT") { if (S.repo.private && S.user.plan.name === "free") fail(403); S.protection = body; save(); out({}); }
 process.stderr.write("stub gh: no route " + method + " " + p + "\n"); fail(404);

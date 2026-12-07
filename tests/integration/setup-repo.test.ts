@@ -187,6 +187,28 @@ describe.concurrent("setup-repo.sh", { timeout: TIMEOUT }, () => {
     expect(r.state.envs["merge-gate"].policies).toEqual([{ id: 3, name: "main", type: "branch" }]);
   });
 
+  it("an App made under another account stops before its key is stored", async () => {
+    const s = freshState(); s.appOwner = "someone-else";
+    const r = await run(setup(s));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("belongs to 'someone-else', not to you (owner)");
+    expect(r.calls.filter((c) => c.method === "SECRET")).toEqual([]);
+    expect(r.state.protection).toBeNull();
+  });
+
+  it("a failed GitHub call shows gh's own message, even from inside $(...)", async () => {
+    const s = freshState(); s.repo.full_name = "owner/elsewhere"; // GET repos/owner/erp then has no route: 404
+    const r = await run(setup(s));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("could not read owner/erp (");
+    expect(r.out).toContain("HTTP 404");
+  });
+
+  it("never passes GitHub's App answer or the key through a here-string (bash may put one in a temp file)", () => {
+    const src = readFileSync(join(ROOT, "scripts/setup-repo.sh"), "utf8");
+    expect(src.split("\n").filter((l) => /<<<\s*"?\$\{?(CONV|APP_PEM)\b/.test(l))).toEqual([]);
+  });
+
   it("an install that reaches more than this repo stops before branch protection", async () => {
     const s = freshState(); s.installReaches = ["owner/erp", "owner/other"];
     const r = await run(setup(s));

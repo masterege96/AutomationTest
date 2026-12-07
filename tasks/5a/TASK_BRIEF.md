@@ -62,4 +62,11 @@ No. Rollback: revert the PR; the template keeps 0.1.1 + `d642f43` until 0.2.0.
   export-template 249. Export of the branch head: PASS. Not live-tested here: setup-repo.sh's first live run was on
   erp-test (`bootstrap-check: PASS 43/43`, lessons Lproject.1-2).
 
+- Round 2 (security FAIL 1-2, review should-fix 1, 2, 4): GitHub's App answer and key are piped, never passed
+  through a here-string; the new App must belong to the signed-in account before its key is stored; Windows opens
+  URLs with rundll32 (cmd.exe cut them at `&`); the local server answers only Host `127.0.0.1:<port>`; the origin
+  URL is never printed whole; gh's error text survives `$(...)`; `REPO` takes GitHub's spelling. setup-repo tests 19.
+- Left for a follow-up: review should-fix 3 (a re-run after a failed bootstrap commit or push says "already
+  bootstrapped"), review nits 5-10, security notes (test hooks `SETUP_ANSWER`/`SETUP_GITHUB_API`, `bash -x`).
+
 ## Blocked (fill in only when BLOCKED)
