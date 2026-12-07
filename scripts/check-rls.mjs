@@ -8,8 +8,10 @@
 // (and not disabled again later), at least one policy, and at least one explicit GRANT or REVOKE naming the table (or
 // "all tables in schema" while the table existed). Renames, SET SCHEMA, DROP TABLE and DROP POLICY are followed.
 // Comments and string literals are ignored; identifiers are folded as Postgres folds them ("Notes" is not notes).
-// It fails closed on what it can't follow: a DO block or function body that creates, alters or drops a table or
-// changes RLS, CREATE SCHEMA with schema elements, and an unqualified name after search_path was changed.
+// It fails closed on what it can't follow: a string, DO block or function body whose text creates, alters or drops a
+// table or changes RLS (comments and escapes in it removed first), CREATE SCHEMA with schema elements, EXPLAIN, WITH or
+// other SELECT forms that create a table, and an unqualified name while search_path points somewhere it can't tell
+// (search_path changes carry into the next file unless reset).
 // No network, no child process, no file written: it only reads the files and config.toml.
 // Exit: 0 PASS, 1 a table fails or a file can't be parsed, 2 usage or unreadable input. Output names tables, never
 // file contents. What it can't catch: README "What the checks can't catch".
@@ -56,10 +58,23 @@ for (const p of inputs.length ? inputs : ["supabase/migrations"]) {
 }
 
 // ---- lexer ----
-// Comments become a space; strings and dollar-quoted bodies become '' (a body that creates, alters or drops a table or
-// touches row level security also leaves the marker \x03: the check can't follow it and fails). A "quoted" identifier
-// becomes a \x02<n>\x02 token with spaces around it and keeps its exact text; everything else is lower-cased.
+// Comments become a space; strings and dollar-quoted bodies become '' (one whose text creates, alters or drops a table
+// or touches row level security also leaves the marker \x03: the check can't follow it and fails). A "quoted" identifier
+// becomes a \x02<n>\x02 token with spaces around it and keeps its exact text; only ASCII letters are lower-cased, as
+// Postgres does for UTF-8.
 const BODY_RISK = /\b(create|alter|drop)\s+(?:(?:global|local)\s+)?(?:temp\w*\s+|unlogged\s+|foreign\s+)?table\b|\brow\s+level\s+security\b/i;
+// The text a body or string would run: escapes decoded (E'' and U&'' strings), comments removed (innermost first),
+// quotes and doubled quotes dropped, so "create/**/table" or E'cre\x61te table' reads as "create table".
+function risky(body, esc, uni) {
+  let t = body;
+  if (esc) t = t.replace(/\\(x[0-9a-f]{1,2}|[0-7]{1,3}|u[0-9a-f]{4}|U[0-9a-f]{8}|.)/gi, (_, e) =>
+    /^x/i.test(e) ? String.fromCodePoint(parseInt(e.slice(1), 16)) : /^[0-7]/.test(e) ? String.fromCodePoint(parseInt(e, 8))
+      : /^u/i.test(e) && e.length > 1 ? String.fromCodePoint(parseInt(e.slice(1), 16)) : e);
+  if (uni) t = t.replace(/\\(\+[0-9a-f]{6}|[0-9a-f]{4})/gi, (_, e) => String.fromCodePoint(parseInt(e.replace("+", ""), 16)));
+  t = t.replace(/--[^\n]*/g, " ");
+  for (let prev; prev !== t;) { prev = t; t = t.replace(/\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\//g, " "); }
+  return BODY_RISK.test(t.replace(/["']+/g, " ").replace(/\$\w*\$/g, " "));
+}
 function lex(text, quoted) {
   let o = "", i = 0, depth = 0;
   const n = text.length;
@@ -76,15 +91,18 @@ function lex(text, quoted) {
       if (depth) return null;
       o += " "; continue;
     }
-    if (c === "'" || ((c === "e" || c === "E") && nx === "'" && !/[A-Za-z0-9_$]/.test(text[i - 1] ?? ""))) {
-      const esc = c !== "'"; i += esc ? 2 : 1;
+    const prefixOk = !/[A-Za-z0-9_$\u0080-\uffff]/.test(text[i - 1] ?? "");
+    const uni = prefixOk && /^u&'/i.test(text.slice(i, i + 3));
+    if (c === "'" || uni || ((c === "e" || c === "E") && nx === "'" && prefixOk)) {
+      const esc = c === "e" || c === "E"; i += uni ? 3 : esc ? 2 : 1;
+      const start = i;
       for (;;) {
         if (i >= n) return null;
         if (esc && text[i] === "\\") { i += 2; continue; }
         if (text[i] === "'") { if (text[i + 1] === "'") { i += 2; continue; } i++; break; }
         i++;
       }
-      o += " '' "; continue;
+      o += risky(text.slice(start, i - 1), esc, uni) ? " '' \x03 " : " '' "; continue;
     }
     if (c === '"') {
       let j = i + 1, id = "";
@@ -94,28 +112,33 @@ function lex(text, quoted) {
         id += text[j++];
       }
       quoted.push(id);
-      o += ` \x02${quoted.length - 1}\x02 `; i = j + 1; continue;
+      // U&"..." spells the name with escapes: not decoded here, so the statement fails closed.
+      const uniId = /u&$/i.test(text.slice(Math.max(0, i - 2), i)) && !/[A-Za-z0-9_$\u0080-\uffff]/.test(text[i - 3] ?? "");
+      o += ` \x02${quoted.length - 1}\x02 ${uniId ? "\x04 " : ""}`; i = j + 1; continue;
     }
     if (c === "$" && !/[A-Za-z0-9_$]/.test(text[i - 1] ?? "")) {
       const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i));
       if (m) {
         const end = text.indexOf(m[0], i + m[0].length);
         if (end < 0) return null;
-        o += BODY_RISK.test(text.slice(i + m[0].length, end)) ? " '' \x03 " : " '' ";
+        o += risky(text.slice(i + m[0].length, end), false, false) ? " '' \x03 " : " '' ";
         i = end + m[0].length; continue;
       }
     }
-    o += c.toLowerCase(); i++;
+    o += c >= "A" && c <= "Z" ? c.toLowerCase() : c; i++;
   }
   return o;
 }
 
 // ---- statements ----
-const ID = String.raw`(?:[a-z_][a-z0-9_$]*|\x02\d+\x02)`;
+const PLAIN = String.raw`[a-z_\u0080-\uffff][a-z0-9_$\u0080-\uffff]*`; // an identifier that needs no quotes
+const ID = String.raw`(?:${PLAIN}|\x02\d+\x02)`;
 const NAME = String.raw`(?:${ID} ?\. ?)?${ID}`;
 const tables = new Map(); // "schema\x01table" -> { rls, policies:Set, grants }
 const show = (k) => k.split("\x01").join(".");
 let problems = 0;
+const created = new Set(["public"]); // schemas known to exist (public, or created by a migration so far)
+let carried = "public"; // where the previous file leaves unqualified names: public, or null (unknown)
 
 for (const f of files) {
   let text;
@@ -128,27 +151,37 @@ for (const f of files) {
     const q = /^\x02(\d+)\x02$/.exec(tok);
     if (!q) return tok;
     const id = quoted[Number(q[1])];
-    return /^[a-z_][a-z0-9_$]*$/.test(id) ? id : `"${id}"`;
+    return new RegExp(`^${PLAIN}$`).test(id) ? id : `"${id}"`;
   };
-  let defaultSchema = "public"; // each migration file runs in its own session
+  // A runner may use one session for all files, so a search_path a file leaves changed carries into the next one.
+  let defaultSchema = carried;
   let fileFailed = false;
   const failFile = (why) => { if (!fileFailed) { out(`FAIL ${f}: ${why}`); problems++; fileFailed = true; } };
   // "schema.table" -> key; an unqualified name takes the first search_path schema, or stops the check if unknown.
   const key = (name) => {
+    if (fileFailed) return null;
     const parts = name.split(/ ?\. ?/).map((x) => canon(x.trim()));
     if (parts.length === 2) return `${parts[0]}\x01${parts[1]}`;
-    if (defaultSchema === null) { failFile(`can't tell which schema ${parts[0]} is in (search_path was changed)`); return null; }
+    if (defaultSchema === null) { failFile(`can't tell which schema ${show(parts[0])} is in (search_path was changed)`); return null; }
     return `${defaultSchema}\x01${parts[0]}`;
   };
   const list = (txt) => txt.split(",").map((x) => x.trim()).filter((x) => new RegExp(`^${NAME}$`).test(x)).map(key).filter(Boolean);
   for (const raw of lexed.split(";")) {
     const s = raw.replace(/\s+/g, " ").trim();
-    if (s.includes("\x03")) { failFile("a DO block or function body creates, alters or drops a table or changes row level security; the check can't follow it"); continue; }
+    if (s.includes("\x03")) { failFile("a string, DO block or function body creates, alters or drops a table or changes row level security; the check can't follow it"); continue; }
+    if (s.includes("\x04")) { failFile('a U&"..." identifier; the check can\'t read it'); continue; }
     let m;
     if ((m = /^(?:set (?:session |local )?search_path (?:to|=) (.*)|reset search_path)$/.exec(s))) {
-      if (m[1] === undefined) { defaultSchema = "public"; continue; }
+      if (m[1] === undefined || m[1] === "default") { defaultSchema = "public"; continue; }
+      // Postgres creates in the first listed schema that exists: trust it only if it is known to exist.
       const items = m[1].split(",").map((x) => x.trim()).filter((x) => x !== "" && canon(x) !== '"$user"');
-      defaultSchema = items.length && new RegExp(`^${ID}$`).test(items[0]) ? canon(items[0]) : null;
+      const first = items.length && new RegExp(`^${ID}$`).test(items[0]) ? canon(items[0]) : null;
+      defaultSchema = first !== null && created.has(first) ? first : null;
+    } else if ((m = new RegExp(`^create schema (?:if not exists )?(${ID})(?: |$)`).exec(s)) && !/ create (?:table|view|index|sequence|trigger) /.test(s)) {
+      created.add(canon(m[1]));
+    } else if ((m = /^drop schema (?:if exists )?(.+?)(?: cascade| restrict)?$/.exec(s))) {
+      for (const x of m[1].split(",")) created.delete(canon(x.trim()));
+      if (defaultSchema !== "public") defaultSchema = null;
     } else if (/^select .*\bset_config ?\(/.test(s)) {
       defaultSchema = null; // set_config's arguments are strings, which are not read
     } else if ((m = new RegExp(`^create schema .* create (?:table|view|index|sequence|trigger) `).exec(s))) {
@@ -157,7 +190,10 @@ for (const f of files) {
       if (m[1] && m[1].startsWith("temp")) continue;
       const t = key(m[2]);
       if (t && !tables.has(t)) tables.set(t, { rls: false, policies: new Set(), grants: false });
-    } else if ((m = new RegExp(`^select (?:(?! from ).)* into (temp |temporary |unlogged )?(?:table )?(${NAME})(?: |$)`).exec(s))) {
+    } else if (/^(?:select|with|explain|table|values|\()/.test(s) && /(?<!insert |merge )\binto\b|\bcreate\b.*\btable\b/.test(s)) {
+      // A top-level SELECT ... INTO creates a table; other forms (WITH, EXPLAIN, parentheses) fail closed.
+      m = new RegExp(`^select (?:(?! from ).)* into (temp |temporary |unlogged )?(?:table )?(${NAME})(?: |$)`).exec(s);
+      if (!m || /\bcreate\b.*\btable\b/.test(s)) { failFile("a WITH, EXPLAIN or SELECT statement creates a table in a form the check can't follow"); continue; }
       if (m[1] && m[1].startsWith("temp")) continue;
       const t = key(m[2]);
       if (t && !tables.has(t)) tables.set(t, { rls: false, policies: new Set(), grants: false });
@@ -188,6 +224,8 @@ for (const f of files) {
       } else for (const t of list(m[2])) { const e = tables.get(t); if (e) e.grants = true; }
     }
   }
+  // The next file runs either in a new session (public) or in this one: unless both agree, its schema is unknown.
+  carried = defaultSchema === "public" ? "public" : null;
 }
 
 let checked = 0;

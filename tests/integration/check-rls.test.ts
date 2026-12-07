@@ -188,9 +188,52 @@ describe("check-rls: a table in an exposed schema (AC-F3)", () => {
   });
 
   it("SET search_path to a known schema resolves unqualified names; RESET goes back to public", () => {
-    const r = one("set search_path to api, public;\ncreate table items (id int);\nreset search_path;\ncreate table notes (id int);\n", ["--schemas", "public,api"]);
+    const r = one("create schema api;\nset search_path to api, public;\ncreate table items (id int);\nreset search_path;\ncreate table notes (id int);\n", ["--schemas", "public,api"]);
     expect(r.lines).toContain("check-rls: FAIL api.items: row level security not enabled; no policy; no explicit grant or revoke");
     expect(r.lines).toContain("check-rls: FAIL public.notes: row level security not enabled; no policy; no explicit grant or revoke");
+  });
+
+  // Security gate 4ie-3 round 2 finding 1: more forms the check can't follow fail closed.
+  it.each([
+    ["a DO body in a plain string", "do 'begin create table public.notes(id int); end';\n"],
+    ["a DO body in an E string with an escape", "create table public.n (id int);\ndo E'begin alter table public.n dis\\x61ble row level security; end';\n"],
+    ["a U& string with an escape", "do U&'begin cre\\0061te table public.notes(id int); end';\n"],
+    ["a SQL function with a quoted body", "create function public.mk() returns void language sql as 'create table public.notes(id int)';\nselect public.mk();\n"],
+    ["a comment between keywords in a $$ body", "do $$ begin create/**/table public.notes(id int); end $$;\n"],
+    ["a nested comment in a $$ body", "do $$ begin create/* a /* b */ c */table public.notes(id int); end $$;\n"],
+    ["search_path to a schema not known to exist", "set search_path = nonexistent, public;\ncreate table notes (id int);\n"],
+    ["search_path after its schema was dropped", "create schema api;\nset search_path to api;\ndrop schema api;\ncreate table notes (id int);\n"],
+    ["EXPLAIN ANALYZE CREATE TABLE AS", "explain analyze create table public.notes as select 1 as id;\n"],
+    ["WITH ... SELECT INTO", "with x as (select 1 as id) select * into public.notes from x;\n"],
+    ["a U&\"...\" identifier", 'create table U&"\\006eotes" (id int);\n'],
+  ])("%s -> exit 1", (_n, sql) => {
+    const r = one(sql);
+    expect(r.code, r.out).toBe(1);
+  });
+
+  it("set search_path to default goes back to public", () => {
+    const r = one("set search_path to api;\nset search_path to default;\ncreate table notes (id int);\n");
+    expect(r.lines).toContain("check-rls: FAIL public.notes: row level security not enabled; no policy; no explicit grant or revoke");
+  });
+
+  it("a search_path left changed carries into the next file", () => {
+    const r = run(project({ "1.sql": "create schema api;\nset search_path = api;\n", "2.sql": "create table notes (id int);\n" }));
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("can't tell which schema notes is in");
+  });
+
+  it("a name starting with a non-ASCII letter is tracked; only ASCII is folded", () => {
+    const r = one("create table ñotes (id int);\ncreate table Ärende (id int);\n");
+    expect(r.lines).toContain("check-rls: FAIL public.ñotes: row level security not enabled; no policy; no explicit grant or revoke");
+    expect(r.lines).toContain("check-rls: FAIL public.Ärende: row level security not enabled; no policy; no explicit grant or revoke");
+    const same = one(GOOD("public.Ärende").replace("alter table public.Ärende", 'alter table public."Ärende"'));
+    expect(same.code, same.out).toBe(0);
+  });
+
+  it("a harmless string, WITH ... INSERT INTO and a DO block without table changes pass", () => {
+    const r = one(GOOD("public.n") + "comment on table public.n is 'notes';\nwith x as (select 1 as id) insert into public.n select id from x;\n" +
+      "do 'begin raise notice ''hi''; end';\n");
+    expect(r.code, r.out).toBe(0);
   });
 
   it("SELECT ... INTO a table is tracked", () => {

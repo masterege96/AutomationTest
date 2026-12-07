@@ -218,5 +218,12 @@ No. No migration, no data. Rollback: revert the PR.
     dynamic `import(` and write calls refused) plus the unchanged-directory run, instead of an AC-C4 network stub: the
     script has no way to reach a socket without one of the refused names.
   - Tests: check-rls 37 passed.
+- Security round 2 at 214c4cd: FAIL (string bodies, comments between keywords in a body, `search_path` to `default`
+  or to a schema that may not exist, non-ASCII names, `explain`/`with` forms). Fixed after: strings (plain, `E''`,
+  `U&''`) and `$$` bodies are tested after decoding escapes and removing comments; `default` resets; the first
+  `search_path` entry is trusted only if it is `public` or created by an earlier migration (and not dropped); a
+  `search_path` left changed makes the next file's unqualified names unknown (note 3); names may start with non-ASCII
+  letters and only ASCII is folded; `with`/`explain`/parenthesized forms that create a table fail; a `U&"..."` name
+  fails. README entry and script header list what still isn't followed. check-rls 52 passed.
 
 ## Blocked (fill in only when BLOCKED)

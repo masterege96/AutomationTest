@@ -166,11 +166,14 @@ the rest.
 - **RLS self-check** (`node scripts/check-rls.mjs`, db-architect and db-builder): reads migration text only. It
   proves that RLS, a policy and an explicit grant or revoke exist, not that the policy is right. Views and functions
   in exposed schemas (which can bypass RLS), materialized views and foreign tables are not checked, and SQL built at
-  run time (`execute '...' || name`) is invisible. Where it can't follow a statement it fails rather than passes: a
-  DO block or function body that creates, alters or drops a table or touches row level security, `create schema ...
-  create table`, and a name without a schema after `search_path` was set to something it can't read. A function body
-  that does none of those is not read at all. `verify.sh`'s own static RLS line is weaker: it only looks for the text
-  "enable row level security" for each public table, and text inside a comment counts.
+  run time from pieces (`execute 'cre' || 'ate ...'`, `format(...)`) is invisible, and so is `select ... into` inside a
+  function body. Where it can't follow a statement it fails rather than passes: a string, DO block or function body
+  whose text creates, alters or drops a table or touches row level security (even a harmless one that only mentions
+  it), `create schema ... create table`, `explain` or `with` forms that create a table, a `U&"..."` name, and a name
+  without a schema while `search_path` points to a schema it doesn't know exists (a change left at the end of a file
+  counts for the next file too). A function body that does none of those is not read at all. `verify.sh`'s own static
+  RLS line is weaker: it only looks for the text "enable row level security" for each public table, and text inside a
+  comment counts.
 - **Merge gate's spoof rules** (`gate-check.sh`): refuse a PR whose head has a workflow that could post the
   `merge-gate` check. They read only the workflows at the PR's head: a check posted from anywhere else (a workflow
   already on another branch, or anyone holding a token that can write checks) is not theirs to see; branch
