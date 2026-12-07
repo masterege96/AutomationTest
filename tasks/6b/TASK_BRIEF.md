@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS |
+| State | IN_REVIEW |
 | Owner role | devops-cicd (onboarding script, App manifest); qa-test (tests); security (threat model first) |
 | Branch | `feat/6b-gate-app` |
 | Worktree | `/home/claude/wt-6b` (agent machine) |
