@@ -80,6 +80,7 @@ always allowed):
 specs/6b/threat-model.md      # written by security before the build
 scripts/gate-app.sh
 scripts/onboard-customer.sh
+scripts/gate-check.sh         # only its workspace-mode block: print the full PR head (security finding R2)
 scripts/lib/**
 scripts/template/manifest.txt
 templates/workspace/README.md # one section: how a workspace's app repo is onboarded
