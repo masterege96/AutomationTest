@@ -156,3 +156,17 @@ GitHub API on `127.0.0.1` (U4 is the only override), a throwaway RSA key in `mkt
 by the person) must also record: a push of `.github/workflows/x.yml` with a push token is refused (T6); a commit
 status and an Actions check run named `merge-gate` don't satisfy protection (P4); a push token can't post a check run
 (T1). Devops-cicd: rows marked "brief change" need the orchestrator's or the person's decision before the build.
+
+## 13. Gate amendments (security, 2026-12-07, gate of `bc8d482`)
+
+- **R2, exact head:** gate-check's PASS is bound to `<head-sha>` by all 40 characters, never a prefix (two commits
+  sharing a 12-hex prefix are cheap to make). Abuse test: a gate-check run on a head that shares the first 12
+  characters with `<head-sha>` but differs after -> no `success`.
+- **K3 on Windows, language-independent:** the person's SID from `whoami /user /fo csv /nh`; grant with
+  `icacls <file> /inheritance:r /grant:r *<SID>:F`; check with `icacls <file> /save <tmp>` (SDDL): protected DACL,
+  every allow ACE in {that SID, `SY`, `BA`}, success judged by icacls' exit code. Never parse localized text or match
+  by user name. `create` writes `app.json` before this check so a failed check can be re-run. Abuse tests: a Swedish
+  listing does not matter; SDDL with `WD`, `BU`, `AU` or another user's SID -> FAIL; only the user's SID -> PASS.
+- **U4/K5 environment:** both wrappers also drop `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_EXTRA_CA_CERTS` and
+  `NODE_USE_ENV_PROXY`; the 6c runner starts `report` and `token` with an allow-listed environment without
+  `GATE_GITHUB_API`.
