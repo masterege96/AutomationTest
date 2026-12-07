@@ -1,8 +1,8 @@
-# Template maintenance
+# Task template: template maintenance (the template repository's own brief)
 
 | Field | Value |
 |-------|-------|
-| State | ONGOING (the template repository's own maintenance brief) |
+| State | IN_PROGRESS (ongoing: one release PR per template version) |
 | Owner role | git-release with the person |
 | Branch | `release/template-<version>` |
 
