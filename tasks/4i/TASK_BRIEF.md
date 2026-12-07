@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (4ia DONE, PR #37; 4ib-1 DONE, PR #38 (2047908); 4ib-2 DONE, PR #39 (f315329); slice 4ib-3 on `feat/4ib3-template-ci` (`tasks/4ib3/`)) |
+| State | IN_PROGRESS (4ia DONE, PR #37; 4ib-1 DONE, PR #38 (2047908); 4ib-2 DONE, PR #39 (f315329); 4ib-3 DONE, PR #40 (4fc2aa6); 4ic DONE, PR #41 (6e36623); slice 4id on `chore/4id-template-publish` (`tasks/4id/`)) |
 | Owner role | devops-cicd (build: export, bootstrap script, template-only files, workflow and script changes); qa-test (tests: `tests/integration/**`); security (design note before the build, then the gate); git-release (first publish to the template repo, with the person); product-spec (sub-briefs 4ia-4ie from this brief) |
 | Branch | one per slice (section "Slices"): `chore/4ia-template-ready`, `feat/4ib-template-export`, `ci/4ic-gate-private-repos`, `chore/4id-template-publish`, `feat/4ie-plugin-and-skills`. This brief itself: `docs/4i-template-packaging` |
 | Worktree | `../wt-4i<x>-<role>` per slice (e.g. `../wt-4ia-devops-cicd`, `../wt-4ia-qa-test`) |
@@ -157,7 +157,9 @@ references, fixed commit shas in tests). Counts: **F 45, G 22, P 189.**
 1. **One source of truth.** Framework changes are made, reviewed and gated in AutomationTest only. The template repo is
    never edited by hand, except the person's settings. Any commit on the template's `main` whose tree doesn't match an
    AutomationTest export (AC-G4) is an incident: stop publishing, treat customers who copied since then as affected
-   (D5) (F14).
+   (D5) (F14). One exception, recorded 2026-12-07 (4id): the person's placeholder commit that creates the empty
+   template's `main` (one file `README.md` with the text `placeholder`, authored by the person's GitHub identity) so
+   that the first publish can be a PR; the first release commit has it as parent and replaces its tree.
 2. **Classified, fail closed.** Every tracked file of AutomationTest is listed in exactly one class (F, G with its
    substitution, P, or the source of a T file). An export of a commit with an unlisted tracked file stops with the
    list of unlisted files and writes nothing, so every new file must be classified in the PR that adds it. The export
@@ -575,9 +577,11 @@ specs/4i*/threat-model.md
   repository admin role only (the Claude GitHub App is never admin and never on a bypass list), require a pull
   request, required checks `verify`, `db-check`, `secrets` (GitHub Actions), block force pushes and deletion; a tag
   ruleset restricts creating and updating release tags to the same bypass list. The person merges a release PR only
-  after the provenance check of AC-G4. Disabling the `gate` and `drift` workflows there is done before the repo goes
-  public (it stops outsider PRs and the nightly run from auto-creating unprotected `merge-gate` / `production`
-  environments); it is hygiene, not the control for `main`. If the account's plan can't protect a private repo's `main`, agents get no write access to the template
+  after the provenance check of AC-G4. Disabling the `gate` and `drift` workflows there (it stops outsider PRs and the nightly
+  run from auto-creating unprotected `merge-gate` / `production` environments) is done right after the first publish
+  PR merges, in the same sitting, because the template repo is empty until then (changed 2026-12-07, 4id); the person
+  then re-checks Settings > Environments (delete any) and git-release records it in `tasks/4id/live-checks.md`. It is
+  hygiene, not the control for `main`. If the account's plan can't protect a private repo's `main`, agents get no write access to the template
   repo and the person pushes the release branch (F13). With D6 decided (public), that fallback isn't expected.
   Alternative: install a second merge-gate App on the
   template repo and gate exports there too.
@@ -643,14 +647,17 @@ Decisions from security's design note (`specs/4i/threat-model.md` section 6), ea
 ### The person's steps (plain words)
 
 1. The Claude GitHub App already has access to `masterege96/agent-team-framework` (since 2026-12-04 12:11Z); nothing
-   to grant. At the 4id step, before any agent pushes there: first, while it is still private: Actions > disable the
-   `gate` and `drift` workflows; Settings > Actions > General: Workflow permissions "Read repository contents",
-   "Allow GitHub Actions to create and approve pull requests" off, fork pull request workflows "Require approval for
-   all external contributors"; Settings > Environments: none exist (delete any). Then switch the repo to **public**
+   to grant. At the 4id step, before any agent pushes there (order changed 2026-12-07: the repo is empty, so there are
+   no workflows to disable yet): first, while it is still private: create `main` with one placeholder commit
+   (`README.md` = `placeholder`; see "How the template is produced" 1); Settings > Actions > General: Workflow
+   permissions "Read repository contents", "Allow GitHub Actions to create and approve pull requests" off; Settings >
+   Environments: none exist (delete any). Then switch the repo to **public**, then set fork pull request workflows
+   "Require approval for all external contributors" (shown for public repos only)
    (Q1/D6, decided 2026-12-04), then set the `main` ruleset and the tag ruleset of Q5 (updates restricted to the admin role; the
    Claude GitHub App has write only, never admin, never a bypass actor). Until the rulesets exist, agents push nothing
    there. Tell the orchestrator "public, rulesets set"; git-release then reads them back (AC-G5).
-2. In 4id: run the provenance check (AC-G4), then merge the publish PR in `agent-team-framework`.
+2. In 4id: run the provenance check (AC-G4), then merge the publish PR in `agent-team-framework`; in the same sitting,
+   Actions > disable the `gate` and `drift` workflows, then Settings > Environments: delete any that appeared.
 3. Before any sale: decide Q3 (license), D4 (distribution channel) and D5 (security-fix notices).
 
 ---
@@ -1358,6 +1365,41 @@ Finding 1 was fixed by the orchestrator in a06d650. The contract entry above is 
 
 - Sub-brief, contract and build notes: `tasks/4ic/TASK_BRIEF.md` (branch `ci/4ic-gate-private-repos`). The template
   README's "works only in a public repo until 4ic" sentence is replaced there ("Your copy > Visibility").
+
+### orchestrator, 2026-12-07 (4ib-3 and 4ic merged; 4id started; follow-ups for 4ie)
+
+- **Merged:** PR #40 (4ib-3) as 4fc2aa6, then PR #41 (4ic) as 6e36623 after main was merged into it (49be201; the
+  Handoff conflict here kept both sides) and both gates were re-run on the merged head (security e5fc7d1 PASS,
+  review 945bd80 APPROVE). `tasks/4ib3` and `tasks/4ic` are DONE.
+- **Q2 confirmed (read 2026-12-07):** `gh api repos/masterege96/agent-team-framework/rulesets` on the private repo
+  answers HTTP 403 "Upgrade to GitHub Pro or make this repository public to enable this feature." The README's plan
+  note stands.
+- **4id order changed (the person's steps 1):** the template repo is empty (no branches, no workflows), so the `gate`
+  and `drift` workflows can't be disabled before it goes public; the person disables them right after the first
+  publish merges. The person also creates `main` with one placeholder commit before the rulesets, because the first
+  publish is a PR and needs a base branch; the publish PR's tree replaces it (AC-G4 compares the head tree only).
+  Sub-brief: `tasks/4id/TASK_BRIEF.md`.
+- **Follow-ups for 4ie** (from the 4ic gates, none blocking):
+  1. Security L1 and review nit 1: the post-fetch check in `gate.yml` reads `git config --local --get-regexp`, which
+     misses credentials in files pulled in by `include.path` / `includeIf.*.path` (where `actions/checkout` v6+
+     keeps them when `persist-credentials: true`). Review found `--includes` alone still misses `includeIf
+     "gitdir:..."`: also fail on any `^include\.|^includeif\.` key, with a fixture test. Not exploitable today
+     (`persist-credentials: false`, statically tested).
+  2. Review nit 2: `bootstrap-check.sh` prints "(could not read: gh api failed)" for a readable but unexpected owner
+     type; say "unexpected owner type".
+  3. Review nit 3: `gate-fetch.test.ts` label "the shape actions/checkout persists" is out of date for checkout v7.
+  4. Review nit 4: `pilot-history-gate.test.ts` now ignores comment-only and empty lines; acceptable, noted.
+  5. Review nit 5: the template README says private repos work; 4id must not ship that text unless AC-G3 (b) passes,
+     and the template `CHANGELOG.md` records private-repo support then.
+  6. Security (4id gate, note 1) and the person's decision (2026-12-07 07:44 UTC, decision card): hash lines in this
+     public repo can confirm a guessed value. The person's second e-mail line was removed from PR #42 before merge (it
+     stays visible in that PR's commit f18fb73 on GitHub). The security re-gate at b8922bb found that address is
+     already public anyway as the author and committer of 12 commits of PR #23 (branch `ci/4e-drift-readonly`, kept
+     by GitHub under `refs/pull/23/head` even if the branch is deleted). 4ie keeps such lines out of the public repo
+     (for example a local, git-ignored checks file read by the export, or a keyed hash) and adds the second e-mail
+     there; new commits use the GitHub noreply address.
+  7. Security (4id gate, note 2): the export accepts a malformed `hash` line silently; fail on anything that is not
+     64 lowercase hex characters.
 
 ## Blocked (fill in only when BLOCKED)
 

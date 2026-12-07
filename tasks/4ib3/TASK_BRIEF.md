@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (devops-cicd building; drafted by devops-cicd for the orchestrator/product-spec to confirm) |
+| State | DONE (PR #40, merged to main as 4fc2aa6) |
 | Owner role | devops-cicd (workflow, template app and configs, manifest); qa-test (test changes: `prod-auth.test.ts` template pins, `gate-app.test.ts` workflow list) |
 | Branch | `feat/4ib3-template-ci` |
 | Worktree | `/home/claude/wt-4ib3` (agent machine) |

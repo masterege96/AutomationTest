@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS (devops-cicd building; drafted by devops-cicd for the orchestrator/product-spec to confirm) |
+| State | DONE (PR #41, merged to main as 6e36623; AC-E1/AC-E6 live proof moves to 4id, AC-G3 (b)) |
 | Owner role | devops-cicd (`gate.yml` fetch step, post-fetch check, error texts, `bootstrap-check.sh` owner line, README); qa-test (static tests, the auth-requiring remote fixture, org-owned tests) |
 | Branch | `ci/4ic-gate-private-repos` (from main at f315329) |
 | Worktree | `/home/claude/wt-4ic` (agent machine) |
