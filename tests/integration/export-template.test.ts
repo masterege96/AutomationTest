@@ -2039,3 +2039,66 @@ describe("export-template: qa-test controls for the round-1 fixes", () => {
     TIMEOUT,
   );
 });
+
+// =====================================================================================================
+// Task 6a moved the value checks to scripts/lib/scan.mjs and made them stricter (never looser); see the comment above
+// valueHits() there. Each change is pinned here.
+describe("export-template: 6a stricter scan (shared scan.mjs)", () => {
+  const ACCENTED = "Zürich" + "bankhaus"; // a deny value with an accent; folded "zurichbankhaus"
+  const failLines = (r: Result) => r.lines.filter((l) => l.startsWith("export: FAIL ") && !/^export: FAIL \(\d+ problems?\)/.test(l));
+
+  it(
+    "6a stricter scan (a): a deny value is also kept folded, so an accented deny line matches the plain spelling",
+    () => {
+      const r = exportFx(fixture("F docs/bank.md\n", `deny ${ACCENTED}\n`, { "docs/bank.md": "Our bank: zurichbankhaus.\n" }));
+      expectFailOnly(r, ["deny-list: docs/bank.md"], "checks");
+      expectNoLeak(r, ["zurichbankhaus", ACCENTED]);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "6a stricter scan (b): a hashed value in UTF-16 text and a full-width deny value in a file name fail",
+    () => {
+      const value = "Quillon" + "dorf";
+      const data = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`made by ${value}\n`, "utf16le")]);
+      const fx = new Fx();
+      const oid = fx.blob(data);
+      fx.commit({ ...baseFiles("F docs/u16.txt\n", `hash ${sha256("quillondorf")}\nbinary ${oid} docs/u16.txt\n`), "docs/u16.txt": data });
+      const r = exportFx(fx);
+      expectFailOnly(r, ["hashed value: docs/u16.txt"], "checks");
+      expectNoLeak(r, [value]);
+
+      const wide = [..."zorblaxcorp"].map((c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0)).join("");
+      const r2 = exportFx(fixture(`F docs/${wide}.md\n`, "deny zorblaxcorp\n", { [`docs/${wide}.md`]: "clean\n" }));
+      expect(r2.code, r2.out).toBe(1);
+      expect(failLines(r2)).toContain(`export: FAIL deny-list in file name: docs/${wide}.md`);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "6a stricter scan (c): a deny line with no letters or digits fails the checks list (it no longer matches every file)",
+    () => {
+      const r = exportFx(fixture("", "deny ---\n"));
+      expect(r.code, r.out).toBe(1);
+      expect(failLines(r).some((l) => /^export: FAIL checks line \d+: deny \(no letters or digits\)$/.test(l)), r.out).toBe(true);
+      expect(failLines(r).some((l) => l.startsWith("export: FAIL deny-list")), r.out).toBe(false);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "6a stricter scan (d): for one file, 'hashed value' comes before the file name's shape finding",
+    () => {
+      const name = `docs/x${GMAIL}.md`;
+      const r = exportFx(fixture(`F ${name}\n`, `hash ${sha256("quillondorf")}\n`, { [name]: `by Quillon${"dorf"}\n` }));
+      const lines = failLines(r);
+      const h = lines.indexOf(`export: FAIL hashed value: ${name}`);
+      const s = lines.indexOf(`export: FAIL shape e-mail: ${name}:0`);
+      expect(h, r.out).toBeGreaterThanOrEqual(0);
+      expect(s, r.out).toBeGreaterThan(h);
+    },
+    TIMEOUT,
+  );
+});

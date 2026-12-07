@@ -2,9 +2,9 @@
 
 | Field | Value |
 |-------|-------|
-| State | BACKLOG |
+| State | IN_PROGRESS |
 | Owner role | devops-cicd (scripts, workspace skeleton and its README); qa-test (tests) |
-| Branch | — |
+| Branch | `feat/6a-workspace` (slice 6a-1); 6a-2 on its own branch after 6a-1 merges |
 | Worktree | none |
 | Depends on | PR 50 (plan) merged |
 
@@ -34,12 +34,21 @@ work across the two, and adds the check that keeps them apart.
   - gate files are read from the workspace's `main`, and gate-check itself runs from the framework's `main` only;
   - the workflow checks that guard this repo today (merge-gate spoofing S14-A, B1-B4) apply to the app repo's
     workflows too.
-- [ ] AC5: `scripts/leak-check.sh <app-dir> <base>..<head> [--pr-text <file>]` FAILs when anything about to leave the person's side holds:
-  - a **framework file**: any path under `roles/`, `rules/`, `.claude-plugin/`, `.claude/`, or `ORCHESTRATOR.md`,
-    `AGENTS.md`, `CLAUDE.md`; this repo's exact file paths under `scripts/` and `templates/` (customer apps may have
-    their own `scripts/` or `templates/` folders); or a file whose content hash equals a framework file of this repo
-    (generic project files such as `.nvmrc`, `tsconfig.json` or `package.json` are not framework files);
-  - a **workspace path**: `tasks/`, `specs/`;
+- [ ] AC5: `scripts/leak-check.mjs <app-dir> <base>..<head> [--pr-text <file>]` FAILs when anything about to leave the person's side holds:
+  - a **framework file**, by name: any path under `roles/`, `rules/`, `.claude-plugin/`, or `ORCHESTRATOR.md` at the
+    app's root; by content, whatever its name: a file whose content hash (exact, or after CRLF and trailing-blank
+    normalization) equals a framework file of this repo (`roles/`, `rules/`, `.claude*/`, `scripts/`, `templates/`,
+    `ORCHESTRATOR.md`, `AGENTS.md`, `CLAUDE.md`), or that holds a framework-only phrase (our roles' `# Role: <name>`
+    line, ...). So a customer's own `AGENTS.md`, `CLAUDE.md`, `.claude/`, `scripts/` (e.g. `scripts/verify.sh`) or
+    `templates/` pass, and a copy of ours FAILs. At our own path under `scripts/`, `templates/`, `.claude/`, or as
+    `AGENTS.md`/`CLAUDE.md`, an edited copy FAILs too: at least half (and at least 3) of our file's non-trivial lines
+    (trimmed, 8+ characters, not only braces) are in it. Generic project files (`.nvmrc`, `tsconfig.json`, `package.json`,
+    the `next dev` block in `AGENTS.md`) are not framework files (orchestrator decision, 2026-12-07, round 2);
+  - a **workspace path**: our note names under `tasks/` or `specs/` at the app's root (`TASK_BRIEF.md`,
+    `lessons.md`, `PLAN.md`, `security-gate.md`, `review.md`, `post-deploy.md`, `threat-model.md`, `schema.md`,
+    `test-plan.md`, `live-checks.md`, `decisions.md`, `decisions/*.md`, `incidents/*.md`), any file in a task folder `tasks/<id>/` or `specs/<id>/`
+    (`<id>` matches `^[0-9]+[a-z0-9]*$`), or any file there that matches by content or phrase as above; an app's own
+    `tasks/queue.py` or `specs/test_api.py` passes;
   - a **deny or hash value**: the `deny` and `hash` lines of `scripts/template/checks.txt`, `checks.local.txt` and the
     workspace's own deny list.
   It scans every commit in the range (a file added then deleted stays in history), commit messages, author and
@@ -53,6 +62,13 @@ work across the two, and adds the check that keeps them apart.
   `verify.sh` in workspace mode.
 - [ ] AC7: every new tracked file is listed in `scripts/template/manifest.txt` as pilot-only (not exported), so the
   template export check stays green.
+
+## Slices (one PR each)
+
+- **6a-1:** AC1, AC2, AC5, AC7 and their tests (workspace skeleton, `new-workspace.sh`, `leak-check.mjs`, the shared
+  scanner module `scripts/lib/scan.mjs`). Threat model rows W1 (leak-check and new-workspace), W3, W5 for leak-check.
+- **6a-2:** AC3, AC4, AC6's cross-repo cases (board, lessons, gate-check, verify in workspace mode). Rows W1 (gate-check,
+  verify), W2, W4, W5 for the four scripts.
 
 ## Inputs
 
@@ -72,8 +88,9 @@ always allowed):
 
 ```
 templates/workspace/**
+specs/6a/threat-model.md      # written by security before the build
 scripts/new-workspace.sh
-scripts/leak-check.sh
+scripts/leak-check.mjs
 scripts/lib/**                # the shared scanner module (AC5)
 scripts/board.sh
 scripts/lessons.sh
@@ -94,5 +111,154 @@ script push.
 No. Every script keeps its current behaviour without the new flags. Rollback: revert the PR.
 
 ## Handoff (each role appends; never delete earlier entries)
+
+### devops-cicd + qa-test, 2026-12-07
+
+Slice 6a-1, leak check: `scripts/leak-check.mjs` and `tests/integration/leak-check.test.ts` (27 tests). The existing
+P lines in `scripts/template/manifest.txt` already cover both files (AC7). `export-template.test.ts` still passes (249).
+
+**Contract.** `node scripts/leak-check.mjs <app-dir> <base>..<head> [--pr-text <file>] [--workspace-deny <file>]
+[--branch <name>] [--pre-push <file>]`. Exit codes: 0 PASS, 1 leak, 2 usage, 3 can't scan. `checks.txt` is read from the
+framework checkout's HEAD tree (only its `deny` and `hash` lines are used), `checks.local.txt` from that checkout's
+working tree (hash lines only), and the workspace list from `--workspace-deny` (deny and hash lines only). The
+framework paths and content hashes come from the same HEAD tree. `--branch` defaults to the app's checked-out branch,
+and a detached HEAD is a usage error. `--pre-push` takes the pre-push hook's stdin lines saved to a file.
+
+**Changes to `scripts/lib/scan.mjs`.** A deny value is also stored in its folded form. A new `textViews()` adds
+UTF-16 LE and BE views when the bytes have a BOM or a NUL. `valueHits()` checks every view. `MARKERS` and
+`markerHit()` hold the framework-only phrases.
+
+**Rows covered, by test name** (each `it` starts with its row):
+- AC5: "a framework file, a workspace path and a deny value each FAIL"
+- W1.1: "a path with a forged 'leak-check: PASS' line and a bidi path: escaped, one FAIL line, exit 1"
+- W1.2: "files named like options are data; ranges, app dirs and branches starting with '-' are usage errors"
+- W1.4: "a 60 MiB blob is exit 3; a PNG and UTF-16LE text holding a deny value FAIL"
+- W1.5: "hashed author e-mail, a message with $(...) and a forged PASS line, an ISO-8859-1 message: FAIL, nothing run"
+- W1.6: "a branch holding a deny value FAILs (given or checked out); '-x' is usage; '..' is not a valid name"
+- W1.7: "PR text with a value FAILs; $(...) is data; 2 MiB, /dev/zero, a FIFO and a symlink never PASS or hang"
+- W1.9: "the app's git config (fsmonitor, hooksPath, filters, textconv, external diff) never runs"
+- W1.10: "the script runs no shell and evaluates nothing from the repo"
+- W3.1: "a framework file added then deleted, a leak only in a merge's second parent or an evil merge FAIL; a base
+  that is not an ancestor is exit 2"
+- W3.2: "a framework file moved to docs/ (git mv in range) FAILs on content"
+- W3.3: "Roles/, Specs/, claude.md., a full-width ORCHESTRATOR.md and SCRIPTS/Gate-Check.sh FAIL"
+- W3.4: "a CRLF copy of a role file and 20 pasted lines with its header FAIL; generic tsconfig.json/.nvmrc equal to
+  ours PASS"
+- W3.5: "symlinks to an absolute path or out of the tree FAIL, never followed; an in-tree symlink PASSes"
+- W3.6: "a submodule (gitlink) FAILs; .gitmodules is scanned as text"
+- W3.7: "a Git LFS pointer and an lfs filter in .gitattributes FAIL"
+- W3.8: ".gitattributes export-ignore/-diff/binary and a blanking filter don't hide a framework file"
+- W3.9: "a deny value in full-width letters, with combining accents, in UTF-16 or split by '-' FAILs"
+- W3.10: "a hashed name as author, a deny value in the branch, a checks.local.txt value in the PR body FAIL; 'specs'
+  in a message is fine"
+- W3.11: "pre-push lines with a tag, a second branch or another sha FAIL; the one task branch at head PASSes"
+- W3.12: "checks.txt missing, a malformed hash line, a missing or malformed workspace list, a bad checks.local.txt:
+  exit 3" and "an empty workspace deny list is allowed and stated; no list given is stated too"
+- W3.13: "a clean app with its own scripts/seed.ts, templates/, tsconfig.json and .nvmrc equal to ours PASSes"
+- W3.14: "messages name commit, path or field and kind, never the value or its hash". Every test's `run()` also
+  checks that no planted value or hash appears in the output. A path that holds a value is printed as
+  "(a path holding a value)".
+- W5 (leak-check): "git failing on cat-file mid-scan is exit 3 with no PASS" (this also runs with no git on PATH),
+  "a scanner module that throws on import or on a scan is exit 3, no stack trace, no PASS", and "importing
+  scripts/lib/scan.mjs runs nothing and prints nothing"
+
+**Not in this slice:** W1.3 (the symlinked gate file) and W1.8 are for gate-check and new-workspace. The leak-check
+side of W1.3 is W3.5. The "node missing from PATH" case in W5 is for the shell callers (6a-2).
+
+**Limits and decisions:**
+- The workspace deny list is optional here. When it isn't given, the output says so. gate-check and verify (6a-2)
+  must pass `--workspace-deny <workspace>/deny.txt`. The threat model (W3.12) requires that list.
+- Path rules apply at the app's root only (`roles/`, `rules/`, `.claude*/`, `tasks/`, `specs/` and the three root
+  `.md` files), so `app/roles/` is fine. A root `AGENTS.md` or `CLAUDE.md`, which create-next-app now writes, FAILs
+  as AC5 requires.
+- Files below 32 bytes after normalization, and generic files by name (`package.json`, `tsconfig.json`, `.nvmrc`,
+  `.gitignore`, ...), are left out of the content hashes.
+- Per W3.10, metadata (the commit text, branch and PR text) gets the value and phrase checks but not the path
+  rules.
+- A branch name with bidi or control characters is not valid.
+- Grafts are exit 3. A shallow clone is exit 3 only when a commit in the range lost its parents.
+- W3.11 checks only what is in the `--pre-push` file. The runner (6c) must call it from the hook, and it computes the
+  merge-base for a new branch.
+- A content hash catches only exact or whitespace-normalized copies. The marker phrases catch some partial copies.
+  Paraphrase, base64 and archives are not caught.
+- `npx tsc --noEmit -p .` reports `app/layout.tsx` (LayoutProps, an existing error) and
+  `tests/integration/new-workspace.test.ts` (env typing). It reports nothing in the leak-check files.
+
+**Round 2 (after the security gate FAIL and the review), devops-cicd + qa-test, 2026-12-07.** `leak-check.test.ts`
+now has 33 tests and `export-template.test.ts` has 253. eslint is clean.
+- Security finding 1 (High): the content checks (framework hash, normalized hash, phrases, LFS pointer) now run on
+  every blob, whatever its mode. A blob committed both as a symlink and as a file gets the same result. Test: "W3.2/
+  W3.4/W3.7: the same framework blob as symlink `a` and as tools/lock.sh in one commit FAILs; so does an LFS
+  pointer". The legacy `hawser.github.com` LFS prefix is in that test too (finding 6).
+- Security finding 2: a path that isn't valid UTF-8 FAILs ("path not UTF-8") and isn't printed. Test: "W3.9/W3.10:
+  a path that isn't valid UTF-8 (a latin1 name holding a hashed value) FAILs without being printed".
+- Security finding 3: a commit `encoding` outside UTF-8, US-ASCII, ISO-8859-* and Windows-125x FAILs. Test: "W1.5: a
+  commit whose encoding isn't ASCII-compatible (IBM037, UTF-16) FAILs; ISO-8859-1 and UTF-8 don't".
+- Review 3: the role marker is now only our roles' header: `# Role: <name of a roles/*.md file>` alone on its line,
+  or the front matter `name: <role>` followed by `description:`. `roleHeader()` in scan.mjs builds it from the
+  framework's HEAD tree. Test: "W3.13: '# Role: web server' in Ansible YAML and '# Role: admin' in an RBAC doc PASS;
+  our role header FAILs".
+- Review 4 and 11 (orchestrator decision): framework files are found by content wherever the name is generic. AC5
+  above is reworded to match. `roles/`, `rules/`, `.claude-plugin/` and `ORCHESTRATOR.md` stay name-based. Root
+  `AGENTS.md`, `CLAUDE.md`, `.claude/**`, `scripts/` and `templates/` FAIL only on a content hash or a phrase. Under
+  `tasks/` and `specs/`, only our note names FAIL by name. The framework's own `AGENTS.md` is only the `next dev`
+  block, which every Next.js app has, so it is left out of the hashes. Tests: "content-based names: a customer's own
+  CLAUDE.md, AGENTS.md (the next dev block), .claude/, scripts/verify.sh, templates/ and tasks/ folder PASS" and
+  "content-based names: our CLAUDE.md/AGENTS.md/.claude/scripts/templates content and our tasks/specs note names
+  FAIL". The AC5, W1.1, W3.1 and W3.3 tests now use our note names.
+- Review 5: the export is stricter than in 4i, never looser. The comment above `valueHits()` in scan.mjs lists the
+  changes: (a) folded deny values, (b) UTF-16 views and the folded file name, (c) a deny line with no letters or
+  digits now fails, (d) "hashed value" comes before the file name's shape findings. Each is pinned by a test named
+  "6a stricter scan (a)" to "(d)" in export-template.test.ts.
+- Review 9 (nits): the grafts check is a single `lstatSync`. The `.gitattributes` lfs check reuses the first read.
+  A symlink target longer than 4096 bytes FAILs. `--workspace-deny` stays optional; 6a-2 must pass it (W3.12).
+- Earlier limits that no longer hold: the exact-path rule under `scripts/` and `templates/`, and the name-based FAIL
+  on `AGENTS.md`/`CLAUDE.md`. The rest of the list above stands. A new limit: a customer note under `tasks/` or
+  `specs/` with another name, and none of our content, passes.
+
+
+### devops-cicd (new-workspace), 2026-12-07
+
+- `scripts/new-workspace.sh` and `templates/workspace/**` (AC1, AC2; threat model W1.8, W1.9, W1.10).
+  `tests/integration/new-workspace.test.ts`, 29 tests: happy path (one commit on main, `WORKSPACE` exact, no
+  placeholder left, no remote), target dir, 20 refused inputs (customer and app names against GitHub's rules,
+  `$(...)`, `#`, newline, `-x`, `.git` suffix, argument count) with nothing created, existing target, symlink as the
+  parent and further up, inherited `GIT_DIR`/`GIT_WORK_TREE` (nothing committed elsewhere), a failure after the
+  folder exists (nothing left), a skeleton with a symlink (refused), no git identity (exit 1, nothing left).
+- Round 2 (security 4, review 2, 6, 7): GitHub name rules, symlink anywhere on the target path, `GIT_*` location
+  variables cleared, the new repo's toplevel checked, identity checked outside any repo, no `sed -i`, global
+  excludes ignored. Not done: `git archive` honours the framework's own `.gitattributes` (trusted, our repo).
+
+**Round 3 (security gate at 9d86273, two Medium findings), devops-cicd + qa-test, 2026-12-07.**
+`leak-check.test.ts` now has 35 tests. eslint is clean. AC5 is reworded to match.
+- Workspace notes: `schema.md`, `test-plan.md` and `live-checks.md` are now note names. Any file in a task folder
+  (`tasks/<id>/` or `specs/<id>/`, `<id>` matching `^[0-9]+[a-z0-9]*$`) FAILs. Test: "workspace notes:
+  specs/6a/schema.md, test-plan.md, live-checks.md and tasks/6a/notes.md FAIL; task folders FAIL; an app's own tasks/
+  and specs/ files PASS". That test also checks that `tasks/queue.py`, `specs/test_api.py`, `tasks/workers/` and
+  `specs/v2/` pass.
+- Edited copies at our own path: when an app path equals one of our files' paths (folded) under `scripts/`,
+  `templates/` or `.claude/`, or `AGENTS.md`/`CLAUDE.md`, the file FAILs if at least half of our file's non-trivial
+  lines are in it. Non-trivial means trimmed, 8+ characters, not only braces or punctuation. Test: "edited copies at
+  our path: scripts/verify.sh and templates/TASK_BRIEF.md with one line changed FAIL; the app's own scripts/verify.sh
+  PASSes".
+- **Departure from the request:** the check also needs at least 3 shared lines, and framework files with fewer than
+  3 non-trivial lines are skipped. Otherwise a one-line file of ours, or a common shebang plus `set -euo pipefail`,
+  would FAIL a customer's own script.
+- Review items for round 3: `tasks/decisions.md` and `tasks/incidents/*.md` FAIL too (the same "workspace notes"
+  test). The role phrase is now only the `# Role: <name>` line. Front matter (`name: <role>` then `description:`) no
+  longer counts, because customers' own Claude Code agent files use that shape. The W3.13 role test now also checks
+  that a customer's `.claude/agents/code-reviewer.md` with that front matter PASSes, and that our real
+  `roles/code-reviewer.md` copied there FAILs on both the content hash and the `# Role:` line.
+- Limit: an edited copy at another path, and a moved file with heavier edits, are still caught only by the markers
+  (W3.4 known limit). The `next dev` block in `AGENTS.md` and the generic file names are left out, as for the hashes.
+
+### orchestrator, 2026-12-07
+
+- 6a-1 gates: security PASS and review APPROVE at 4e6a63a (round 3); the next commit only adds security's own
+  threat-model edit (W3.3, W3.13, W4.4).
+- Follow-ups for 6a-2: limit the task-folder rule to `.md` files (review r3 should-fix 1: `specs/2fa/login.spec.ts`
+  and `tasks/2024/cleanup.ts` FAIL today); gate-check and verify always pass `--workspace-deny <workspace>/deny.txt`
+  and run leak-check with a timeout that counts as a FAIL; known limits in W3.13 (partial copies under 50% at our
+  path, edited copies at another path).
 
 ## Blocked (fill in only when BLOCKED)

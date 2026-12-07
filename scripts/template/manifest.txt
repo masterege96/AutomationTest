@@ -130,3 +130,10 @@ P supabase/tests/03_todos_test.sql
 P supabase/production/auth.json
 P scripts/export-template.mjs
 P scripts/template/**
+# Task 6a (the new model): pilot-only, never exported.
+P scripts/lib/**
+P scripts/leak-check.mjs
+P scripts/new-workspace.sh
+P templates/workspace/**
+P tests/integration/leak-check.test.ts
+P tests/integration/new-workspace.test.ts
