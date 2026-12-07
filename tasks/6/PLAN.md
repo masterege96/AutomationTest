@@ -28,6 +28,8 @@ Three repos take part in every customer task:
 - The person's `framework-change-approved` label still guards this repo's protected paths. On customer repos the
   approval is the App's merge-gate check; customers never see or change the rules.
 - Agents never see App private keys and never touch production. In 6c-6e the runner holds the App key, not the agents.
+- No `Co-Authored-By: Claude` line in commits from 2026-12-07 17:05 UTC on (the person). The framework repo gets a
+  fresh start (one first commit, no history) when it becomes private.
 - Full test suite on CI only; locally only the touched tests, one at a time (`scripts/db-lock.sh`).
 
 ## Open (ask when the phase starts)

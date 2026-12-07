@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | PLANNED |
+| State | BACKLOG |
 | Owner role | devops-cicd (scripts); qa-test (tests); product-spec (workspace layout) |
 | Branch | — |
 | Worktree | none |
