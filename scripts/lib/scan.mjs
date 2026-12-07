@@ -114,10 +114,11 @@ export const MARKERS = [
   /every agent reads this file before doing anything/,
 ];
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// A role contract's header: "# Role: <name>" alone on its line, or the front matter "---\nname: <name>\ndescription:".
+// A role contract's header: "# Role: <name>" alone on its line. Front matter alone ("name: <role>" then
+// "description:") is not enough: Claude Code agent files in customer apps use the same shape.
 export const roleHeader = (names) => {
   const alt = names.map((n) => reEsc(fold(n))).join("|");
-  return new RegExp(`(?:^|\\n)(?:#[ \\t]*role:[ \\t]*(?:${alt})[ \\t]*\\r?(?:\\n|$)|---\\r?\\nname:[ \\t]*(?:${alt})[ \\t]*\\r?\\ndescription:)`);
+  return new RegExp(`(?:^|\\n)#[ \\t]*role:[ \\t]*(?:${alt})[ \\t]*\\r?(?:\\n|$)`);
 };
 export const markerHit = (data, extra = []) => {
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");

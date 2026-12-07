@@ -39,14 +39,14 @@ work across the two, and adds the check that keeps them apart.
     app's root; by content, whatever its name: a file whose content hash (exact, or after CRLF and trailing-blank
     normalization) equals a framework file of this repo (`roles/`, `rules/`, `.claude*/`, `scripts/`, `templates/`,
     `ORCHESTRATOR.md`, `AGENTS.md`, `CLAUDE.md`), or that holds a framework-only phrase (our roles' `# Role: <name>`
-    header, ...). So a customer's own `AGENTS.md`, `CLAUDE.md`, `.claude/`, `scripts/` (e.g. `scripts/verify.sh`) or
+    line, ...). So a customer's own `AGENTS.md`, `CLAUDE.md`, `.claude/`, `scripts/` (e.g. `scripts/verify.sh`) or
     `templates/` pass, and a copy of ours FAILs. At our own path under `scripts/`, `templates/`, `.claude/`, or as
     `AGENTS.md`/`CLAUDE.md`, an edited copy FAILs too: at least half (and at least 3) of our file's non-trivial lines
     (trimmed, 8+ characters, not only braces) are in it. Generic project files (`.nvmrc`, `tsconfig.json`, `package.json`,
     the `next dev` block in `AGENTS.md`) are not framework files (orchestrator decision, 2026-12-07, round 2);
   - a **workspace path**: our note names under `tasks/` or `specs/` at the app's root (`TASK_BRIEF.md`,
     `lessons.md`, `PLAN.md`, `security-gate.md`, `review.md`, `post-deploy.md`, `threat-model.md`, `schema.md`,
-    `test-plan.md`, `live-checks.md`, `decisions/*.md`), any file in a task folder `tasks/<id>/` or `specs/<id>/`
+    `test-plan.md`, `live-checks.md`, `decisions.md`, `decisions/*.md`, `incidents/*.md`), any file in a task folder `tasks/<id>/` or `specs/<id>/`
     (`<id>` matches `^[0-9]+[a-z0-9]*$`), or any file there that matches by content or phrase as above; an app's own
     `tasks/queue.py` or `specs/test_api.py` passes;
   - a **deny or hash value**: the `deny` and `hash` lines of `scripts/template/checks.txt`, `checks.local.txt` and the
@@ -244,6 +244,11 @@ now has 33 tests and `export-template.test.ts` has 253. eslint is clean.
 - **Departure from the request:** the check also needs at least 3 shared lines, and framework files with fewer than
   3 non-trivial lines are skipped. Otherwise a one-line file of ours, or a common shebang plus `set -euo pipefail`,
   would FAIL a customer's own script.
+- Review items for round 3: `tasks/decisions.md` and `tasks/incidents/*.md` FAIL too (the same "workspace notes"
+  test). The role phrase is now only the `# Role: <name>` line. Front matter (`name: <role>` then `description:`) no
+  longer counts, because customers' own Claude Code agent files use that shape. The W3.13 role test now also checks
+  that a customer's `.claude/agents/code-reviewer.md` with that front matter PASSes, and that our real
+  `roles/code-reviewer.md` copied there FAILs on both the content hash and the `# Role:` line.
 - Limit: an edited copy at another path, and a moved file with heavier edits, are still caught only by the markers
   (W3.4 known limit). The `next dev` block in `AGENTS.md` and the generic file names are left out, as for the hashes.
 

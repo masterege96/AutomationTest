@@ -845,7 +845,7 @@ describe("leak-check: round 2 (security gate finding 1-3, review 3-5)", () => {
   );
 
   it(
-    "W3.13: '# Role: web server' in Ansible YAML and '# Role: admin' in an RBAC doc PASS; our role header FAILs",
+    "W3.13: '# Role: web server' in Ansible YAML, '# Role: admin' in an RBAC doc and a customer's own .claude/agents file PASS; our role header FAILs",
     () => {
       const [app, base] = cleanApp();
       app.commit({
@@ -856,9 +856,14 @@ describe("leak-check: round 2 (security gate finding 1-3, review 3-5)", () => {
       const [app2, base2] = cleanApp();
       app2.commit({ "docs/process.md": "# Our process\n\n# Role: qa-test\n\nWe test.\n" });
       expectLeak(check(app2, base2), "docs/process.md: framework phrase");
+      // A customer's own Claude Code agent file has the same front matter shape as our roles: it passes without our
+      // "# Role:" line; our real role file still FAILs (hash and header).
       const [app3, base3] = cleanApp();
-      app3.commit({ "docs/agent.md": "---\nname: security\ndescription: \"ours\"\n---\n" });
-      expectLeak(check(app3, base3), "docs/agent.md: framework phrase");
+      app3.commit({ ".claude/agents/code-reviewer.md": "---\nname: code-reviewer\ndescription: \"Reviews our shop's PRs.\"\n---\n\nReview for correctness and tests.\n" });
+      expectPass(check(app3, base3));
+      const [app4, base4] = cleanApp();
+      app4.commit({ ".claude/agents/code-reviewer.md": fwFile("roles/code-reviewer.md") });
+      expectLeak(check(app4, base4), ".claude/agents/code-reviewer.md: framework file content", ".claude/agents/code-reviewer.md: framework phrase");
     },
     TIMEOUT,
   );
@@ -925,11 +930,14 @@ describe("leak-check: round 3 (security gate at 9d86273)", () => {
         "tasks/6a/notes.md": "x\n",
         "tasks/42/data.json": "{}\n",
         "Specs/7B/anything.txt": "x\n",
+        "tasks/incidents/2026-12-01-outage.md": "x\n",
+        "tasks/decisions.md": "x\n",
       });
       const r = check(app, base);
       expectLeak(r, "specs/6a/schema.md: workspace path", "specs/6a/test-plan.md: workspace path",
         "specs/6a/live-checks.md: workspace path", "tasks/6a/notes.md: workspace path", "tasks/42/data.json: workspace path",
-        "Specs/7B/anything.txt: workspace path");
+        "Specs/7B/anything.txt: workspace path", "tasks/incidents/2026-12-01-outage.md: workspace path",
+        "tasks/decisions.md: workspace path");
       const [app2, base2] = cleanApp();
       app2.commit({
         "tasks/queue.py": "QUEUE = []\n",
