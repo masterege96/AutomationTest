@@ -899,7 +899,7 @@ describe("leak-check: round 2 (security gate finding 1-3, review 3-5)", () => {
         [{ ".claude/commands/go.md": "Ask for the framework-change-approved label.\n" }, ".claude/commands/go.md: framework phrase"],
         [{ "scripts/verify.sh": fwFile("scripts/verify.sh") }, "scripts/verify.sh: framework file content"],
         [{ "templates/TASK_BRIEF.md": fwFile("templates/TASK_BRIEF.md") }, "templates/TASK_BRIEF.md: framework file content"],
-        [{ "tasks/lessons.md": "x\n" }, "tasks/lessons.md: workspace path"],
+        [{ "tasks/lessons.md": "x\n" }, "tasks/lessons.md: workspace path"], // a frozen archive name, as a leak case
         [{ "tasks/6a/PLAN.md": "x\n" }, "tasks/6a/PLAN.md: workspace path"],
         [{ "tasks/decisions/2026-12-07-x.md": "x\n" }, "tasks/decisions/2026-12-07-x.md: workspace path"],
         [{ "specs/6a/threat-model.md": "x\n" }, "specs/6a/threat-model.md: workspace path"],
@@ -931,13 +931,13 @@ describe("leak-check: round 3 (security gate at 9d86273)", () => {
         "tasks/42/data.json": "{}\n",
         "Specs/7B/anything.txt": "x\n",
         "tasks/incidents/2026-12-01-outage.md": "x\n",
-        "tasks/decisions.md": "x\n",
+        "tasks/decisions.md": "x\n", // a frozen archive name, as a leak case
       });
       const r = check(app, base);
       expectLeak(r, "specs/6a/schema.md: workspace path", "specs/6a/test-plan.md: workspace path",
         "specs/6a/live-checks.md: workspace path", "tasks/6a/notes.md: workspace path", "tasks/42/data.json: workspace path",
         "Specs/7B/anything.txt: workspace path", "tasks/incidents/2026-12-01-outage.md: workspace path",
-        "tasks/decisions.md: workspace path");
+        "tasks/decisions.md: workspace path"); // a frozen archive name, as a leak case
       const [app2, base2] = cleanApp();
       app2.commit({
         "tasks/queue.py": "QUEUE = []\n",
