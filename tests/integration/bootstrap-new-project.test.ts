@@ -1232,6 +1232,17 @@ describe("AC-C1: the origin remote gives the repo default; userinfo never printe
     expect(r.out).toContain("GitHub repo owner/name [acme/cred]: ");
     expect(r.all).not.toContain(cred);
   });
+  it("interactive: Enter at the production URL means not decided; a URL is still taken as given", () => {
+    const d = work();
+    const r = run(d, ["--interactive"], { input: "P1\nd\nacme/p1\n1\n\n1\n\n\n" });
+    expect(r.status, r.all).toBe(0);
+    expect(r.all).not.toContain("refused");
+    expect(ctxLine(d, "Production URL")).toBe(`- **Production URL:** ${TODO}`);
+    const d2 = work();
+    const r2 = run(d2, ["--interactive"], { input: "P1\nd\nacme/p1\n1\nhttps://p1.example.com\n1\n\n\n" });
+    expect(r2.status, r2.all).toBe(0);
+    expect(ctxLine(d2, "Production URL")).toBe("- **Production URL:** https://p1.example.com");
+  });
   it("a flag repo wins over the remote default", () => {
     const d = work();
     git(d, "remote", "add", "origin", "https://github.com/acme/from-remote.git");
@@ -1260,7 +1271,7 @@ describe("AC-C1 / AC-C2: interactive mode", () => {
     "What it does (2 sentences): ",
     "GitHub repo owner/name: ",
     "Hosting (1 Supabase-hosted, 2 self-hosted Supabase, 3 plain Postgres): ",
-    "Production URL (https://...) or 'not decided': ",
+    "Production URL (https://...), or Enter if not decided yet: ",
     "Deploy path (1 Supabase GitHub integration, 2 CI job): ",
     "Supabase project display name (optional, Enter to skip): ",
     "Supabase region, e.g. eu-central-1 (optional, Enter to skip): ",
