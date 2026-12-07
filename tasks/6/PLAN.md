@@ -23,7 +23,7 @@ Three repos take part in every customer task:
 | **6f** Price levels and other models | Bring-your-own stack and AI keys (cheaper) vs the full service; a model adapter (Claude, Gemini, GPT) with a spend cap per task; each model tested against the gates before it is offered. | One task runs on a second model and passes the gates. |
 | **6g** Desktop app | The front end (old step 10): pick a customer, start a task, watch the gates, approve merges; subscriptions. | — |
 
-## Old steps 5-10 of `tasks/4/PLAN.md` (proposal, not yet confirmed by the person)
+## Old steps 5-10 of `tasks/4/PLAN.md` (proposal; only step 9 confirmed by the person)
 
 | Old step | Where it goes |
 |----------|---------------|
@@ -31,7 +31,7 @@ Three repos take part in every customer task:
 | 6 orchestration as scripts | part of 6c: the runner is the orchestration |
 | 7 metrics | part of 6c and 6e: the runner records time, fix loops, gate catches and API cost per task |
 | 8 multi-person hardening | 6b (App gate, least-privilege tokens) and 6e (rotation and incident runbooks) |
-| 9 to-do app release | open: ask the person |
+| 9 to-do app release | kept as a test task for the new model, in 6d (the person, 17:27 UTC) |
 | 10 UI | 6g |
 
 ## Security design notes (security gate of PR 50, `specs/6/security-gate.md`)
@@ -60,7 +60,6 @@ Three repos take part in every customer task:
 
 ## Open (ask when the phase starts)
 
-- Now: old step 9 (the to-do pilot's release): keep, drop or park.
 - Before this repo goes private: GitHub Pro (a private repo on the free plan loses branch protection and
   environments, so the label guard and merge-gate stop working), then the fresh start.
 
