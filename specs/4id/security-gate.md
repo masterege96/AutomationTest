@@ -1,6 +1,27 @@
 Result: PASS
 
-# Security gate: task 4id, pre-publish hash lines (AC-B5 (f))
+# Security gate: task 4id, pre-publish hash lines (AC-B5 (c))
+
+## Re-gate at c558367
+
+Author: security (Gate), 2026-12-07, fresh context, detached scratch worktree removed afterwards. Scope: only
+`git diff 4c7085c c558367` (0bf852c, c558367: review fixes). No value of the person's was printed, seen or asked for.
+No setting, label or merge touched; no production access. Result: **PASS** for the delta; the sections below still hold.
+
+| Check | Result | Evidence |
+|-------|--------|----------|
+| Delta | PASS | 3 files, docs and a comment only: `scripts/template/checks.txt` (comment rewrapped, AC-B5 (f) -> (c)), `tasks/4i/TASK_BRIEF.md`, `tasks/4id/TASK_BRIEF.md`. No code, workflow, test or dependency change. |
+| Comment reveals no value; hash lines unchanged | PASS | The comment's words are the same categories as at b8922bb, only rewrapped. The 3 `hash` lines are unchanged diff context and still match `^hash [0-9a-f]{64}$`. |
+| Export of the head PASSes | PASS | gitleaks 8.30.1, node v24.11.0: `node scripts/export-template.mjs HEAD <scratch>`: 82 files, source c558367, tree `b9beb78abdef15695a40269cd33d1e73d2b8ab66`, `export: PASS`, exit 0. No `scripts/template/` in the exported tree. `gitleaks git --log-opts=4c7085c..HEAD`: 2 commits, no leaks. |
+| Publish order: gate/drift disabled right after the first merge (F13) | PASS | F13 already calls the disabling housekeeping, not a control; the controls (main and tag rulesets, admin-only updates, App never a bypass actor, AC-G5 read-back before any agent push, AC-G4 before merge) are unchanged and still come first. The order can't be kept as before: the repo is empty, so there is nothing to disable. Window between merge and disabling: `gate` runs from main's code (the reviewed export, base checkout, PR head fetched read-only), `contents: read` / `pull-requests: read`; its `gate-open`/`gate-report` jobs need `GATE_APP_*` from `merge-gate`, which the template repo doesn't have, so they fail closed. `drift` runs only on main, nightly at 03:17 UTC; without `SUPABASE_DRIFT_DB_URL` it stops at "not configured" and opens no issue. Worst case in the window: GitHub auto-creates empty, unprotected `merge-gate` / `production` environments, which the new step (re-check Settings > Environments, delete any, recorded in `live-checks.md`) removes. No secret, write token or production access is reachable. |
+| Placeholder `main` commit as an allowed exception (F14) | PASS, note B | The exception is narrow and named: one commit, one `README.md` = `placeholder`, the person's identity, made before the rulesets. The first release commit has it as parent (`git commit-tree <export tree> -p origin/main`) and replaces its whole tree, so AC-G4's tree-equality check still proves provenance of what lands on `main`, and every later non-export commit is still an incident. AC-G1's scans now cover the placeholder too. Repos made with "Use this template" start with a fresh history, so customers don't get it. |
+
+**Note B (git-release, 4id, not blocking).** The verbatim AC-G5 says "no branch other than an empty default (or
+none)", while `main` now holds the placeholder. When reading the repo back before the publish PR, git-release
+checks that `main` has exactly one commit whose tree is one `README.md` with the text `placeholder`, and records that
+in `tasks/4id/live-checks.md`; anything else on `main` stops 4id and goes to security (G3), as AC-G5 says. The
+placeholder and release commits carry the person's GitHub identity (D3); prefer the GitHub noreply address, as the
+4ie follow-up 6 says for new commits.
 
 ## Re-gate at b8922bb
 
