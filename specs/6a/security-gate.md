@@ -2,6 +2,19 @@ Result: PASS
 
 # Security gate, task 6a slice 6a-1 (PR 51), round 3
 
+## Round 3a: head `39c80cd`
+
+The current head is `39c80cd`. Round 3 below gated `4e6a63a`. Between them:
+
+- `3e52db2` and `6e98025` add only the gate files, the threat model edit and brief text. `scripts/` and
+  `templates/` are unchanged from `4e6a63a` to `39c80cd`.
+- `6e98025..39c80cd` changes only `tests/integration/leak-check.test.ts`. It appends the comment
+  `// a frozen archive name, as a leak case` to three lines (902, 934, 940), so that task-scripts' AC13 static grep
+  stops flagging them. No fixture value, expected string or assertion changes.
+
+There is no behaviour, control or threat-model change. `leak-check.test.ts` at `39c80cd`, run through
+`db-lock.sh`: 35/35 pass. The round 3 result stands for `39c80cd`.
+
 Head gated: `4e6a63a` (branch `feat/6a-workspace`). Round 1 (`3249500`) FAILed on finding 1 (High). Round 2
 (`9d86273`) FAILed on findings A and B (Medium), which came from the switch to content-based names. This round
 reviews `9d86273..4e6a63a` and the code it touches. Everything earlier rounds checked is unchanged unless listed

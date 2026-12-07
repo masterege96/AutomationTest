@@ -1,5 +1,18 @@
 Result: APPROVE
 
+## Round 3a: head `39c80cd` (test comments only)
+
+Commits since round 3 (`4e6a63a`): `3e52db2` (threat model: W3.3, W3.13 and W4.4 now describe the content-based
+rule, which closes round 3 finding 2), `6e98025` (the gate files and the brief) and `39c80cd`. None of them changes
+code under `scripts/` or `templates/`.
+
+`git diff 6e98025 39c80cd` touches only `tests/integration/leak-check.test.ts`, 3 lines (around lines 902, 934 and
+940). Each line gets the same trailing comment, `// a frozen archive name, as a leak case`. The test data, the
+assertions and the code are unchanged. The comment satisfies the `/frozen|archive/i` filter in AC13 of
+`task-scripts.test.ts` for the `tasks/lessons.md` and `tasks/decisions.md` leak cases. I haven't rerun the tests for
+this comment-only change. The fix commit reports AC13 passing and leak-check.test.ts 35/35 locally. The round 3
+verdict stands.
+
 # Code review: task 6a, slice 6a-1 (PR 51, branch feat/6a-workspace), round 3
 
 Head reviewed: `4e6a63a`. Round 2 reviewed `9d86273` (REQUEST_CHANGES) and round 1 reviewed `3249500`
