@@ -228,9 +228,12 @@ ws_end() { echo "gate-check: FAIL"; exit 1; }
 ws_bad() { echo "  FAIL  $1"; FAIL=1; }
 # ws_pr <k>: reads the PR (call k) into PR_* and, for k=1, the title and body into $WS_T/pr-text. Any trouble FAILs (W2.7).
 ws_pr() {
-  local j="$WS_T/pr$1.json" rc out
-  (unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
-    gh api "repos/$WS_APP_REPO/pulls/$PR_ARG" > "$j" 2>/dev/null); rc=$?
+  local j="$WS_T/pr$1.json" rc out gt
+  # Round 2, security S4: the API read has a time limit too (GH_API_TIMEOUT seconds, 1-3600, default 60).
+  if ! gt=$(ws_secs "${GH_API_TIMEOUT:-60}"); then ws_bad "GH_API_TIMEOUT is not a number of seconds from 1 to 3600"; return 1; fi
+  (unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
+    ws_timeout "$gt" "$WS_T/gh$1.err" ws_to_file "$j" gh api "repos/$WS_APP_REPO/pulls/$PR_ARG"); rc=$?
+  if [ $rc = 124 ]; then ws_bad "no answer from GitHub within $gt s"; return 1; fi
   if [ $rc != 0 ]; then ws_bad "could not read the PR from GitHub (gh exit $rc)"; return 1; fi
   out=$(ws_pr_fields "$j" "$WS_T/pr-text$1") || { ws_bad "could not read the PR's answer (the parser failed)"; return 1; }
   { IFS= read -r PR_OK; IFS= read -r PR_NUM; IFS= read -r PR_STATE; IFS= read -r PR_BASE_REPO; IFS= read -r PR_HEAD_REPO
@@ -275,14 +278,24 @@ ws_gate_file() {
   done < "$f"
   [ $ln -ge 1 ] || gerr "empty file"
   for k in App-Repo PR Head Workspace; do case "$seen" in *" $k "*) ;; *) gerr "header field $k missing" ;; esac; done
-  lc=$(printf '%s' "$app" | tr 'A-Z' 'a-z')
-  [ -z "$app" ] || [ "$lc" = "$(printf '%s' "$WS_APP_REPO" | tr 'A-Z' 'a-z')" ] || gerr "App-Repo is not the workspace's app repo"
-  [ -z "$pr" ] || [ "$pr" = "$PR_ARG" ] || gerr "PR is not this PR's number"
-  if [ -n "$head" ]; then
+  # Every field that is present is checked, an empty value included (round 2, review 1): its pattern, then its binding.
+  case "$seen" in *" App-Repo "*)
+    lc=$(printf '%s' "$app" | tr 'A-Z' 'a-z')
+    if ! [[ $app =~ $WS_APP_RE ]]; then gerr "App-Repo is not '<owner>/<repo>'"
+    elif [ "$lc" != "$(printf '%s' "$WS_APP_REPO" | tr 'A-Z' 'a-z')" ]; then gerr "App-Repo is not the workspace's app repo"; fi ;;
+  esac
+  case "$seen" in *" PR "*)
+    if ! [[ $pr =~ ^[1-9][0-9]{0,9}$ ]]; then gerr "PR is not a PR number"
+    elif [ "$pr" != "$PR_ARG" ]; then gerr "PR is not this PR's number"; fi ;;
+  esac
+  case "$seen" in *" Head "*)
     if ! [[ $head =~ ^[0-9a-fA-F]{40}$ ]]; then gerr "Head is not a full 40-hex commit id"
-    elif [ "$(printf '%s' "$head" | tr 'A-F' 'a-f')" != "$PR_HEAD" ]; then gerr "Head is not the PR's current head"; fi
-  fi
-  [ -z "$wsn" ] || [ "$wsn" = "$WS_CUSTOMER" ] || gerr "Workspace is not this workspace"
+    elif [ "$(printf '%s' "$head" | tr 'A-F' 'a-f')" != "$PR_HEAD" ]; then gerr "Head is not the PR's current head"; fi ;;
+  esac
+  case "$seen" in *" Workspace "*)
+    if ! [[ $wsn =~ $WS_CUSTOMER_RE ]]; then gerr "Workspace is not a customer id"
+    elif [ "$wsn" != "$WS_CUSTOMER" ]; then gerr "Workspace is not this workspace"; fi ;;
+  esac
   if [ -z "$errs" ]; then echo "  PASS  $name: $want (bound to this app repo, PR, head commit and workspace)"; return 0; fi
   ws_bad "$name: $errs"; return 1
 }
@@ -345,8 +358,10 @@ ws_gate() {
 ws_recheck() {
   local first=$PR_HEAD
   if ws_pr 2; then
-    if [ "$PR_HEAD" = "$first" ]; then echo "  PASS  the PR's head is unchanged since the check started"
-    else ws_bad "the PR's head moved while it was checked: run the gate again"; fi
+    if [ "$PR_HEAD" != "$first" ]; then ws_bad "the PR's head moved while it was checked: run the gate again"
+    # Round 2, security S1: the title and body leak-check scanned must still be the PR's.
+    elif ! cmp -s "$WS_T/pr-text1" "$WS_T/pr-text2"; then ws_bad "the PR's title or body changed while it was checked: run the gate again"
+    else echo "  PASS  the PR's head, title and body are unchanged since the check started"; fi
   fi
 }
 WS_MODE=0

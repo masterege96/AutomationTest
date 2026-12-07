@@ -50,6 +50,7 @@ if [ $# -gt 0 ]; then
   [ "$WS_MODE" = 2 ] || WS_MODE=1
 fi
 if [ ! -d tasks ]; then
+  if [ "$WS_MODE" != 0 ]; then echo "lessons.sh: the workspace's main has no tasks/ directory" >&2; exit 2; fi
   echo "lessons.sh: no tasks/ directory (run from the repo root)" >&2; exit 2
 fi
 

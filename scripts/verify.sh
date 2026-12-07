@@ -26,6 +26,7 @@
 #   - a missing git, node or gitleaks is a FAIL, never a skip (W5). Every git call, the tools' included, gets the
 #     safe settings of scripts/lib/workspace.sh (no fsmonitor, hooks, attributes file, external diff).
 #   The app's own package.json scripts (typecheck, lint, test, build) still run, as in single-repo mode.
+#   The local test lock (db-lock.sh) and the stack-origin record live in the APP clone's git dir in workspace mode.
 #
 # Local test lock (task 4g): verify.sh first takes the repository's local test lock through
 # scripts/db-lock.sh (busy: waits up to DB_LOCK_WAIT_SECONDS, then FAIL; nothing skips the lock), so only
@@ -174,7 +175,10 @@ if [ -n "$BRIEF" ]; then
       bad "allowed paths listed in the brief" "add globs under 'Allowed paths' in $BRIEF"
     else
       OUT=""
-      for f in $CHANGED; do
+      # One path per line, read as data (round 2, security S3): a `for f in $CHANGED` would glob-expand a committed
+      # path such as sr?/e.ts against the working tree, or split one with a space.
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
         if [ "$WS_MODE" = 0 ]; then  # workspace mode: notes live in the workspace, never in the app (W4.4)
         case "$f" in tasks/*) continue ;; esac   # task briefs and handoff notes are always allowed
         # this task's gate reports (written by security, code-reviewer, git-release) are always allowed
@@ -193,7 +197,9 @@ if [ -n "$BRIEF" ]; then
 $ALLOWED
 EOF
         [ $match = 0 ] && OUT="$OUT$f"$'\n'
-      done
+      done <<CHANGED_EOF
+$CHANGED
+CHANGED_EOF
       if [ -z "$OUT" ]; then ok "all changed files are inside the allowed paths"
       else bad "files changed outside the allowed paths" "$OUT""Revert them, or hand the change to the role that owns those paths."; fi
     fi
@@ -385,11 +391,13 @@ elif command -v gitleaks >/dev/null 2>&1; then
 else
   PATTERNS='(sk_live_[0-9a-zA-Z]{10,}|sk_test_[0-9a-zA-Z]{10,}|sk-ant-[a-zA-Z0-9_-]{20,}|sk-[a-zA-Z0-9]{32,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|postgres(ql)?://[^:@/[:space:]]+:[^@/[:space:]]+@)'
   HITS=""
-  for f in $CHANGED; do
-    [ -f "$f" ] || continue
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ -f "$f" ] || continue
     case "$f" in *.md|*.lock|*lock.json|*lock.yaml) continue ;; esac
     grep -IqE "$PATTERNS" "$f" 2>/dev/null && HITS="$HITS$f"$'\n'
-  done
+  done <<CHANGED_EOF
+$CHANGED
+CHANGED_EOF
   if [ -z "$HITS" ]; then
     if [ "$IN_CI" = 1 ]; then bad "secret scan (gitleaks not installed in CI)" "add gitleaks to the CI job"
     else ok "basic secret pattern scan on changed files (install gitleaks for a full scan)"; fi

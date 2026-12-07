@@ -128,6 +128,7 @@ beforeAll(() => {
       'd="${FAKE_GH_DIR:?}"',
       'printf \'%s\\n\' "$*" >> "$d/calls"',
       'n=$(wc -l < "$d/calls" | tr -d " ")',
+      '[ -f "$d/sleep" ] && sleep "$(cat "$d/sleep")"',
       '[ -f "$d/exit" ] && exit "$(cat "$d/exit")"',
       'f="$d/resp-$n.json"; [ -f "$f" ] || f="$d/resp.json"',
       'cat "$f"',
@@ -546,7 +547,7 @@ describe("AC3 / W4: --workspace and --app", () => {
       commit(ws, { tasks: "not a folder\n" }, "tasks as a file");
       const r = run("board.sh", ["--workspace", ws, "--app", a.dir]);
       expect(r.code, r.out).toBe(2);
-      expect(r.out).toContain("board.sh: no tasks/ directory");
+      expect(r.out).toContain("board.sh: the workspace's main has no tasks/ directory");
     },
     TIMEOUT,
   );
@@ -569,7 +570,7 @@ describe("AC4: gate-check in workspace mode", () => {
         "  PASS  specs/1a/review.md: APPROVE (bound to this app repo, PR, head commit and workspace)",
         "  PASS  leak check: the PR's commits, branch, title and body hold nothing of the person's side",
         "  PASS  merge-gate spoofing: no workflow at the head can report merge-gate",
-        "  PASS  the PR's head is unchanged since the check started",
+        "  PASS  the PR's head, title and body are unchanged since the check started",
       ]);
       expect(readFileSync(join(gh, "calls"), "utf8")).toBe(`api repos/${APP_REPO}/pulls/7\napi repos/${APP_REPO}/pulls/7\n`);
     },
@@ -594,6 +595,13 @@ describe("AC4: gate-check in workspace mode", () => {
         [{ lines: [`App-Repo: ${APP_REPO}`, "PR: 7", `Head: ${h}`, "Workspace: acme", "head: x"] }, "unknown header field on line 6"],
         [{ lines: [`App-Repo: ${APP_REPO}`, "PR: 7", `Head: ${h}`, "Workspace: acme"], tail: `Later:\nHead: ${older}` }, "a header field outside the header"],
         [{ lines: [`App-Repo:${APP_REPO}`, "PR: 7", `Head: ${h}`, "Workspace: acme"] }, "header line 2 is not '<Field>: <value>'"],
+        // Round 2 (review 1): an empty value or one of the wrong shape FAILs; its binding is never skipped.
+        [{ app: "" }, "App-Repo is not '<owner>/<repo>'"],
+        [{ pr: "" }, "PR is not a PR number"],
+        [{ head: "" }, "Head is not a full 40-hex commit id"],
+        [{ ws: "" }, "Workspace is not a customer id"],
+        [{ lines: ["App-Repo: ", "PR: ", "Head: ", "Workspace: "] }, "App-Repo is not '<owner>/<repo>'; PR is not a PR number; Head is not a full 40-hex commit id; Workspace is not a customer id"],
+        [{ app: `${APP_REPO}/x`, pr: "07", ws: "Acme" }, "App-Repo is not '<owner>/<repo>'; PR is not a PR number; Workspace is not a customer id"],
       ];
       for (const [o, msg] of variants) {
         gates(ws, a, o);
@@ -622,6 +630,12 @@ describe("AC4: gate-check in workspace mode", () => {
       const r = gate(ws, a, ghDir(first, moved));
       expectGateFail(r, "  FAIL  the PR's head moved while it was checked: run the gate again");
       expect(r.out).toContain("  PASS  specs/1a/security-gate.md: PASS");
+      // Round 2 (security S1): the title or body changes after leak-check scanned them.
+      for (const change of [{ body: `Now with ${DENY}.` }, { title: "Cart (edited)" }]) {
+        const later = gate(ws, a, ghDir(first, prJson(a, change)));
+        expectGateFail(later, "  FAIL  the PR's title or body changed while it was checked: run the gate again");
+        expect(later.out).toContain("  PASS  leak check: the PR's commits, branch, title and body hold nothing of the person's side");
+      }
     },
     TIMEOUT,
   );
@@ -741,6 +755,13 @@ describe("AC4: gate-check in workspace mode", () => {
       expectGateFail(gate(ws, a, ghDir("{}")), "number is missing or malformed");
       expectGateFail(gate(ws, a, ghDir(prJson(a, { headSha: null }))), "head.sha is missing or malformed");
       expectGateFail(gate(ws, a, ghDir(prJson(a, { state: "closed" }))), "the PR is not open");
+      // Round 2 (security S4): a gh that never answers is stopped after GH_API_TIMEOUT seconds; a bad value FAILs.
+      const slow = ghDir(prJson(a));
+      writeFileSync(join(slow, "sleep"), "60");
+      const t0 = Date.now();
+      expectGateFail(gate(ws, a, slow, { env: { GH_API_TIMEOUT: "1" } }), "  FAIL  no answer from GitHub within 1 s");
+      expect(Date.now() - t0).toBeLessThan(30_000);
+      expectGateFail(gate(ws, a, ghDir(prJson(a)), { env: { GH_API_TIMEOUT: "x" } }), "GH_API_TIMEOUT is not a number of seconds");
       const gh = ghDir(prJson(a));
       for (const tool of ["gh", "node"]) {
         const r = gate(ws, a, gh, { path: pathWithout(tool) });
@@ -840,11 +861,31 @@ describe("AC4: gate-check in workspace mode", () => {
       expectGateFail(gate(ws, a, gh, { env: { LEAK_CHECK_TIMEOUT: "1e3" } }), "LEAK_CHECK_TIMEOUT is not a number of seconds");
       // A framework main whose leak-check hangs.
       const hang = cloneFramework();
-      commit(hang, { "scripts/leak-check.mjs": "setTimeout(() => {}, 600000);\n" }, "hang");
+      // It starts a child (as leak-check starts git); round 2 (review 2): the timeout stops the child too.
+      commit(hang, {
+        "scripts/leak-check.mjs": 'import { spawn } from "node:child_process";\nimport { writeFileSync } from "node:fs";\n' +
+          'const c = spawn("sleep", ["600"], { stdio: "ignore" });\nwriteFileSync(process.env.HANG_PID_FILE, String(c.pid));\n' +
+          "setTimeout(() => {}, 600000);\n",
+      }, "hang");
       git(hang, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+      const pidFile = join(tmp("ws-pid-"), "pid");
       const t0 = Date.now();
-      expectGateFail(gate(ws, a, gh, { fw: hang, env: { LEAK_CHECK_TIMEOUT: "2" } }), "  FAIL  leak check: no result within 2 s");
+      const r = gate(ws, a, gh, { fw: hang, env: { LEAK_CHECK_TIMEOUT: "2", HANG_PID_FILE: pidFile } });
+      expectGateFail(r, "  FAIL  leak check: no result within 2 s");
+      expect(r.out).not.toMatch(/Terminated|Killed/);
       expect(Date.now() - t0).toBeLessThan(60_000);
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      const alive = () => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const until = Date.now() + 10_000;
+      while (alive() && Date.now() < until) spawnSync("sleep", ["0.2"]);
+      expect(alive(), "leak-check's child process survived the timeout").toBe(false);
       commit(ws, { "deny.txt": null }, "no deny list");
       expectGateFail(gate(ws, a, gh), "  FAIL  leak check: deny.txt on the workspace's main: missing");
     },
@@ -922,6 +963,28 @@ describe("AC3: verify.sh in workspace mode", () => {
       commit(ws, { "tasks/1A/TASK_BRIEF.md": BRIEF }, "upper-case id");
       const a = makeApp(APP_REPO, "feat/1A-cart");
       expectVerifyFail(verify(ws, a), "  FAIL  task brief found", "the app's branch doesn't name a task");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "W4.4/S3: a committed path with a glob character (sr?/e.ts) deleted from the working tree is still checked by verify's scope check, in workspace and single-repo mode",
+    () => {
+      const ws = makeWorkspace();
+      const a = makeApp();
+      commit(a.dir, { "sr?/e.ts": "export {};\n", "src/e.ts": "export {};\n" }, "glob path");
+      rmSync(join(a.dir, "sr?"), { recursive: true });
+      expectVerifyFail(verify(ws, a), "  FAIL  files changed outside the allowed paths", "        sr?/e.ts");
+      // Single-repo mode, same rule.
+      const v = join(tmp("ws-single-"), "v");
+      mkdirSync(v);
+      git(v, ["init", "-q", "-b", "main"]);
+      commit(v, { "qa-brief.md": "**Allowed paths**\n\n```\nsrc/**\n```\n" }, "init");
+      git(v, ["checkout", "-q", "-b", "test/1-x"]);
+      commit(v, { "sr?/e.ts": "export {};\n", "src/e.ts": "export {};\n" }, "glob path");
+      rmSync(join(v, "sr?"), { recursive: true });
+      const r = run("verify.sh", ["--no-db", "--brief", "qa-brief.md"], { cwd: v, scriptPath: join(ROOT, "scripts", "verify.sh") });
+      expectVerifyFail(r, "  FAIL  files changed outside the allowed paths", "        sr?/e.ts");
     },
     TIMEOUT,
   );

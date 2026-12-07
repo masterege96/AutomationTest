@@ -38,8 +38,12 @@ GitHub repo for it (name `ws-<customer>`) and pushes it; the script creates noth
   ```
 
   `Result:` is line 1 (`APPROVE` for `review.md`); the four fields follow in any order, each once, then a blank line.
-  An unknown, repeated or missing field, or one of the four names starting a line further down, fails the gate. A new
-  push to the pull request needs new gate files.
+  An unknown, repeated or missing field, an empty value or one of the wrong shape, or one of the four names starting a
+  line further down, fails the gate. A new push to the pull request needs new gate files.
+- By design, gate-check also fails a pull request whose app repo has a workflow under `.github/workflows/` without
+  `permissions:` (at the top or on every job), one that grants write on checks, statuses, issues, pull-requests,
+  actions or security-events, one using the reserved names `merge-gate` or `gate` (job id, job name, environment) or the
+  text `merge-gate`. Every app workflow is checked; none is exempt.
 - `board.sh`, `lessons.sh`, `gate-check.sh` and `verify.sh` take `--workspace <this repo> --app <app clone>`: they
   read this repo's `main` only and write nothing here.
 - Nothing in this repo is ever copied into the app repo. `scripts/leak-check.mjs` in the framework checks a push

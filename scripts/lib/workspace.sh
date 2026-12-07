@@ -193,26 +193,34 @@ ws_extract_tasks() {
 
 # ws_timeout <secs> <out> <cmd...>: stdout and stderr to <out>, stdin closed. Returns cmd's exit code, or 124 when it
 # ran longer than <secs> (then it is killed). No coreutils timeout needed (Git Bash, macOS).
+# The command runs in its own process group (job control on while it starts), so on a timeout the whole group is
+# killed: leak-check's child git processes and gh's children stop too (round 2, review 2).
 ws_timeout() {
-  local secs=$1 out=$2 pid ticks=0; shift 2
+  local secs=$1 out=$2 pid ticks=0 m=0; shift 2
+  case $- in *m*) m=1 ;; esac
+  set -m
   "$@" > "$out" 2>&1 < /dev/null &
   pid=$!
+  [ $m = 1 ] || set +m
   while kill -0 "$pid" 2>/dev/null; do
     if [ $ticks -ge $((secs * 5)) ]; then
-      kill -TERM "$pid" 2>/dev/null; sleep 1; kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return 124
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+      sleep 1
+      kill -KILL -- "-$pid" 2>/dev/null; kill -KILL "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null; return 124
     fi
     sleep 0.2; ticks=$((ticks + 1))
   done
   wait "$pid"
 }
+# ws_to_file <file> <cmd...>: runs cmd with its stdout to <file> (stderr stays where it was).
+ws_to_file() { local f=$1; shift; "$@" > "$f"; }
+# ws_secs <value>: prints it when it is a whole number of seconds from 1 to 3600, else returns 1.
+ws_secs() { [[ $1 =~ ^[1-9][0-9]{0,3}$ ]] && [ "$1" -le 3600 ] && printf '%s' "$1"; }
 
 # ws_leak_timeout: seconds leak-check may run (LEAK_CHECK_TIMEOUT, 1-3600, default 600); prints nothing and returns 1
 # on a malformed value (the caller FAILs).
-ws_leak_timeout() {
-  local t=${LEAK_CHECK_TIMEOUT:-600}
-  [[ $t =~ ^[1-9][0-9]{0,3}$ ]] && [ "$t" -le 3600 ] || return 1
-  printf '%s' "$t"
-}
+ws_leak_timeout() { ws_secs "${LEAK_CHECK_TIMEOUT:-600}"; }
 
 # ws_leak_check <secs> <out> <base>..<head> <branch> <deny file> [<pr-text file>]
 ws_leak_check() {
