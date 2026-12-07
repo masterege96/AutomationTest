@@ -185,6 +185,7 @@ ask() { # ask <key> <prompt> <optional 0|1>
     printf '%s' "$prompt"
     v=$(read_answer) || true
     [ -z "$v" ] && [ "$k" = repo ] && v=$DEFAULT_REPO
+    [ -z "$v" ] && [ "$k" = production-url ] && v="not decided" # most new projects have none yet
     [ -z "$v" ] && [ "$optional" = 1 ] && return 0
     kind=$(check "$k" "$v")
     [ -z "$kind" ] && { A[$k]=$v; return 0; }
@@ -197,7 +198,7 @@ ask name "Project name: " 0
 ask description "What it does (2 sentences): " 0
 ask repo "GitHub repo owner/name${DEFAULT_REPO:+ [$DEFAULT_REPO]}: " 0
 ask hosting "Hosting (1 Supabase-hosted, 2 self-hosted Supabase, 3 plain Postgres): " 0
-ask production-url "Production URL (https://...) or 'not decided': " 0
+ask production-url "Production URL (https://...), or Enter if not decided yet: " 0
 ask deploy-path "Deploy path (1 Supabase GitHub integration, 2 CI job): " 0
 ask supabase-name "Supabase project display name (optional, Enter to skip): " 1
 ask supabase-region "Supabase region, e.g. eu-central-1 (optional, Enter to skip): " 1

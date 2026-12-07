@@ -16,6 +16,24 @@ and the framework commit it was exported from, so your copy can be compared with
 
 ## Phase 0 checklist
 
+**Fast path: one command.** After steps 1 and 2 below (make the repo, install the tools, `gh auth login`), run this
+from your repo folder (on Windows in Git Bash):
+
+```
+bash scripts/setup-repo.sh
+```
+
+It does steps 3, 4, 5, 7, 8 and 10 for you with your own `gh` login: it runs the bootstrap and pushes it, creates the
+labels, the `merge-gate` and `production` environments (main only), the Actions settings and, for a public repo, the
+`allow-gate` Actions policy; it makes your merge-gate App from a manifest (you click **Create GitHub App**, then
+**Install** on this repo only) and stores the App's key straight from GitHub's answer into the `merge-gate` secret,
+never in a file or on screen; then it protects `main` and runs `bootstrap-check.sh`. Run it again any time: it changes
+only what is still missing or wrong. `--dry-run` shows what it would do and changes nothing. Step 6 (Supabase) and
+step 9 stay by hand. A repo made from a template older than 0.2.0 has no `scripts/setup-repo.sh`: run the script from
+a clone of the template instead (`bash <path to the template clone>/scripts/setup-repo.sh`, still from your repo
+folder). The steps below are what it does, for doing it by hand or checking.
+
+
 Do the steps in order. **(you)** marks a step only you can do (agents have no access to settings or secrets). Never
 paste a key, token, password or connection string into a file, a chat, an issue or a task brief: secrets go only into
 the GitHub or Supabase settings page named in the step.

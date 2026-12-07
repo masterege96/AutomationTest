@@ -26,6 +26,8 @@ word finalizationregistry
 owner chalk
 owner gitleaks
 owner owner
+owner apps
+owner settings
 owner privatenumber
 owner sponsors
 owner vitejs
