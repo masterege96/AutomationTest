@@ -14,8 +14,11 @@ usage() { echo "usage: bash scripts/new-workspace.sh <customer> <owner>/<repo> [
 CUSTOMER=$1 APP=$2 TARGET=${3-}
 # Checked before any use. The patterns hold no character that is special to sed's s#...#...# below or to a shell.
 [[ $CUSTOMER =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]] || usage "customer must be 1-39 of a-z, 0-9 and '-', starting with a letter or digit"
-[[ $APP =~ ^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$ ]] || usage "app repo must be <owner>/<repo> as on GitHub"
-case "${APP#*/}" in .|..|*.git) usage "app repo name can't be '.', '..' or end in .git" ;; esac
+# GitHub's own rules: an owner is 1-39 letters, digits and single hyphens, not at either end; a repo name is
+# letters, digits, '.', '_' and '-', not only dots and not ending in '.' or .git.
+[[ $APP =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}$ ]] || usage "app repo must be <owner>/<repo> as on GitHub"
+[[ ${APP%%/*} != *--* ]] || usage "app repo owner can't hold '--'"
+case "${APP#*/}" in *.|*.git) usage "app repo name can't end in '.' or .git" ;; esac
 [ -n "$TARGET" ] || TARGET="ws-$CUSTOMER"
 case "$TARGET" in -*) usage "target dir can't start with '-'" ;; esac
 [[ $TARGET != *$'\n'* ]] || usage "target dir can't hold a newline"
@@ -24,7 +27,8 @@ FW=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) || die "can't find the fr
 PARENT=$(dirname -- "$TARGET")
 [ -e "$TARGET" ] || [ -L "$TARGET" ] && usage "target already exists: $TARGET"
 [ -d "$PARENT" ] || usage "parent folder doesn't exist: $PARENT"
-[ -L "$PARENT" ] && usage "parent folder is a symlink: $PARENT"
+# No symlink anywhere on the way to the target (link/sub/ws would write through link).
+[ "$(cd -- "$PARENT" && pwd -P)" = "$(cd -- "$PARENT" && pwd -L)" ] || usage "a folder on the way to the target is a symlink: $PARENT"
 
 # Git never runs customer or user config hooks here (W1.9).
 G=(git -c core.fsmonitor= -c core.hooksPath=/dev/null --no-replace-objects)

@@ -60,6 +60,11 @@ describe("new-workspace.sh", () => {
     ["app repo ..", ["acme", "owner/.."]],
     ["app with a $(...)", ["acme", "owner/$(touch pwn)"]],
     ["app with a #", ["acme", "owner/a#b"]],
+    ["app owner starting with -", ["acme", "-x/repo"]],
+    ["app owner ending with -", ["acme", "x-/repo"]],
+    ["app owner with --", ["acme", "a--b/repo"]],
+    ["app repo ending with .", ["acme", "owner/b."]],
+    ["app repo only dots", ["acme", "owner/..."]],
     ["target starting with -", ["acme", "a/b", "-x"]],
     ["one argument", ["acme"]],
     ["four arguments", ["acme", "a/b", "c", "d"]],
@@ -89,6 +94,15 @@ describe("new-workspace.sh", () => {
     const r = run(dir, ["acme", "a/b", "link/ws"]);
     expect(r.code).toBe(2);
     expect(readdirSync(join(dir, "real"))).toEqual([]);
+  });
+
+  it("refuses a target with a symlink further up (link/sub/ws)", () => {
+    const dir = tempDir("nws-");
+    mkdirSync(join(dir, "real", "sub"), { recursive: true });
+    symlinkSync(join(dir, "real"), join(dir, "link"));
+    const r = run(dir, ["acme", "a/b", "link/sub/ws"]);
+    expect(r.code).toBe(2);
+    expect(readdirSync(join(dir, "real", "sub"))).toEqual([]);
   });
 
   it("without a git identity: exit 1, nothing left behind", () => {
