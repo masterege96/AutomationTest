@@ -178,4 +178,8 @@ No. No migration, no data. Rollback: revert the PR.
   install version, `roles/README.md` format note. Security note 3 (no LICENSE for Anthropic's public directory) is
   the person's license question (D4/D5), not this slice.
 
+- Round 2: security PASS and review APPROVE at dcf1ca2. Review nits 9 (README: "stop publishing your copy as a
+  plugin" doesn't make the test pass; say where such files go instead) and 10 (`ORCHESTRATOR.md:104` wrap) go into
+  4ie-3, so this PR needs no new code push.
+
 ## Blocked (fill in only when BLOCKED)

@@ -1,113 +1,112 @@
 Result: APPROVE
 
-## Round 2 (PR 45, head f70e8c1)
+## Round 2 (PR 46, head dcf1ca2)
 
-Reviewer: code-reviewer, 2026-12-07. Reviewed `git diff cfcfb42 f70e8c1` (one commit, 11 files) in a detached scratch
-worktree, removed afterwards. The delta fixes round-1 findings 1-4 and 6 and the security gate's round-1 FAIL.
+Reviewer: code-reviewer, 2026-12-07. Reviewed `git diff 64c2c23 dcf1ca2` (one commit, 9 files) in a detached scratch
+worktree, against Round 1 below and the brief's Handoff "devops-cicd, 2026-12-07 (slice 4ie-2: gates round 1)".
 
-### Checks run
+What I ran: `claude plugin validate .` passes on dcf1ca2 and on its export. One file at a time through
+`bash scripts/db-lock.sh run -- npx vitest run tests/integration/<file>`: `plugin` 29 passed, `pilot-history-gate` 29,
+`gate-check` 87, `export-template` 249. Export of dcf1ca2 PASS; in the `git init`-ed export, `plugin.test.ts` through
+its own `db-lock.sh`: 27 passed, 2 skipped; after committing a `.claude/settings.json` there it still passes (finding
+5). Local re-run of `verify.sh`'s scope logic on `origin/main...dcf1ca2`: no file outside the allowed paths. CI on
+dcf1ca2: `verify`, `template-export`, `db-check`, `secrets` green; `merge-gate` / `gate-run` red only until the
+label and this report are in.
 
-- One file at a time through `bash scripts/db-lock.sh run -- npx vitest run tests/integration/<file>`:
-  `gate-fetch.test.ts` 41/41, `bootstrap-check.test.ts` 187/187, `bootstrap-new-project.test.ts` 436/436,
-  `export-template.test.ts` 249/249 passed.
-- `node scripts/export-template.mjs HEAD <scratch>`, gitleaks on PATH: source f70e8c1, tree
-  `1b62f0bd86046cb685d6845a5b6994c4dccf55ce`, `export: PASS`. The exported `.gitignore` no longer names the local
-  file, and no exported file mentions `scripts/template`.
-- `git check-ignore -v --no-index scripts/template/checks.local.txt` matches `scripts/template/.gitignore:2`; the new
-  file is classified by `P scripts/template/**`, so it is never exported.
-- Security fix: a non-hash line in the local file now fails as `local checks line N: not a hash line` with no text,
-  and a test plants a raw address as a line and as a malformed hash line and checks it is never printed. A symlinked
-  `scripts/` or `scripts/template/` fails (`export-template.mjs:126-127`, tested with a symlinked
-  `scripts/template`). The committed `checks.txt` still names the kind on a bad line, which is fine (reviewed file).
+| # | Severity | Status | How |
+|---|----------|--------|-----|
+| 1 | blocker | resolved | `ORCHESTRATOR.md` in the 4ie Allowed paths; line rewrapped; CI scope check green |
+| 2 | blocker | resolved | pin test restores only the `PROTECTED_SPEC` line (`:345-348`); green here and in CI |
+| 3 | should-fix | resolved | Handoff names the AC-F2 namespace and AC-F5/F15 `commands` departures |
+| 4 | should-fix | resolved | both manifest descriptions list all ten roles |
+| 5 | should-fix | resolved | `.claude/` dropped, checks case-insensitive, README explains (see 9) |
+| 6 | nit | resolved | `gate-check.sh` header names `.claude-plugin/**` |
+| 7 | nit | resolved | README: "Claude Code before 2.1.275" |
+| 8 | nit | resolved | `roles/README.md` Format section describes the frontmatter |
 
-### Round 1 findings
+New findings:
 
-| # | Status | Note |
-|---|--------|------|
-| 1 | Resolved | Root `.gitignore` lines removed; the rule is in `scripts/template/.gitignore` (never exported); test label updated. |
-| 2 | Resolved | `bootstrap-new-project.sh:292-293` names no source-repo file or task id. |
-| 3 | Resolved | The readable-but-odd case has its own fix line ("node must be installed, and the repository must be under your personal account"), tested exactly; the `:283-284` comment now matches. |
-| 4 | Resolved | Label is `include.path`. |
-| 5 | Carried to 4ie-4 | Recorded in `tasks/4ie/TASK_BRIEF.md` Handoff (the person's export must print `local checks read`). |
-| 6 | Partly resolved | README `:76-78` rewrapped. `tasks/4i/TASK_BRIEF.md` was rewrapped, but the overflow moved to `:443` (157 characters): see 7. |
+9. **nit**, `templates/template-repo/README.md:145-146`, owner: devops-cicd. "or stop publishing your copy as a plugin"
+   doesn't make the test pass: `plugin.test.ts` refuses those root files whether or not the copy is published, and
+   removing `.claude-plugin/` makes it fail at load. Say instead that such files must live elsewhere (for example
+   under `.claude/`), or that changing the check is a protected-path change needing the label. Non-blocking.
+10. **nit**, `ORCHESTRATOR.md:104`, owner: devops-cicd. The rewrapped line is 101 characters while its paragraph wraps
+   near 85; cosmetic only.
 
-### New findings (round 2)
+The Handoff's "a bare `/backend-dev` may also resolve" is hedged ("may"), which is honest; I could not confirm it
+offline either way.
 
-7. **nit: `tasks/4i/TASK_BRIEF.md:443` (owner: orchestrator).** Still over 120 characters after the rewrap (157);
-   break it after "no webhooks (`gh api` reads of `repos/<template>`,".
-8. **nit: `tasks/4ie/TASK_BRIEF.md:124` (owner: devops-cicd).** The AC-X7 Handoff line still says the Q5 comment
-   "says the brief is exported by its T line"; the comment now says every template copy ships it. Update the line.
+## Round 1 (PR 46, head 64c2c23, slice 4ie-2)
 
-### Verdict
+Reviewer: code-reviewer, 2026-12-07. Reviewed `git diff origin/main 64c2c23` (base 25720c7; two commits, 20 files) in a
+detached scratch worktree, against `tasks/4ie/TASK_BRIEF.md` AC-F1, AC-F2, AC-F5 (plugin part) and its 4ie-2 Handoff
+entry, and `tasks/4i/TASK_BRIEF.md` section F (plus `specs/4i/threat-model.md` F15).
 
-**APPROVE.** Findings 1-4 are resolved, 5 is carried to 4ie-4 in writing, and the security fix is correct and tested.
-Nits 7 and 8 don't block.
+What I ran:
 
+- `claude plugin validate .` (Claude Code 2.1.337, offline): passes on 64c2c23 and on its export (directory-profile
+  advice only: no root README in the source, no LICENSE, no icon; none fails the result).
+- One file at a time through `bash scripts/db-lock.sh run -- npx vitest run tests/integration/<file>`: `plugin` 29
+  passed, `gate-check` 87, `export-template` 249, `verify-fixes` 123, `drift-workflow` 127, all green.
+- Export: `node scripts/export-template.mjs 64c2c23 <scratch>` PASS (86 files, tree 5aa5ded...). In the export,
+  `git init` + commit, node_modules symlinked, `plugin.test.ts` through the export's own `db-lock.sh`: 27 passed, 2
+  skipped (the two source-only tests), as the Handoff says. No source repo or owner name in the export; the new
+  task-id comments follow the existing convention of the exported tests.
+- CI `verify` on 64c2c23 (job 146623405300): FAIL 2/20, findings 1 and 2.
 
-## Round 1 (PR 45, head cfcfb42)
+Judgements asked for:
 
-Reviewer: code-reviewer, 2026-12-07, fresh context. Reviewed `git diff origin/main cfcfb42` (base cb72074, 13 files)
-on `fix/4ie-1-followups` against `roles/code-reviewer.md`, `tasks/4ie/TASK_BRIEF.md` AC-X1 to AC-X8 and its Handoff
-entry "devops-cicd, 2026-12-07", `tasks/4i/TASK_BRIEF.md` Handoff "orchestrator, 2026-12-07" items 1-7,
-`specs/4id/review.md` nits 16, 17, 23 and `specs/4id/security-gate.md` notes B and C. Work done in a detached scratch
-worktree, removed afterwards. No personal value was printed, seen or asked for.
+- `commands` instead of `skills`: acceptable. The `skills` key only takes `<dir>/SKILL.md` folders; flat `.md` files
+  under `commands` load as `/agent-team:<role>`, and moving every role to `roles/<name>/SKILL.md` would break every
+  `roles/<name>.md` reference. The role files carry no `!` shell injection and no tool, hook or model keys (tested), so
+  AC-F5's intent (no hooks, no MCP, nothing that runs shell code) is met. The Handoff is accurate but does not say
+  where this departs from the AC text: see finding 3.
+- Frontmatter: nothing that reads role files breaks. The only readers are `drift-workflow.test.ts` (whole-text matches
+  in `devops-cicd.md`) and `verify-fixes.test.ts` (a section of `qa-test.md`), both green; `verify.sh`'s hints and
+  `ORCHESTRATOR.md` only name the paths; the export copies roles as F files byte for byte; `.gitattributes` forces LF,
+  so the test's `\n` regex is safe on Windows checkouts.
+- README install text: the slash form `/plugin install <plugin> --marketplace <source>` exists in the shipped Claude
+  Code and adds the marketplace first; the two-step fallback and the plugin@marketplace id match the manifests.
 
-### Checks run
+Findings:
 
-- One file at a time through `bash scripts/db-lock.sh run -- npx vitest run tests/integration/<file>`:
-  `gate-fetch.test.ts` 41/41, `bootstrap-check.test.ts` 187/187, `export-template.test.ts` 248/248 passed.
-- Mutation: with `|^include\.|^includeif\.` taken out of `gate.yml`'s post-fetch regex, 4 `gate-fetch` tests fail
-  (the static AC-E5 test and the 3 planted include keys), so the new fixtures really exercise the regex. Restored.
-- `node scripts/export-template.mjs HEAD <scratch>`, gitleaks on PATH: 83 files, source cfcfb42, tree
-  `8c1842275df8e40302ac1eec2cb92d81c96df280`, `export: PASS`. No `scripts/template/` file in the exported tree.
-- Scope: every changed path is in the brief's allowed list (`.github/workflows/gate.yml`, `.gitignore`, `scripts/**`,
-  `templates/**`, `tests/integration/**`, `tasks/**`). No dependency change.
-- The PR commit's author and committer addresses are GitHub noreply addresses (4i follow-up 6); its message names
-  neither the source repo nor its owner.
+1. **blocker**, `ORCHESTRATOR.md:103-104`, owner: devops-cicd (revert) or the orchestrator / product-spec (brief).
+   `ORCHESTRATOR.md` is outside the 4ie brief's Allowed paths (`tasks/4ie/TASK_BRIEF.md` Scope lists
+   `.claude-plugin/**`, `.github/workflows/gate.yml`, `.gitignore`, `roles/**`, `scripts/**`, `templates/**`,
+   `tests/integration/**`), and CI `verify` fails on it: "FAIL files changed outside the allowed paths: ORCHESTRATOR.md"
+   (AGENT_RULES 5). The edit itself is right (the protected list should name `.claude-plugin/**`). Either the brief's
+   owner adds `ORCHESTRATOR.md` to the 4ie Allowed paths (the umbrella allowed it for 4ia) in this PR, or the line moves
+   to a slice whose brief allows it. Also rewrap: line 104 is a 24-character fragment.
+2. **blocker**, `tests/integration/pilot-history-gate.test.ts:343-345` (with `scripts/gate-check.sh:218`), owner:
+   qa-test. CI `npm run test` fails 1/2501: "AC13/AC19: gate-check.sh's code (every non-comment line) is unchanged from
+   2ba244c" sees the new `.claude-plugin` in `PROTECTED_SPEC`. AC-F5 requires that change, so the pin must allow
+   exactly this one line (for example compare with the `PROTECTED_SPEC` line taken out and assert it separately, or
+   name the 4ie delta) without loosening the rest of the check. The Handoff's test list skipped this file because it
+   wasn't touched; it reads `gate-check.sh`, so it was affected. Worth a `tasks/4ie/lessons.md` entry (a change to a
+   history-pinned script needs the pilot-only pin tests run too).
+3. **should-fix**, `tasks/4ie/TASK_BRIEF.md:148-151`, owner: devops-cicd (Handoff), security to confirm at the gate.
+   The Handoff should say plainly where the build differs from the AC text, so the gate and the person accept it in
+   writing: AC-F2 says `/backend-dev` loads the role, the plugin gives `/agent-team:backend-dev` (plugin namespace);
+   AC-F5 says the plugin "ships skills only" and the threat model's test row (F15, section 8) says "no hooks/MCP/
+   commands", while `plugin.json` uses the `commands` key (prompts only, no shell). The reasoning already there is
+   sound; what's missing is naming the gap.
+4. **should-fix**, `.claude-plugin/plugin.json:4`, `.claude-plugin/marketplace.json:11`, owner: devops-cicd. The
+   descriptions list nine roles and leave out `db-builder`, which `commands` ships (ten roles). Name all ten, or say
+   "each role in roles/" without a list so it can't drift.
+5. **should-fix**, `tests/integration/plugin.test.ts:58-62`, owner: qa-test (with devops-cicd for the README). This test
+   is exported and runs in every customer copy, where it fails if the customer commits `.claude/` (project settings,
+   commands, agents), `.mcp.json` or `settings.json`: normal things in a Claude Code project, and `.claude/` is not a
+   plugin component location at all. In the template and this repo the refusal is right (the repo root is the plugin
+   others install). Either run the root-location check only in the source and the template (for example
+   `runIf(IN_SOURCE)`, or skip it when the repo isn't the canonical template) and drop `/^\.claude\//`, or keep it and
+   tell customers in the README section why these paths are refused and what to do instead. Today a customer gets a
+   red suite with no explanation.
+6. **nit**, `scripts/gate-check.sh:13-15`, owner: devops-cicd. The header comment's protected-path list doesn't name
+   `.claude-plugin/**`; the array below does.
+7. **nit**, `templates/template-repo/README.md:138`, owner: devops-cicd. "Older Claude Code" could name the version:
+   the one-step `--marketplace` form needs Claude Code 2.1.275 or later (the CLI's own help text says so).
+8. **nit**, `roles/README.md:7-18`, owner: the orchestrator. The "Format" list doesn't mention the new frontmatter
+   (`name`, quoted one-line `description` starting "Use"), so the next new role will find out from a red
+   `plugin.test.ts` instead of the contract format.
 
-### Acceptance criteria
-
-| AC | Result | Evidence |
-|----|--------|----------|
-| X1 | Met | `gate.yml:77` regex adds `^include\.|^includeif\.`; git lowercases the section, so `IncludeIf` is caught (planted mixed-case fixture). `--local` doesn't follow includes, so the comment at `:72-73` is right. |
-| X2 | Met | `bootstrap-check.sh:285-296`: `OWNER_READ` splits a failed read (`unreadable`, tests for 403/404/500/no code kept) from a readable odd answer (14 cases assert the exact line). See nit 3. |
-| X3 | Met | Label is now "the per-URL shape". See nit 4 for the new include label. |
-| X4 | Met | `CHANGELOG.md` has `[0.1.0] - 2026-12-07` with private-repo support and `[Unreleased]` for 0.1.1. The README step 7 entry is correctly unreleased: it landed in cb72074, after the 0.1.0 source 0d4aaa5. |
-| X5 | Met | `export-template.mjs:121-126, 199-214, 307`: git-ignored, read only if a regular file, hash lines only, committed = FAIL, never exported, tree id unchanged; all tested. See findings 1 and 5. |
-| X6 | Met | Hash lines must match `^[0-9a-f]{64}$` (one word) in either file; 7 committed and 1 local malformed shapes tested with the line number. |
-| X7 | Met | `bootstrap-new-project.sh:292-293` now says the brief is exported and removed. See nit 2. |
-| X8 | Met | Q5 test runs the exported `verify.sh`'s own `sed` expression and refuses `[` (nit 16); umbrella AC-G5 names the placeholder commit (nit 17); README step 7 says to ask the org owner (note B); nit 23 answered in the Handoff (public, `gate` ran on PRs 42-44 without a policy). |
-
-### Findings
-
-1. **minor: `.gitignore:39-41` (owner: devops-cicd).** `.gitignore` is an `F` file, so every new project gets
-   "# the export's local checks: hash lines kept off a public repo" and `scripts/template/checks.local.txt`, a path
-   and an export step that don't exist in the template (confirmed in the exported tree). It names no owner or repo,
-   but it is source-repo machinery shipped to customers and it isn't in the `[Unreleased]` changelog. Put the ignore
-   rule in a new `scripts/template/.gitignore` instead (covered by `P scripts/template/**`, so never exported) and
-   drop the root lines; the `git check-ignore --no-index` test at `export-template.test.ts` works unchanged.
-2. **nit: `scripts/bootstrap-new-project.sh:292` (owner: devops-cicd).** This exported comment now points at
-   `scripts/template/manifest.txt` and "task 4id", neither of which exists in a template copy. Say "shipped by the
-   template export" without the path. (Task ids in exported comments are an older pattern, e.g. `gate.yml`, so not a
-   new leak class; just don't add a dangling path.)
-3. **nit: `scripts/bootstrap-check.sh:294` and `:283` (owner: devops-cicd; test: qa-test).** "unexpected owner type"
-   now also covers not-JSON, an empty answer and a missing `node`, which are not owner types, and the fix line still
-   says "gh needs read access to this repository" although the read worked. AC-X2 is met as written; consider
-   "(could not read: no User or Organization owner in the answer)" and a fix line that doesn't blame gh access, and
-   update the `:283` comment ("no node, bad JSON or any other value is can't read") to match.
-4. **nit: `tests/integration/gate-fetch.test.ts:535` (owner: qa-test).** The new label "include.path (where
-   actions/checkout v6+ keeps credentials)" again states a claim about `actions/checkout` instead of naming what is
-   planted, which is what AC-X3 just removed from the extraheader label (the 4i follow-up 1 text points at
-   `includeIf` for checkout). Label it "include.path" only.
-5. **nit: release procedure, 4ie-4 (owner: git-release).** The local hash lines are enforced only where the file
-   exists: the `template.yml` CI export and any export on the agent machine don't check the second e-mail. For
-   AC-R1, record in `tasks/4id/live-checks.md` (or the 4ie-4 record) that the person's AC-G4 export run printed
-   `export: local checks read: scripts/template/checks.local.txt`, so the check is proven to have run for 0.1.1.
-6. **nit: `templates/template-repo/README.md:76` and `tasks/4i/TASK_BRIEF.md:442` (owners: devops-cicd;
-   orchestrator).** Prose lines of 140 and 159 characters, over 120; rewrap.
-
-### Verdict
-
-**APPROVE.** All eight ACs are met and tested; the touched test files pass and the new include fixtures fail when
-the regex is reverted. No blocker or major. Finding 1 (minor) and the nits can be fixed in this PR or carried to
-4ie-2/4ie-3; finding 5 belongs to 4ie-4.
+Earlier reviews of this task (slice 4ie-1, PR 45): see git history of this file.
