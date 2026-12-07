@@ -46,34 +46,68 @@ export const parseChecks = (checks, text, name, fail, { hashOnly = false, denyHa
       else fail(`${name} line ${i + 1}: hash (not 64 lowercase hex characters)`);
     } else if (hashOnly) fail(`${name} line ${i + 1}: not a hash line`); // its word could be a value: never printed
     else if (kind === "deny" && rest.length) {
-      const d = norm(rest.join(""));
-      if (d) checks.deny.push(d); else fail(`${name} line ${i + 1}: deny (no letters or digits)`);
+      // Kept in two forms: a-z0-9 only (as task 4i), and folded first (task 6a: "Zürich" also as "zurich").
+      const ds = [...new Set([norm(rest.join("")), norm(fold(rest.join("")))])].filter(Boolean);
+      if (ds.length) checks.deny.push(...ds); else fail(`${name} line ${i + 1}: deny (no letters or digits)`);
     } else if (denyHashOnly) fail(`${name} line ${i + 1}: not a deny or hash line`);
     else if (kind in checks && kind !== "deny" && rest.length >= 1) checks[kind].add(kind === "binary" ? rest.join(" ") : rest[0].toLowerCase());
     else fail(`${name} line ${i + 1}: ${kind}`);
   });
 
+// The text views of some bytes: UTF-8 (latin1 when not valid UTF-8), plus UTF-16 little and big endian when a BOM is
+// present or the bytes hold a NUL (task 6a, threat model W1.4, W3.9).
+export const textViews = (buf) => {
+  const views = [isUtf8(buf) ? buf.toString("utf8") : buf.toString("latin1")];
+  const bom = buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff));
+  if (bom || buf.includes(0)) {
+    const even = buf.subarray(0, buf.length & ~1);
+    const swapped = Buffer.from(even).swap16();
+    views.push(even.toString("utf16le"), swapped.toString("utf16le"));
+  }
+  return views;
+};
+
 // Deny and hash values in one text (a file's bytes plus its path, or a commit message, ...). Returns the kinds hit.
+// Deny values are matched on the a-z0-9 form of the latin1 view and of each folded text view.
 export const valueHits = (checks, data, path = "") => {
   const hits = [];
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
-  const latin = buf.toString("latin1");
-  if (checks.deny.some((d) => norm(latin).includes(d))) hits.push("deny-list");
-  if (path && checks.deny.some((d) => norm(path).includes(d))) hits.push("deny-list in file name");
+  const views = textViews(buf);
+  if (checks.deny.length) {
+    const flat = [norm(buf.toString("latin1")), ...views.map((v) => norm(fold(v)))];
+    if (checks.deny.some((d) => flat.some((f) => f.includes(d)))) hits.push("deny-list");
+    if (path && checks.deny.some((d) => norm(path).includes(d) || norm(fold(path)).includes(d))) hits.push("deny-list in file name");
+  }
   if (checks.hash.size) {
-    const raw = fold(`${isUtf8(buf) ? buf.toString("utf8") : latin}\n${path}`);
-    const words = raw.match(WORD) ?? [];
-    const cands = new Set(raw.match(EMAIL_RE) ?? []);
-    for (const m of raw.match(HOST_RE) ?? []) {
-      const labels = m.split(".");
-      for (let i = 0; i <= labels.length - 2; i++) cands.add(labels.slice(i).join(".")); // the host and each parent domain
-    }
-    for (let i = 0; i < words.length; i++) {
-      cands.add(words[i]);
-      if (i + 1 < words.length) cands.add(`${words[i]} ${words[i + 1]}`);
-      if (i + 2 < words.length) cands.add(`${words[i]} ${words[i + 1]} ${words[i + 2]}`);
+    const cands = new Set();
+    for (const view of views) {
+      const raw = fold(`${view}\n${path}`);
+      const words = raw.match(WORD) ?? [];
+      for (const m of raw.match(EMAIL_RE) ?? []) cands.add(m);
+      for (const m of raw.match(HOST_RE) ?? []) {
+        const labels = m.split(".");
+        for (let i = 0; i <= labels.length - 2; i++) cands.add(labels.slice(i).join(".")); // the host and each parent domain
+      }
+      for (let i = 0; i < words.length; i++) {
+        cands.add(words[i]);
+        if (i + 1 < words.length) cands.add(`${words[i]} ${words[i + 1]}`);
+        if (i + 2 < words.length) cands.add(`${words[i]} ${words[i + 1]} ${words[i + 2]}`);
+      }
     }
     for (const t of cands) if (checks.hash.has(sha256(t))) { hits.push("hashed value"); break; }
   }
   return hits;
+};
+
+// Framework-only phrases (task 6a, threat model W3.4 (b)): a partial or edited copy of a role, rule or orchestrator
+// file still holds one of them. Matched on the folded text views, so case and Unicode forms don't matter.
+export const MARKERS = [
+  /(?:^|\n)#[ \t]*role:[ \t]/,
+  /framework-change-approved/,
+  /orchestrator\.md section/,
+  /every agent reads this file before doing anything/,
+];
+export const markerHit = (data) => {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
+  return textViews(buf).some((v) => { const f = fold(v); return MARKERS.some((re) => re.test(f)); });
 };
