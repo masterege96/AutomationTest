@@ -76,7 +76,7 @@ committed: a closed session or a fresh agent elsewhere would lose it, which defe
 Fix: each role ends by committing its own outputs on the task branch (ORCHESTRATOR.md handoff rule), and the
 orchestrator checks `git status` is clean before moving a task's state.
 
-## L5.12. The template copies the whole framework into every customer repo (open, product decision)
+## L5.12. The template copies the whole framework into every customer repo (closed: decided, the new model, task 6)
 
 The person sells app building as a service: a customer who gets their repo would get the roles, rules, orchestrator
 and scripts too. Direction (to plan as its own phase): framework and per-customer workspace (briefs, specs,
