@@ -32,9 +32,8 @@ host aws-0-eu-west-1.pooler.supabase.com
 host aws-1-eu-west-1.pooler.supabase.com
 
 # The person's own values (task 4id, AC-B5 (f)), hashed on the person's machine with --hash; the values were never
-# shared. Production Supabase project ref; the person's full name; the GitHub account e-mail; the Claude account
-# e-mail. No production web host exists yet (PROJECT_CONTEXT.md: app hosting not chosen); add its host line when one does.
+# shared. Production Supabase project ref; the person's full name; the GitHub account e-mail (already public as the
+# commit author address). A second e-mail is checked outside this public repo from task 4ie on. No production web host exists yet (PROJECT_CONTEXT.md: app hosting not chosen); add its host line when one does.
 hash b9d44a8bdf5f909d94084a30f717ab7bd8eba8ab26b4b6b0fae1dce7cc25e8c2
 hash 079bdc16c2a75578e6b71496a3df1e6bf9bda7e7ab65c52cbcf55bf31d24ea7a
 hash f0149931f6ad8f1b689ca94be63844332c453aa09f1347f681d01503aa298847
-hash 0963d7e84449edd67b797eec0cf4f9c6444c13720357e91a3974d3416faff77f

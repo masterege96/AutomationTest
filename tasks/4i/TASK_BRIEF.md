@@ -1384,6 +1384,12 @@ Finding 1 was fixed by the orchestrator in a06d650. The contract entry above is 
   4. Review nit 4: `pilot-history-gate.test.ts` now ignores comment-only and empty lines; acceptable, noted.
   5. Review nit 5: the template README says private repos work; 4id must not ship that text unless AC-G3 (b) passes,
      and the template `CHANGELOG.md` records private-repo support then.
+  6. Security (4id gate, note 1) and the person's decision (2026-12-07 07:44 UTC, decision card): hash lines in this
+     public repo can confirm a guessed value. The person's second e-mail line was removed from PR #42 before merge (it
+     stays visible in that PR's commit f18fb73 on GitHub). 4ie keeps such lines out of the public repo (for example a
+     local, git-ignored checks file read by the export, or a keyed hash) and adds the second e-mail there.
+  7. Security (4id gate, note 2): the export accepts a malformed `hash` line silently; fail on anything that is not
+     64 lowercase hex characters.
 
 ## Blocked (fill in only when BLOCKED)
 
