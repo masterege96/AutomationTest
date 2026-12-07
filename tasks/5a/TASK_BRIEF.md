@@ -48,7 +48,7 @@ tests/integration/setup-repo-stubs.ts
 tests/integration/bootstrap-new-project.test.ts
 ```
 
-**Out of scope:** the open lessons Lproject.4-13 (each its own later task); `bootstrap-check.sh`.
+**Out of scope:** the open lessons L5.4-13 (each its own later task); `bootstrap-check.sh`.
 
 ## Destructive change?
 
@@ -60,7 +60,7 @@ No. Rollback: revert the PR; the template keeps 0.1.1 + `d642f43` until 0.2.0.
 
 - Ported from `d642f43`. Tests (one file at a time): setup-repo 16, bootstrap-new-project 437, plugin 29,
   export-template 249. Export of the branch head: PASS. Not live-tested here: setup-repo.sh's first live run was on
-  erp-test (`bootstrap-check: PASS 43/43`, lessons Lproject.1-2).
+  erp-test (`bootstrap-check: PASS 43/43`, lessons L5.1-2).
 
 - Round 2 (security FAIL 1-2, review should-fix 1, 2, 4): GitHub's App answer and key are piped, never passed
   through a here-string; the new App must belong to the signed-in account before its key is stored; Windows opens
