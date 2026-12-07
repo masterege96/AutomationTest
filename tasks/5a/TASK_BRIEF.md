@@ -20,7 +20,7 @@ thread owns both repos; other threads send framework changes there (the person, 
 
 - [ ] AC1: `scripts/setup-repo.sh` (F), `tests/integration/setup-repo.test.ts` and `setup-repo-stubs.ts` (F) are in
   this repo, identical to `d642f43` except the test owner `halit` -> the placeholder `owner` (the shape scan allows
-  only reviewed owners); template README "Fast path" and CHANGELOG `[0.2.0]` match `d642f43`'s text.
+  only reviewed owners) and the round 2 security and review fixes listed in the Handoff; template README "Fast path" and CHANGELOG `[0.2.0]` match `d642f43`'s text.
 - [ ] AC2: `bootstrap-new-project.sh`: Enter at the production URL question means "not decided"; the interactive test
   is folded into the pilot test (`bootstrap-new-project.test.ts`, P), since the copy's test file of the same name
   can't run in this repo (unfilled `package.json` and context exist only in an export).
