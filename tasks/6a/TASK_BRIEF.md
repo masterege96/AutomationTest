@@ -252,4 +252,13 @@ now has 33 tests and `export-template.test.ts` has 253. eslint is clean.
 - Limit: an edited copy at another path, and a moved file with heavier edits, are still caught only by the markers
   (W3.4 known limit). The `next dev` block in `AGENTS.md` and the generic file names are left out, as for the hashes.
 
+### orchestrator, 2026-12-07
+
+- 6a-1 gates: security PASS and review APPROVE at 4e6a63a (round 3); the next commit only adds security's own
+  threat-model edit (W3.3, W3.13, W4.4).
+- Follow-ups for 6a-2: limit the task-folder rule to `.md` files (review r3 should-fix 1: `specs/2fa/login.spec.ts`
+  and `tasks/2024/cleanup.ts` FAIL today); gate-check and verify always pass `--workspace-deny <workspace>/deny.txt`
+  and run leak-check with a timeout that counts as a FAIL; known limits in W3.13 (partial copies under 50% at our
+  path, edited copies at another path).
+
 ## Blocked (fill in only when BLOCKED)
