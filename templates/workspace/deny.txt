@@ -1,0 +1,4 @@
+# This customer's own leak-check values (scripts/leak-check.mjs --workspace-deny deny.txt).
+#   deny <value>    matched case-insensitively with every character but a-z0-9 removed
+#   hash <sha256>   as `printf '%s' '<value>' | node scripts/export-template.mjs --hash` prints it
+# Only deny and hash lines. Prefer hash lines for personal values, so the value itself is never written down.
