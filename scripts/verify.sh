@@ -11,6 +11,22 @@
 #   --no-db  skip the database build/test step (never allowed in CI)
 #   --log-dir  (set by verify.sh itself when it re-runs under the local test lock)
 #
+#   scripts/verify.sh --workspace <dir> --app <dir> [--base <branch>] [--no-db]      (workspace mode, task 6a-2)
+#   Both flags or neither (one alone, twice, empty or starting with '-': exit 2); --brief is refused there. Both dirs
+#   are checked by scripts/lib/workspace.sh (W4.2, W4.3). Then every check runs in the app clone, and:
+#   - the task id comes from the app's checked-out branch <type>/<id>-<name> (never GITHUB_HEAD_REF), <id> matching
+#     ^[0-9]+[a-z0-9]*$; the brief is tasks/<id>/TASK_BRIEF.md of the workspace's main (git objects; a symlink FAILs);
+#   - the scope check covers the app's committed changes (merge-base..HEAD) and untracked files; tasks/** and the
+#     gate files are NOT always allowed there (W4.4). Uncommitted edits to tracked files are not listed: that would
+#     run the app's own clean filters (W1.9); the leak check and gate-check see every commit;
+#   - gitleaks is required, runs on merge-base..HEAD with the framework's scripts/template/gitleaks.toml (never a
+#     config, .gitleaksignore or gitleaks:allow of the app) and without textconv, external diff or signature checks;
+#   - [leak check]: scripts/leak-check.mjs on merge-base..HEAD and the branch, with the workspace's deny.txt from main,
+#     within LEAK_CHECK_TIMEOUT seconds (default 600); any non-zero exit or no result in time is a FAIL;
+#   - a missing git, node or gitleaks is a FAIL, never a skip (W5). Every git call, the tools' included, gets the
+#     safe settings of scripts/lib/workspace.sh (no fsmonitor, hooks, attributes file, external diff).
+#   The app's own package.json scripts (typecheck, lint, test, build) still run, as in single-repo mode.
+#
 # Local test lock (task 4g): verify.sh first takes the repository's local test lock through
 # scripts/db-lock.sh (busy: waits up to DB_LOCK_WAIT_SECONDS, then FAIL; nothing skips the lock), so only
 # one test job touches the shared local Supabase stack at a time. Each run writes its logs to its own new
@@ -28,9 +44,14 @@
 
 set -uo pipefail
 
-BASE=""; BRIEF=""; NO_DB=0; LOG_DIR_ARG=""
+BASE=""; BRIEF=""; NO_DB=0; LOG_DIR_ARG=""; WS_ARG=""; APP_ARG=""; WS_N=0; APP_N=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --workspace|--app)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then echo "verify.sh: $1 needs a value"; exit 2; fi
+      case "$2" in -*) echo "verify.sh: the value of $1 can't start with '-'"; exit 2 ;; esac
+      if [ "$1" = --workspace ]; then WS_ARG="$2"; WS_N=$((WS_N + 1)); else APP_ARG="$2"; APP_N=$((APP_N + 1)); fi
+      shift 2 ;;
     --base)  BASE="$2"; shift 2 ;;
     --brief) BRIEF="$2"; shift 2 ;;
     --no-db) NO_DB=1; shift ;;
@@ -41,7 +62,22 @@ done
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
 LOCK_SCRIPT="$SCRIPT_DIR/db-lock.sh"
+WS_MODE=0
+if [ $WS_N -gt 0 ] || [ $APP_N -gt 0 ]; then
+  # Workspace mode (task 6a-2; header). Checked before the lock: a bad pair never takes it.
+  { [ $WS_N = 1 ] && [ $APP_N = 1 ]; } || { echo "verify.sh: --workspace and --app go together, each once"; exit 2; }
+  [ -z "$BRIEF" ] || { echo "verify.sh: --brief is not used in workspace mode (the brief comes from the workspace)"; exit 2; }
+  [ -f "$SCRIPT_DIR/lib/workspace.sh" ] || { echo "verify.sh: workspace mode needs the framework's scripts/lib/workspace.sh"; exit 2; }
+  # shellcheck source=lib/workspace.sh
+  . "$SCRIPT_DIR/lib/workspace.sh" || exit 2
+  ws_setup "$WS_ARG" "$APP_ARG"; WS_RC=$?
+  [ $WS_RC = 0 ] || { echo "verify.sh: FAIL $WS_ERR"; exit $WS_RC; }
+  WS_MODE=1
+  git() { wsg -C "$WS_APP" "$@"; }
+  cd "$WS_APP" || exit 2
+else
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
+fi
 IN_CI=0; [ "${CI:-}" = "true" ] && IN_CI=1
 
 # ---------- 0. Local test lock and this run's log dir (task 4g) ----------
@@ -64,6 +100,7 @@ else
   [ -n "$BASE" ] && RERUN_ARGS+=(--base "$BASE")
   [ -n "$BRIEF" ] && RERUN_ARGS+=(--brief "$BRIEF")
   [ "$NO_DB" = 1 ] && RERUN_ARGS+=(--no-db)
+  [ "$WS_MODE" = 1 ] && RERUN_ARGS+=(--workspace "$WS_DIR" --app "$WS_APP")
   exec "$BASH" "$LOCK_SCRIPT" run --verify --log-dir "$LOG_DIR" -- "$BASH" "$SCRIPT_DIR/verify.sh" "${RERUN_ARGS[@]}"
 fi
 # Every log file of this run is created private (0600) inside the private log dir.
@@ -80,9 +117,15 @@ if [ -z "$BASE" ]; then
 fi
 if git rev-parse --verify --quiet "$BASE" >/dev/null; then
   MERGE_BASE=$(git merge-base "$BASE" HEAD)
+  if [ "$WS_MODE" = 1 ]; then
+  # workspace mode: committed changes on this branch + untracked (no worktree diff: it would run the app's filters)
+  CHANGED=$( { git diff --no-ext-diff --no-textconv --name-only "$MERGE_BASE"...HEAD; git ls-files --others --exclude-standard; } | sort -u | sed '/^$/d')
+  CHANGED_STATUS=$(git diff --no-ext-diff --no-textconv --name-status "$MERGE_BASE" HEAD)
+  else
   # committed changes on this branch + uncommitted + untracked
   CHANGED=$( { git diff --name-only "$MERGE_BASE"...HEAD; git diff --name-only HEAD; git ls-files --others --exclude-standard; } | sort -u | sed '/^$/d')
   CHANGED_STATUS=$( { git diff --name-status "$MERGE_BASE" HEAD; git diff --name-status HEAD; } )
+  fi
 else
   MERGE_BASE=""; CHANGED=""; CHANGED_STATUS=""
 fi
@@ -90,14 +133,31 @@ fi
 MIG_DIR=supabase/migrations
 NEW_MIGS=$(printf '%s\n' "$CHANGED" | grep -E "^$MIG_DIR/.*\.sql$" || true)
 
+if [ "$WS_MODE" = 1 ]; then echo "verify.sh (workspace mode, app clone; base: $BASE)"; else
 echo "verify.sh (base: $BASE)"
+fi
 echo "  (local test lock: $LOCK_NOTE; logs: $LOG_DIR)"
 echo
 
 # ---------- 1. Scope ----------
 echo "[scope]"
+# Workspace mode: the brief of the task the app branch names, from the workspace's main (W4.4, W1.3).
+WS_BRIEF_ERR=""
+if [ "$WS_MODE" = 1 ]; then
+  BRANCH=$(git symbolic-ref -q --short HEAD 2>/dev/null)
+  TASK_ID=""; [[ $BRANCH =~ ^[a-z]+/([0-9]+[a-z0-9]*)- ]] && TASK_ID=${BASH_REMATCH[1]}
+  if [ -z "$TASK_ID" ] || ! [[ $TASK_ID =~ $WS_TASK_ID_RE ]]; then
+    WS_BRIEF_ERR="the app's branch doesn't name a task (<type>/<id>-<name>, <id> like 6a or 42)"
+  else
+    BRIEF="$LOG_DIR/TASK_BRIEF.md"; new_log "$BRIEF"
+    if ws_blob "tasks/$TASK_ID/TASK_BRIEF.md" "$BRIEF"; then echo "  (brief from the workspace's main: tasks/$TASK_ID/TASK_BRIEF.md)"
+    else WS_BRIEF_ERR="tasks/$TASK_ID/TASK_BRIEF.md on the workspace's main: $WS_ERR"; BRIEF=""; fi
+  fi
+fi
 # No --brief: find it from the branch name <type>/<task-id>-<name> -> tasks/<task-id>/TASK_BRIEF.md
-if [ -z "$BRIEF" ]; then
+if [ "$WS_MODE" = 1 ] && [ -n "$WS_BRIEF_ERR" ]; then
+  bad "task brief found" "$WS_BRIEF_ERR"
+elif [ -z "$BRIEF" ]; then
   BRANCH="${GITHUB_HEAD_REF:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null)}"
   TASK_ID=$(printf '%s' "$BRANCH" | sed -nE 's#^[a-z]+/([A-Za-z0-9]+)-.*#\1#p')
   [ -n "$TASK_ID" ] && [ -f "tasks/$TASK_ID/TASK_BRIEF.md" ] && BRIEF="tasks/$TASK_ID/TASK_BRIEF.md" && echo "  (brief from branch name: $BRIEF)"
@@ -115,10 +175,12 @@ if [ -n "$BRIEF" ]; then
     else
       OUT=""
       for f in $CHANGED; do
+        if [ "$WS_MODE" = 0 ]; then  # workspace mode: notes live in the workspace, never in the app (W4.4)
         case "$f" in tasks/*) continue ;; esac   # task briefs and handoff notes are always allowed
         # this task's gate reports (written by security, code-reviewer, git-release) are always allowed
         TID=$(printf '%s' "$BRIEF" | sed -nE 's#^tasks/([^/]+)/TASK_BRIEF\.md$#\1#p')
         case "$f" in "specs/$TID/security-gate.md"|"specs/$TID/review.md"|"specs/$TID/post-deploy.md") [ -n "$TID" ] && continue ;; esac
+        fi
         match=0
         while IFS= read -r g; do
           case "$g" in
@@ -136,7 +198,7 @@ EOF
       else bad "files changed outside the allowed paths" "$OUT""Revert them, or hand the change to the role that owns those paths."; fi
     fi
   fi
-else
+elif [ "$WS_MODE" = 0 ]; then
   skip "scope check (no --brief given)" required
 fi
 
@@ -292,7 +354,27 @@ echo "[secrets]"
 TRACKED_ENV=$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -vE '\.env\.example$' || true)
 [ -z "$TRACKED_ENV" ] && ok "no .env files tracked" || bad ".env file tracked: $TRACKED_ENV" "STOP. Secret exposed: tell the person to rotate keys. Don't rewrite history yourself."
 
-if command -v gitleaks >/dev/null 2>&1; then
+if [ "$WS_MODE" = 1 ]; then
+  # Workspace mode: gitleaks is required, on the branch's range, with the framework's fixed config (W5, W1.9).
+  GL_CFG="$LOG_DIR/gitleaks.toml"; GL_IGN="$LOG_DIR/gitleaks-ignore"
+  if ! command -v gitleaks >/dev/null 2>&1; then
+    bad "gitleaks not installed (required in workspace mode)" "Install it (scripts/ci/install-gitleaks.sh)."
+  elif [ -z "$MERGE_BASE" ]; then
+    bad "gitleaks on the app branch (base branch $BASE not found)"
+  elif ! new_log "$GL_CFG" || ! wsg -C "$WS_FW" cat-file blob HEAD:scripts/template/gitleaks.toml > "$GL_CFG" 2>/dev/null; then
+    bad "gitleaks config (the framework's scripts/template/gitleaks.toml) could not be read"
+  else
+    mkdir -p "$GL_IGN"
+    GL_OUT=$(unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML; gitleaks detect --source . --config "$GL_CFG" \
+      --gitleaks-ignore-path "$GL_IGN" --ignore-gitleaks-allow --no-banner --redact --log-level error --exit-code 99 \
+      --log-opts "--no-ext-diff --no-textconv --no-show-signature $MERGE_BASE..$(git rev-parse --verify -q HEAD)" 2>&1); GL_RC=$?
+    case "$GL_RC" in
+      0) ok "gitleaks: no secrets on the app branch (framework config)" ;;
+      99) bad "gitleaks found secrets" "$(printf '%s\n' "$GL_OUT" | tail -20)"$'\n'"STOP and tell the person. Don't rewrite history yourself." ;;
+      *) bad "gitleaks could not run (exit $GL_RC)" "$GL_OUT" ;;
+    esac
+  fi
+elif command -v gitleaks >/dev/null 2>&1; then
   # --exit-code 99: gitleaks exits 1 on its own errors too, so 99 means "leaks found" only.
   GL_OUT=$(gitleaks detect --no-banner --redact --log-level error --exit-code 99 2>&1); GL_RC=$?
   case "$GL_RC" in
@@ -320,6 +402,32 @@ CLIENT_LEAK=$(grep -rlE 'SUPABASE_SERVICE_ROLE_KEY|service_role' --include='*.ts
 [ -z "$CLIENT_LEAK" ] && ok "no service-role key referenced in client components" \
   || bad "service-role key referenced in client components" "$CLIENT_LEAK"
 # The client-bundle scan runs in [project], right after the build (L27).
+
+# ---------- 3b. Leak check (workspace mode only; task 6a-2, AC3) ----------
+if [ "$WS_MODE" = 1 ]; then
+  echo "[leak check]"
+  LC_OUT="$LOG_DIR/leak-check.log"; WS_DENY="$LOG_DIR/deny.txt"
+  if ! command -v node >/dev/null 2>&1; then
+    bad "leak check (node not found on PATH)"
+  elif [ -z "$MERGE_BASE" ]; then
+    bad "leak check (base branch $BASE not found)"
+  elif [ -z "${BRANCH:-}" ]; then
+    bad "leak check (the app's HEAD is not on a branch)"
+  elif ! new_log "$WS_DENY" || ! ws_blob deny.txt "$WS_DENY"; then
+    bad "leak check (deny.txt on the workspace's main: $WS_ERR)"
+  elif ! LC_T=$(ws_leak_timeout); then
+    bad "leak check (LEAK_CHECK_TIMEOUT is not a number of seconds from 1 to 3600)"
+  else
+    new_log "$LC_OUT"
+    ws_timeout "$LC_T" "$LC_OUT" node "$WS_FW/scripts/leak-check.mjs" "$WS_APP" "$MERGE_BASE..$(git rev-parse --verify -q HEAD)" \
+      --branch "$BRANCH" --workspace-deny "$WS_DENY"; LC_RC=$?
+    case "$LC_RC" in
+      0) ok "leak check: nothing of the person's side on the app branch" ;;
+      124) bad "leak check (no result within $LC_T s)" ;;
+      *) bad "leak check (exit $LC_RC)" "$(tail -40 "$LC_OUT")" ;;
+    esac
+  fi
+fi
 
 # ---------- 4. Code safety lint ----------
 echo "[code safety]"

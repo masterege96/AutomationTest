@@ -2,6 +2,10 @@
 # lessons.sh: lists the open lessons for the learning loop (ORCHESTRATOR.md section 8).
 #
 # Usage (from the repo root, no arguments): bash scripts/lessons.sh
+#        or, for a customer workspace (task 6a-2): bash scripts/lessons.sh --workspace <dir> --app <dir>
+#        Workspace mode reads the lesson files of the workspace's main branch (git objects, never its working tree;
+#        a symlinked file is reported and skipped), checks both dirs as scripts/lib/workspace.sh says (exit 2 on a
+#        bad pair, 1 when the app clone's origin isn't the workspace's app: repo) and writes nothing anywhere.
 #
 # Lessons are headings:
 #   tasks/lessons.md (frozen archive):  ## L<n>. <title> (<status>)
@@ -22,8 +26,28 @@
 set -uo pipefail
 export LC_ALL=C
 
+WS_MODE=0
 if [ $# -gt 0 ]; then
-  echo "usage: bash scripts/lessons.sh   (no arguments; run from the repo root)" >&2; exit 2
+  case " $* " in
+    *" --workspace "*|*" --app "*|*" --workspace="*|*" --app="*) ;;
+    *) echo "usage: bash scripts/lessons.sh   (no arguments; run from the repo root)" >&2; exit 2 ;;
+  esac
+  # Workspace mode (task 6a-2; scripts/lib/workspace.sh): the workspace's main is read, nothing is written anywhere.
+  WS_LIB="$(dirname -- "${BASH_SOURCE[0]}")/lib/workspace.sh"
+  [ -f "$WS_LIB" ] || { echo "lessons.sh: workspace mode needs the framework's scripts/lib/workspace.sh" >&2; exit 2; }
+  # shellcheck source=lib/workspace.sh
+  . "$WS_LIB" || exit 2
+  ws_args lessons.sh "$@" || exit 2
+  ws_setup "$WS_ARG" "$APP_ARG"; rc=$?
+  [ $rc = 0 ] || { echo "lessons.sh: $WS_ERR" >&2; exit $rc; }
+  WS_TMP=$(mktemp -d) || { echo "lessons.sh: can't create a temp dir" >&2; exit 2; }
+  trap 'rm -rf -- "$WS_TMP"' EXIT
+  WS_PROBLEMS=$(ws_extract_tasks "$WS_TMP" lessons); rc=$?
+  [ $rc -le 1 ] || { echo "lessons.sh: can't copy the workspace's tasks/" >&2; exit 2; }
+  [ -n "$WS_PROBLEMS" ] && printf '%s\n' "$WS_PROBLEMS" | sed 's/^/lessons.sh: /' >&2
+  [ $rc = 0 ] || WS_MODE=2
+  cd "$WS_TMP" || exit 2
+  [ "$WS_MODE" = 2 ] || WS_MODE=1
 fi
 if [ ! -d tasks ]; then
   echo "lessons.sh: no tasks/ directory (run from the repo root)" >&2; exit 2
@@ -119,4 +143,5 @@ if [ -n "$OPEN" ]; then
   T=$(printf '%s\n' "$OPEN" | grep -c "^O$TAB[^$TAB]*$TAB[^$TAB]*${TAB}t$TAB")
 fi
 echo "lessons.sh: $((A + T)) open ($A archive, $T per-task)"
+[ "$WS_MODE" = 2 ] && FAIL=1
 exit $FAIL
