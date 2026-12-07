@@ -55,7 +55,8 @@ Three repos take part in every customer task:
   App's merge-gate check is the gate, plus the person's recorded approval for risky merges (security design notes);
   agents can't create or edit either. Customers never see or change the rules.
 - Agents never see App private keys and never touch production. In 6c-6e the runner holds the App key, not the agents.
-- No `Co-Authored-By: Claude` line in commits from 2026-12-07 17:05 UTC on (the person). The framework repo gets a
+- No `Co-Authored-By: Claude` line in commits from 2026-12-07 17:05 UTC on, and no "Generated with Claude Code" line
+  or Claude session link in PR descriptions or commits from 17:42 UTC on (the person). The framework repo gets a
   fresh start (one first commit, no history) when it becomes private.
 - Full test suite on CI only; locally only the touched tests, one at a time (`scripts/db-lock.sh`).
 
