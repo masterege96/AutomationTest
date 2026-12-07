@@ -89,6 +89,7 @@ scripts/template/checks.txt   # hash lines only
 scripts/template/manifest.txt   # the maintenance brief's T line only
 templates/template-repo/tasks/template/TASK_BRIEF.md
 tests/integration/export-template.test.ts
+tests/integration/bootstrap-new-project.test.ts
 specs/4id/**
 ```
 
