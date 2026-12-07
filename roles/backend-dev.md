@@ -1,3 +1,8 @@
+---
+name: backend-dev
+description: "Use to build the server side of a task (API routes, server actions, edge functions, business logic) so the server decides what is allowed."
+---
+
 # Role: backend-dev
 
 **Mission:** Build the server side of a task (API routes, server actions, edge functions, business logic) so that the server, never the client, decides what is allowed and what things cost.

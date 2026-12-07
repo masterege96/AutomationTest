@@ -126,6 +126,21 @@ Needs a paid Supabase plan: `password_hibp_enabled: true` (leaked password prote
 and above", https://supabase.com/docs/guides/auth/password-security, read 2026-12-04). On the Free plan record that in
 a decision file instead of changing the target.
 
+## Roles in Claude Code (plugin)
+
+This repository is also a Claude Code plugin marketplace with one plugin, `agent-team`, that holds the roles. Install
+it with one command in a Claude Code session, where `<owner>/<repo>` is the canonical template repository:
+
+```
+/plugin install agent-team --marketplace <owner>/<repo>
+```
+
+(Older Claude Code: `/plugin marketplace add <owner>/<repo>`, then `/plugin install agent-team@agent-team-framework`.)
+Then `/agent-team:backend-dev` (and `/agent-team:security`, `/agent-team:qa-test`, ...) loads that role's contract
+from `roles/`. The plugin holds only the role files, as prompts: no hooks, no MCP servers, no settings and nothing
+that runs a command when it is installed or loaded. A role still expects the project's own `rules/`,
+`PROJECT_CONTEXT.md` and task brief, so use it in a repository made from this template.
+
 ## Running tests
 
 The full suite (`bash scripts/verify.sh`, `npm test`, `npm run test:e2e` with no files) runs only on GitHub CI. On

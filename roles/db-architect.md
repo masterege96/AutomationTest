@@ -1,3 +1,8 @@
+---
+name: db-architect
+description: "Use to design a task's data model, row-level security rules and indexes before any migration is written."
+---
+
 # Role: db-architect
 
 **Mission:** Design the data model, access rules (RLS) and indexes for a task, so db-builder can write migrations without making design decisions.
