@@ -4,8 +4,8 @@
 |-------|-------|
 | State | IN_REVIEW (published as template 0.1.0; AC-G3 (a) and (b) PASS; record and README fix in PR) |
 | Owner role | git-release with the person; devops-cicd for the hash lines in `scripts/template/checks.txt` |
-| Branch | `chore/4id-template-publish` in AutomationTest (from main at 6e36623); `release/template-<version>` in `agent-team-framework` |
-| Worktree | `/home/claude/wt-4id` (agent machine) |
+| Branch | AutomationTest: `chore/4id-template-publish` (PR 42), `chore/4id-template-brief` (PR 43), `chore/4id-dryrun-record` (PR 44); `release/template-<version>` in `agent-team-framework` |
+| Worktree | `/home/claude/wt-4id3` (agent machine, PR 44) |
 | Depends on | 4ia, 4ib-1, 4ib-2, 4ib-3, 4ic (all merged) |
 
 ## Goal
@@ -140,11 +140,13 @@ specs/4id/**
 ### git-release, 2026-12-07 (publish and dry runs)
 
 - Template 0.1.0 published: agent-team-framework PR 2 merged (`main` tree = export of 0d4aaa5); provenance re-run by
-  the person; `gate` and `drift` disabled; extra branches deleted. AC-G1, G2, G4, G5 met (live-checks.md).
+  the person; `gate` and `drift` disabled; extra branches deleted. AC-G2, G4, G5 met; AC-G1 met for the trees, with
+  the commit-metadata traces accepted by the person (decision card 2026-12-07 10:09 UTC; live-checks.md).
 - AC-G3 (b) PASS (private repo, PR-head fetch, no token, gate-check verdict). AC-G3 (a) PASS (`bootstrap-check: PASS
   44/44`, App `merge-gate` check) after the finding that new public repos need an Actions policy allowing
   `pull_request_target` for `gate.yml`; README step 7 now says so (this PR).
-- For 4ie: release template 0.1.1 with the README fix (same publish steps); consider a bootstrap-check line for the
+- For 4ie: release template 0.1.1 with the README fix (same publish steps, plus the 0.1.1 metadata rules in
+  live-checks.md: clean release-commit message, squash merge with edited message, e-mail privacy on, metadata scan); consider a bootstrap-check line for the
   policy if the API exposes it; the stale Q5 comment in `scripts/bootstrap-new-project.sh` (security note C); review
   round 3 nits 16 and 17.
 
