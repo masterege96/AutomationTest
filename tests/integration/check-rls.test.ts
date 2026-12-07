@@ -238,6 +238,34 @@ describe("check-rls: a table in an exposed schema (AC-F3)", () => {
     expect(r.out).toContain("can't tell which schema b is in");
   });
 
+  // Security gate 4ie-3 round 3: hidden search_path changes make unqualified names unknown; more lexer forms.
+  it.each([
+    ["set_config in a WITH", "with x as (select set_config('search_path','private',false)) select * from x;\n"],
+    ["set_config in VALUES", "values (set_config('search_path','private',false));\n"],
+    ["set_config in a DO body", "do $$ begin perform set_config('search_path','private',false); end $$;\n"],
+    ["SET search_path in a DO body", "do $$ begin set search_path = private; end $$;\n"],
+    ["SET search_path in a string body", "do 'begin execute ''set search_path = private''; end';\n"],
+  ])("%s, then an unqualified drop -> exit 1", (_n, sql) => {
+    const r = one("create table public.notes (id int);\n" + sql + "drop table if exists notes;\n");
+    expect(r.code, r.out).toBe(1);
+  });
+
+  it.each([
+    ["adjacent string literals", "do 'begin create ta'\n'ble public.notes(id int); end';\n"],
+    ["U& with UESCAPE", "do U&'begin cre!0061te table public.notes(id int); end' uescape '!';\n"],
+    ["'--' inside a string in a $$ body", "do $$ begin raise notice '--'; create table public.notes(id int); end $$;\n"],
+    ["a non-ASCII dollar tag", "do $é$ begin create table public.notes(id int); end $é$;\n"],
+  ])("%s -> exit 1", (_n, sql) => {
+    const r = one(sql);
+    expect(r.code, r.out).toBe(1);
+  });
+
+  it("a function's own SET search_path clause is not a change", () => {
+    const r = one("create function public.f() returns int language sql set search_path = '' as $$ select 1 $$;\n" +
+      GOOD("notes"));
+    expect(r.code, r.out).toBe(0);
+  });
+
   it("set search_path to default goes back to public", () => {
     const r = one("set search_path to api;\nset search_path to default;\ncreate table notes (id int);\n");
     expect(r.lines).toContain("check-rls: FAIL public.notes: row level security not enabled; no policy; no explicit grant or revoke");

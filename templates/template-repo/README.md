@@ -170,8 +170,9 @@ the rest.
   function body. Where it can't follow a statement it fails rather than passes: a string, DO block or function body
   whose text creates, alters or drops a table or touches row level security (even a harmless one that only mentions
   it), `create schema ... create table`, `explain` or `with` forms that create a table, a `U&"..."` name, and a name
-  without a schema while `search_path` points to a schema it doesn't know exists (a change left at the end of a file
-  counts for the next file too). A function body that does none of those is not read at all. `verify.sh`'s own static
+  without a schema while `search_path` points to a schema it doesn't know exists, or after `search_path` or
+  `set_config` appears anywhere but a plain `set`/`reset` or a function's own `set search_path` clause (a change left
+  at the end of a file counts for the next file too). A statement's strings are also checked joined together. A function body that does none of those is not read at all. `verify.sh`'s own static
   RLS line is weaker: it only looks for the text "enable row level security" for each public table, and text inside a
   comment counts.
 - **Merge gate's spoof rules** (`gate-check.sh`): refuse a PR whose head has a workflow that could post the

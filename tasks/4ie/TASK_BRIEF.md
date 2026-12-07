@@ -231,5 +231,10 @@ No. No migration, no data. Rollback: revert the PR.
   non-public path at `commit`/`rollback`, make unqualified names unknown; `alter role|database ... search_path`
   makes every later file's unknown; a quoted `"schemas"` key or `['api']` header is read, a dotted key stops with
   exit 2. check-rls 61 passed.
+- Security round 3 at 87a7978: FAIL (search_path changed by `set_config` in WITH/VALUES/DO, or by SET inside a body;
+  adjacent literals, `uescape`, `'--'` inside a body string, non-ASCII dollar tags). Fixed after: any `search_path` or
+  `set_config` outside a plain top-level SET/RESET or a function's own SET clause (strings and bodies included) makes
+  unqualified names unknown; a statement's strings are also tested joined; bodies are tested as written and without
+  comments; `uescape` fails; dollar tags may be non-ASCII. check-rls 71 passed.
 
 ## Blocked (fill in only when BLOCKED)

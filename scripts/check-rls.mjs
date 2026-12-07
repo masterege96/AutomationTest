@@ -10,8 +10,9 @@
 // Comments and string literals are ignored; identifiers are folded as Postgres folds them ("Notes" is not notes).
 // It fails closed on what it can't follow: a string, DO block or function body whose text creates, alters or drops a
 // table or changes RLS (comments and escapes in it removed first), CREATE SCHEMA with schema elements, EXPLAIN, WITH or
-// other SELECT forms that create a table, and an unqualified name while search_path points somewhere it can't tell
-// (search_path changes carry into the next file unless reset).
+// other SELECT forms that create a table, a U&"..." name or UESCAPE, and an unqualified name while search_path points
+// somewhere it can't tell: a schema not known to exist, or after search_path or set_config appears anywhere but a plain
+// SET/RESET or a function's own SET clause (changes carry into the next file unless reset).
 // No network, no child process, no file written: it only reads the files and config.toml.
 // Exit: 0 PASS, 1 a table fails or a file can't be parsed, 2 usage or unreadable input. Output names tables, never
 // file contents. What it can't catch: README "What the checks can't catch".
@@ -66,21 +67,32 @@ for (const p of inputs.length ? inputs : ["supabase/migrations"]) {
 // becomes a \x02<n>\x02 token with spaces around it and keeps its exact text; only ASCII letters are lower-cased, as
 // Postgres does for UTF-8.
 const BODY_RISK = /\b(create|alter|drop)\s+(?:(?:global|local)\s+)?(?:temp\w*\s+|unlogged\s+|foreign\s+)?table\b|\brow\s+level\s+security\b/i;
-// The text a body or string would run: escapes decoded (E'' and U&'' strings), comments removed (innermost first),
-// quotes and doubled quotes dropped, so "create/**/table" or E'cre\x61te table' reads as "create table".
-function risky(body, esc, uni) {
+// The text a string or body would run, decoded: E'' and U&'' escapes. It is tested both as written and with comments
+// removed (innermost first), quotes and dollar tags dropped, so "create/**/table" or E'cre\x61te table' reads as
+// "create table" and a '--' inside a string can't hide what follows. A statement's strings are also tested joined
+// together, so adjacent literals ('create ta' newline 'ble') or 'cre' || 'ate table' are seen too.
+const PATH_RISK = /search_path|set_config/i;
+function decode(body, esc, uni) {
   let t = body;
   if (esc) t = t.replace(/\\(x[0-9a-f]{1,2}|[0-7]{1,3}|u[0-9a-f]{4}|U[0-9a-f]{8}|.)/gi, (_, e) =>
     /^x/i.test(e) ? String.fromCodePoint(parseInt(e.slice(1), 16)) : /^[0-7]/.test(e) ? String.fromCodePoint(parseInt(e, 8))
       : /^u/i.test(e) && e.length > 1 ? String.fromCodePoint(parseInt(e.slice(1), 16)) : e);
   if (uni) t = t.replace(/\\(\+[0-9a-f]{6}|[0-9a-f]{4})/gi, (_, e) => String.fromCodePoint(parseInt(e.replace("+", ""), 16)));
-  t = t.replace(/--[^\n]*/g, " ");
-  for (let prev; prev !== t;) { prev = t; t = t.replace(/\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\//g, " "); }
-  return BODY_RISK.test(t.replace(/["']+/g, " ").replace(/\$\w*\$/g, " "));
+  return t;
 }
+function risky(t) {
+  const plain = (x) => x.replace(/["']+/g, " ").replace(/\$[^$\s]*\$/g, " ");
+  let u = t.replace(/--[^\n]*/g, " ");
+  for (let prev; prev !== u;) { prev = u; u = u.replace(/\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\//g, " "); }
+  return BODY_RISK.test(plain(t)) || BODY_RISK.test(plain(u));
+}
+// Markers left in the output: \x03 a string or body creates, alters or drops a table or touches RLS; \x04 a name or
+// string the check can't decode (U&"...", UESCAPE); \x05 a string or body mentions search_path or set_config.
 function lex(text, quoted) {
-  let o = "", i = 0, depth = 0;
+  let o = "", i = 0, depth = 0, strs = "";
   const n = text.length;
+  const lit = (t) => { strs += t; o += risky(t) ? " '' \x03 " : " '' "; if (PATH_RISK.test(t)) o += " \x05 "; };
+  const endStmt = () => { if (risky(strs)) o += " \x03 "; if (PATH_RISK.test(strs)) o += " \x05 "; strs = ""; };
   while (i < n) {
     const c = text[i], nx = text[i + 1];
     if (c === "-" && nx === "-") { while (i < n && text[i] !== "\n") i++; o += " "; continue; }
@@ -94,7 +106,8 @@ function lex(text, quoted) {
       if (depth) return null;
       o += " "; continue;
     }
-    const prefixOk = !/[A-Za-z0-9_$\u0080-\uffff]/.test(text[i - 1] ?? "");
+    if (c === ";") { endStmt(); o += ";"; i++; continue; }
+    const prefixOk = !/[A-Za-z0-9_$\u0080-￿]/.test(text[i - 1] ?? "");
     const uni = prefixOk && /^u&'/i.test(text.slice(i, i + 3));
     if (c === "'" || uni || ((c === "e" || c === "E") && nx === "'" && prefixOk)) {
       const esc = c === "e" || c === "E"; i += uni ? 3 : esc ? 2 : 1;
@@ -105,7 +118,7 @@ function lex(text, quoted) {
         if (text[i] === "'") { if (text[i + 1] === "'") { i += 2; continue; } i++; break; }
         i++;
       }
-      o += risky(text.slice(start, i - 1), esc, uni) ? " '' \x03 " : " '' "; continue;
+      lit(decode(text.slice(start, i - 1), esc, uni)); continue;
     }
     if (c === '"') {
       let j = i + 1, id = "";
@@ -116,20 +129,21 @@ function lex(text, quoted) {
       }
       quoted.push(id);
       // U&"..." spells the name with escapes: not decoded here, so the statement fails closed.
-      const uniId = /u&$/i.test(text.slice(Math.max(0, i - 2), i)) && !/[A-Za-z0-9_$\u0080-\uffff]/.test(text[i - 3] ?? "");
+      const uniId = /u&$/i.test(text.slice(Math.max(0, i - 2), i)) && !/[A-Za-z0-9_$\u0080-￿]/.test(text[i - 3] ?? "");
       o += ` \x02${quoted.length - 1}\x02 ${uniId ? "\x04 " : ""}`; i = j + 1; continue;
     }
-    if (c === "$" && !/[A-Za-z0-9_$]/.test(text[i - 1] ?? "")) {
-      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i));
+    if (c === "$" && prefixOk) {
+      const m = /^\$([A-Za-z_\u0080-￿][A-Za-z0-9_\u0080-￿]*)?\$/.exec(text.slice(i));
       if (m) {
         const end = text.indexOf(m[0], i + m[0].length);
         if (end < 0) return null;
-        o += risky(text.slice(i + m[0].length, end), false, false) ? " '' \x03 " : " '' ";
+        lit(text.slice(i + m[0].length, end));
         i = end + m[0].length; continue;
       }
     }
     o += c >= "A" && c <= "Z" ? c.toLowerCase() : c; i++;
   }
+  endStmt();
   return o;
 }
 
@@ -173,7 +187,16 @@ for (const f of files) {
   for (const raw of lexed.split(";")) {
     const s = raw.replace(/\s+/g, " ").trim();
     if (s.includes("\x03")) { failFile("a string, DO block or function body creates, alters or drops a table or changes row level security; the check can't follow it"); continue; }
-    if (s.includes("\x04")) { failFile('a U&"..." identifier; the check can\'t read it'); continue; }
+    if (s.includes("\x04") || /(?:^| )uescape(?: |$)/.test(s)) { failFile('a U&"..." name or UESCAPE; the check can\'t read it'); continue; }
+    // search_path or set_config anywhere but a plain top-level SET/RESET (or a function's own SET clause, which
+    // lasts only for its calls) may change where unqualified names go: from here on they are unknown.
+    const plainSet = /^(?:set (?:session |local )?search_path (?:to|=) .*|reset search_path)$/.test(s);
+    const fnClause = /^create (?:or replace )?(?:function|procedure) /.test(s) && !s.includes("\x05") &&
+      !/search_path|set_config/.test(s.replace(/ set search_path (?:to|=|from current)/g, " "));
+    if (!plainSet && !fnClause && (s.includes("\x05") || /search_path|set_config/.test(s))) {
+      if (/^alter (?:role|user|database) /.test(s)) laterUnknown = true;
+      defaultSchema = null;
+    }
     let m;
     if (/^(?:reset all|discard all)$/.test(s)) { defaultSchema = "public"; continue; }
     if (/^(?:commit|end|rollback|abort)\b/.test(s)) {
@@ -194,8 +217,6 @@ for (const f of files) {
     } else if ((m = /^drop schema (?:if exists )?(.+?)(?: cascade| restrict)?$/.exec(s))) {
       for (const x of m[1].split(",")) created.delete(canon(x.trim()));
       if (defaultSchema !== "public") defaultSchema = null;
-    } else if (/^select .*\bset_config ?\(/.test(s)) {
-      defaultSchema = null; // set_config's arguments are strings, which are not read
     } else if ((m = new RegExp(`^create schema .* create (?:table|view|index|sequence|trigger) `).exec(s))) {
       failFile("CREATE SCHEMA with schema elements; the check can't follow it");
     } else if ((m = new RegExp(`^create (?:(?:global|local) )?(temp |temporary |unlogged )?table (?:if not exists )?(${NAME})`).exec(s))) {
