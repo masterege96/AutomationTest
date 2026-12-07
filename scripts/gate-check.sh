@@ -213,8 +213,14 @@ BASE="origin/main"; HEAD_REF="HEAD"; BRANCH_ARG=""
 # >>> 6a-2 workspace mode: everything up to the matching <<< line, and each line ending in "# 6a-2 workspace mode",
 # is workspace mode only. No single-repo line is changed (pilot-history-gate.test.ts AC13/AC19 removes exactly these).
 OLD_N=0; WS_N=0; APP_N=0; PR_N=0; WS_ARG=""; APP_ARG=""; PR_ARG=""
-case " $* " in
-  *" --workspace "*|*" --app "*|*" --pr "*)
+# Round 3: workspace flags count only in flag positions (a copy of the arguments, read in pairs like the loop below), so
+# a value such as `--branch --pr` leaves single-repo mode and its arguments as they were.
+WS_ARGV=("$@"); WS_ANY=0; WS_I=0
+while [ $WS_I -lt ${#WS_ARGV[@]} ]; do
+  case "${WS_ARGV[$WS_I]}" in --workspace|--app|--pr) WS_ANY=1 ;; esac; WS_I=$((WS_I + 2))
+done
+case $WS_ANY in
+  1)
     while [ $# -gt 0 ]; do
       [ -n "${2:-}" ] || { echo "gate-check: FAIL $1 needs a value"; exit 2; }
       case "$1" in

@@ -406,4 +406,10 @@ pilot-history-tasks 4, pilot-history-gate 29, db-lock 65, gate-check 87, gate-sp
   comparison with 2ba244c. pilot-history-gate.test.ts: 29 pass. pilot-history-tasks, verify-fixes and task-scripts pin
   no script text that changed.
 
+**Round 3 (review), devops-cicd + qa-test, 2026-12-07.** gate-check.sh reads `--workspace`, `--app` and `--pr` only
+in flag positions (a copy of the arguments, read in pairs), so one of them as a flag's value (`--branch --pr`) stays
+single-repo mode with every argument kept; workspace-mode.test.ts W4.1 checks this against db2ec00 (`--head` at the
+passing commit still PASSes). pilot-history-gate.test.ts now pins the 9 marked lines by their text (one block rule
+kept). pilot-history-gate 29, workspace-mode 27, gate-check 87, gate-spoof 299 pass.
+
 ## Blocked (fill in only when BLOCKED)

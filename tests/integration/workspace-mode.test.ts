@@ -385,10 +385,24 @@ describe("AC3 / W4: --workspace and --app", () => {
       commit(r, { "app/page.tsx": "export default 2;\n" }, "code");
       commit(r, { "specs/9x/security-gate.md": "Result: PASS\n" }, "sec");
       expect(both("gate-check.sh", ["--base", "main"], r).out).toContain("specs/9x/review.md missing");
-      commit(r, { "specs/9x/review.md": "Result: APPROVE\n" }, "rev");
+      const pass = commit(r, { "specs/9x/review.md": "Result: APPROVE\n" }, "rev");
       expect(both("gate-check.sh", ["--base", "main"], r).out).toContain("gate-check: PASS");
       commit(r, { "app/page.tsx": "export default 3;\n" }, "late code");
       expect(both("gate-check.sh", ["--base", "main"], r).out).toContain("gate-check: FAIL");
+      // Round 3: --workspace, --app or --pr as the VALUE of a flag is single-repo mode with every argument kept
+      // (here --head at the passing commit wins over the failing HEAD; a later flag repeats the earlier one).
+      for (const args of [
+        ["--branch", "--pr", "--branch", "ci/9x-demo", "--base", "main", "--head", pass],
+        ["--base", "--workspace", "--base", "main", "--head", pass, "--branch", "ci/9x-demo"],
+        ["--head", "--app", "--head", pass, "--base", "main"],
+      ]) {
+        const g = both("gate-check.sh", args, r);
+        expect(g.out, JSON.stringify(args)).toContain("gate-check for task 9x (ci/9x-demo)");
+        expect(g.out).toContain("gate-check: PASS");
+      }
+      const g = both("gate-check.sh", ["--base", "main", "--head", "HEAD", "--branch", "--pr"], r);
+      expect(g.out).toContain("branch '--pr' doesn't match");
+      expect(g.code).toBe(1);
       both("gate-check.sh", ["--bogus", "1"], r);
       // verify.sh on a single repo (no package.json, a migration, --no-db): only the log dir differs.
       const v = join(tmp("ws-single-"), "v");
