@@ -64,7 +64,8 @@ specs/4id/**
 1. The hash lines (pasted in the project thread; values never leave the person's machine).
 2. The template repo steps (main placeholder, Actions settings, no environments, public, both rulesets), then
    "public, rulesets set".
-3. Q3 license answer (default: no license file).
+3. Q3 license: **decided 2026-12-07 07:12 UTC (the person, decision card): no license for now**; no LICENSE file is
+   published. The person picks one before any sale.
 4. The provenance re-check and the merge of the publish PR; then disabling `gate` and `drift` there.
 5. The two throwaway repos for AC-G3.
 
@@ -74,5 +75,6 @@ specs/4id/**
 
 - Sub-brief written. Q2 confirmed from the API answer (see the 4i Handoff entry of the same date).
 - 4ie follow-ups from the 4ic gates are listed in the 4i Handoff entry of 2026-12-07.
+- Q3 decided: no license for now (decision card, 2026-12-07 07:12 UTC).
 
 ## Blocked (fill in only when BLOCKED)
