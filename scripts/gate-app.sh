@@ -21,7 +21,7 @@
 case $- in *x*) echo "gate-app: refusing to run with xtrace (bash -x / set -x): it could print a secret" >&2; exit 2 ;; esac
 set -uo pipefail
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )) \
   || { echo "gate-app: needs bash 4.3 or newer" >&2; exit 2; }
 REPO_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}$' # = WS_APP_RE in scripts/lib/workspace.sh
