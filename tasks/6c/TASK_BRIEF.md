@@ -18,7 +18,7 @@ on a test repo with nothing of the framework in it.
 
 ## Decisions (orchestrator defaults; the person can change them)
 
-- **Engine: Claude Code CLI behind an adapter** (decision card 2026-12-09, pending; default shown). The runner calls
+- **Engine: Claude Code CLI behind an adapter** (the person, decision card 2026-12-09). The runner calls
   one engine command per agent step through `scripts/lib/engine/<name>`; the first adapter runs `claude -p` with the
   person's own Claude login. Ollama, Gemini or GPT adapters come in 6f and need no runner change.
 - **Agents get no GitHub token and no App key.** The agent step only edits files in a scratch copy of the app repo.
