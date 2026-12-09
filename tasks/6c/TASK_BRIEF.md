@@ -197,3 +197,11 @@ No. New scripts only. Rollback: revert the PR.
   gateway IP and `host.docker.internal` refuse connections on common ports (M-3); (4) Ctrl+C in Git Bash during a
   build: check the container is gone, the lock released (or removed by the next run's preflight); (5) the inspect
   read-back on Docker Desktop: `Config.User`, `Image`, `SecurityOpt` and the mount `Source` forms match.
+
+### orchestrator, 2026-12-09 (gates round 2)
+
+- Security PASS, review APPROVE at 39290cc. Carried to the round after the AC9 live check (it will bring its own
+  fixes): M-1b (Docker Engine floor 25.0.4 -> 25.0.5; Docker Desktop, which the person uses, is not affected), S-1
+  (Ctrl+C can exit while a push-token revoke is in flight; the token expires within the hour), L-6/N-3 (stale-lock
+  race), L-7/N-4 (SIGHUP, second Ctrl+C), L-8 (backslash paths in prTextProblem), N-1/N-2 (prTextProblem false
+  positives), L-2, L-5, N-5.
