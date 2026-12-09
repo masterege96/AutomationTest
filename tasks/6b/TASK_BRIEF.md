@@ -326,10 +326,11 @@ delete the `gate-test` repo, `~/gate-test`, `~/ws-gatetest` and `~/summary.md` i
 ### orchestrator, 2026-12-09 (live check, part 1, onboarding)
 
 - The person's real `onboard-customer.sh` run (after a clean dry run) stopped with "the list token GitHub made is not
-  what was asked (the token has an unexpected shape): revoked, not used". Cause: `TOKEN_RE` only allowed
-  `ghs_` + 36 letters/digits, but GitHub's installation tokens can be longer and use `_`, `-` or `.`. It failed safe.
-  Fix (branch `fix/6b-token-shape`): `TOKEN_RE` is `^ghs_[A-Za-z0-9_.-]{20,4096}$`; a refused token is described only
-  by its shape (prefix, length, which character kinds), never its value, so a future mismatch can be diagnosed. A
-  refused token that can't be sent in a header (space, newline, quote) is not sent back; the run says it could not be
+  what was asked (the token has an unexpected shape): revoked, not used". Cause: `TOKEN_RE` was
+  `^ghs_[A-Za-z0-9]{20,255}$`, so GitHub's real token was either longer than 255 characters or had a character other
+  than a letter or digit; the old message didn't say which. It failed safe.
+  Fix (branch `fix/6b-token-shape`): `TOKEN_RE` is `^ghs_[A-Za-z0-9_.-]{20,4092}$`; a refused token is described only
+  by its shape (a 2-4 letter prefix, length, which character kinds), never its value, so the next mismatch, if any,
+  shows its cause. A refused token that can't be sent in a header (space, newline) is not sent back; the run says it could not be
   revoked and "thrown away" instead of claiming "revoked". Tests: "T2: GitHub's longer tokens ..." (gate-app-token)
   and "AC2: GitHub's longer list token ..." (onboard-customer).

@@ -71,10 +71,16 @@ describe.concurrent("gate-app.sh token push", { timeout: TIMEOUT }, () => {
       failedClean(r);
       expect(r.out).toMatch(shape);
       expect(r.out).not.toContain("S3cr3tPart");
-      // sent back to GitHub to be revoked when it can go in a header at all; one with a space, newline or quote can't, and
+      // sent back to GitHub to be revoked when it can go in a header at all; one with a space or newline can't, and
       // the run says so (it expires within the hour)
-      if (/[\s"]/.test(tok)) expect(deletes(r).length === 1 || r.out.includes("could not be revoked"), r.out).toBe(true);
-      else expect(deletes(r)).toHaveLength(1);
+      if (/\s/.test(tok)) {
+        expect(deletes(r)).toHaveLength(0);
+        expect(r.out).toContain("could not be revoked");
+        expect(r.out).toContain("thrown away, not used");
+      } else {
+        expect(deletes(r)).toHaveLength(1);
+        expect(r.out).toContain("revoked, not used");
+      }
     }
   });
 
