@@ -14,7 +14,7 @@ reads (app repo, brief, issue text) and everything it produces (files, exit text
 **High** = an agent reaches a key or login, pushes or posts around the gate, or a secret leaves the person's side;
 **Medium** = needs a second mistake; **Low** = fails closed only.
 
-## 0. Decision needed: how the agent is isolated on Windows (the person)
+## 0. Decided: Docker container (the person, decision card 2026-12-09); comparison kept below
 
 | Option | Boundary | Honest limits | Carries to 6e Linux server |
 |--------|----------|---------------|---------------------------|

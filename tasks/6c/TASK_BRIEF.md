@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | SPEC_READY |
+| State | IN_PROGRESS |
 | Owner role | devops-cicd (runner); qa-test (tests); security (threat model first) |
 | Branch | `feat/6c-runner` |
 | Worktree | `/home/claude/wt-6b` (agent machine) |
@@ -26,7 +26,7 @@ on a test repo with nothing of the framework in it.
   opens the PR and runs `gate-app.sh report`. This is stricter than 6b's plan (agents pushing with the push token):
   an agent that can't reach GitHub can't push around the gate, and the 6b live check showed the commit identity must
   be the runner's choice, not the agent's.
-- **The agent runs isolated from the person's files** (open, to be asked with the threat model): the App key
+- **The agent runs isolated from the person's files: Docker container** (the person, decision card 2026-12-09): the App key
   (`~/.gate-app`), `gh` login, SSH keys and the framework checkout must be out of the agent's reach. Default: a Docker
   container that sees only the scratch app copy and the task's brief; the framework's roles and skills are passed in
   as the prompt, not mounted. Without isolation, a prompt-injected agent on the person's PC could read the App key.
@@ -88,5 +88,6 @@ No. New scripts only. Rollback: revert the PR.
 
 ### orchestrator, 2026-12-09
 
-- Brief drafted after the 6b live check passed. Open for the person: the engine (card posted) and the isolation
-  method (asked with the threat model). Next: security writes the threat model, then the build.
+- Brief drafted after the 6b live check passed. The person chose the Claude Code CLI engine (swappable) and Docker
+  isolation (decision cards, 2026-12-09). Threat model: `specs/6c/threat-model.md`. Next: the build (State
+  IN_PROGRESS).
