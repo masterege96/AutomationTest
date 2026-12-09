@@ -1,5 +1,23 @@
 Result: APPROVE
 
+## Fix review (b5df869, branch fix/6b-report-lag)
+
+Date: 2026-12-09.
+
+### Findings
+
+- Correct: retries the list at 0, 0.5, 1, 2, 3 s (6.5 s total, matches the message); breaks on `newest >= posted.id`; `>` gives the old "newer" stop, `!==` after the loop gives the new "not listed" stop. Numeric id comparison, both sides validated by `isId`.
+- Tests prove it: `listLag = 2` drops the posted run from the first two reads and expects success (fails on origin/main with "id 0"); `listLag = 99` expects exit 1 with the new message and no "newer" claim (also fails on origin/main). The existing "newer run (id 999999)" R4 test still passes. Fixture lag decrements per list read (per page), which is fine for one-page lists.
+- Nits, non-blocking: the lag tests don't themselves assert token revocation after the wait (covered by the T5 tests); the "6.5 s" in the message is a literal that would drift if the wait list changes.
+
+### What I ran
+
+- `git diff origin/main..HEAD`; `npx vitest run tests/integration/gate-app-report.test.ts` (19/19) and `gate-app-token.test.ts` (25/25) via `scripts/db-lock.sh`; ran the two new tests against origin/main's gate-app.mjs: both fail, as they should.
+
+## Earlier reviews
+
+Result: APPROVE
+
 ## Fix review (c0a77e6, branch fix/6b-token-shape)
 
 Scope: `git diff cc603d4..c0a77e6`, which answers the review of cc603d4, and the whole `git diff origin/main..HEAD`
