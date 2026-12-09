@@ -412,4 +412,14 @@ single-repo mode with every argument kept; workspace-mode.test.ts W4.1 checks th
 passing commit still PASSes). pilot-history-gate.test.ts now pins the 9 marked lines by their text (one block rule
 kept). pilot-history-gate 29, workspace-mode 27, gate-check 87, gate-spoof 299 pass.
 
+### orchestrator, 2026-12-09 (6b live check, part 3)
+
+- On the person's Windows PC, `new-workspace.sh gatetest <owner>/gate-test ~/ws-gatetest` printed only "failed;
+  nothing left behind". Likely cause: the "repo is the new folder itself" check compared `git rev-parse
+  --show-toplevel` (Git for Windows prints `C:/...`) with Git Bash's `pwd -P` (`/c/...`), so it never matched.
+  Fix (branch `fix/6a-ws-windows`): the check asks git instead whether there is no way up to the top
+  (`--show-cdup` empty) and the git dir is `./.git`, with no path comparison. The ERR trap now names the failing line
+  so the next failure says where. Tests: "works where git prints a Windows path for the top folder" (fails on the old
+  script) and the existing "a failure after the folder exists" now checks the line number.
+
 ## Blocked (fill in only when BLOCKED)

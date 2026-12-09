@@ -126,6 +126,19 @@ describe("new-workspace.sh", () => {
     expect(git(other, "rev-list", "--all", "--count")).toBe("0"); // nothing committed there
   });
 
+  it("works where git prints a Windows path for the top folder (Git for Windows says C:/..., Git Bash's pwd /c/...)", () => {
+    const dir = tempDir("nws-");
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    writeFileSync(join(bin, "git"),
+      `#!/bin/sh\ncase " $* " in *" rev-parse --show-toplevel "*) echo "C:/Users/someone/ws-acme"; exit 0 ;; esac\nexec "${real}" "$@"\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    const r = run(dir, ["acme", "a/b"], { ...IDENT, PATH: `${bin}:${process.env.PATH ?? ""}` });
+    expect(r.code, r.out).toBe(0);
+    expect(git(join(dir, "ws-acme"), "rev-list", "--count", "main")).toBe("1");
+  });
+
   it("a failure after the folder exists leaves nothing behind (exit 1)", () => {
     const dir = tempDir("nws-");
     const bin = join(dir, "bin");
@@ -134,6 +147,7 @@ describe("new-workspace.sh", () => {
     chmodSync(join(bin, "tar"), 0o755);
     const r = run(join(dir), ["acme", "a/b"], { ...IDENT, PATH: `${bin}:${process.env.PATH ?? ""}` });
     expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/failed at line \d+; nothing left behind/);
     expect(existsSync(join(dir, "ws-acme"))).toBe(false);
   });
 
