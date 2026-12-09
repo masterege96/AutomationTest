@@ -313,3 +313,12 @@ gh pr merge "$PR" --merge
 Record: `report` ends `merge-gate success posted` (if it posts `failure` with "the default branch's protection doesn't
 require merge-gate from this App", departure 3 is real: tell the orchestrator), and the merge now succeeds. Afterwards
 delete the `gate-test` repo, `~/gate-test`, `~/ws-gatetest` and `~/summary.md` if you like.
+
+### orchestrator, 2026-12-09 (live check, part 1)
+
+- The person's first `gate-app.sh create` on Windows stopped with "line 64: OS: unbound variable" before the browser
+  opened. Cause: Windows exports `OS=Windows_NT`; the wrappers' allow-list loop `unset` every exported name it didn't
+  keep, which also removed the shell's own `OS` (and would have removed `KEY`, `KEY_SET` or `HERE` the same way).
+  Fix (branch `fix/6b-os-env`): both wrappers use `export -n` instead of `unset`, so the name stays out of node's
+  environment and the shell keeps its value. Test: "K5: exported names the wrappers also use (Windows exports
+  OS=Windows_NT) neither break them nor reach node" (fails on the old scripts with "unbound variable").

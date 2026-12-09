@@ -6,7 +6,7 @@ import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  APP_ID, deletes, fakeWindows, freshState, MARK, MY_SID, PEM_LINE, REPO, REPO_ID, repo, run, SECRET_MARKS, setup, tokenPosts, type Run, type State,
+  APP_ID, deletes, fakeWindows, freshState, MARK, MY_SID, PEM_LINE, REPO, REPO_ID, repo, ROOT, run, SECRET_MARKS, setup, tokenPosts, type Run, type State,
 } from "./gate-app-fixture";
 
 const TIMEOUT = 60_000;
@@ -173,6 +173,27 @@ describe.concurrent("gate-app.sh token push", { timeout: TIMEOUT }, () => {
     expect(seen).not.toMatch(/eyJ[A-Za-z0-9_-]{10,}/);
     expect(seen).not.toContain("ghs_");
     expect(seen).not.toContain("GATE_APP_KEY_FILE");
+  });
+
+  it("K5: exported names the wrappers also use (Windows exports OS=Windows_NT) neither break them nor reach node", async () => {
+    const fx = setup(freshState());
+    const log = join(fx.tmp, "k5b.log");
+    const wrap = join(fx.tmp, "wrap");
+    spawnSync("mkdir", [wrap]);
+    writeFileSync(join(wrap, "node"), `#!/usr/bin/env bash\n{ printf 'ARGV node'; printf ' %q' "$@"; printf '\\n'; env | sed 's/^/ENV /'; } >> '${log}'\nexec '${process.execPath}' "$@"\n`);
+    chmodSync(join(wrap, "node"), 0o755);
+    const clash = { OS: "Windows_NT", KEY: "planted-key", KEY_SET: "planted-set", HERE: "planted-here", REPO_RE: "planted-re" };
+    const r = await run(fx, "gate-app.sh", ["token", "push", REPO], { PATH: `${wrap}:${fx.bin}:${process.env.PATH}`, GATE_APP_KEY_FILE: fx.key, ...clash });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).not.toContain("unbound variable");
+    const seen = (await import("node:fs")).readFileSync(log, "utf8");
+    for (const k of Object.keys(clash)) expect(seen).not.toMatch(new RegExp(`^ENV ${k}=`, "m"));
+    for (const v of Object.values(clash)) expect(seen).not.toContain(v);
+    expect(seen).toMatch(/ARGV node .* --os posix /);
+    for (const script of ["gate-app.sh", "onboard-customer.sh"]) {
+      const src = readFileSync(join(ROOT, "scripts", script), "utf8");
+      expect(src, script).not.toMatch(/\bunset "\$v"/); // export -n keeps the shell's own value of a clashing name
+    }
   });
 
   it("K6: /app answering another id, another owner or an Organization owner -> exit 1, no token minted", async () => {
