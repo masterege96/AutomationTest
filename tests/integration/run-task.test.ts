@@ -3,14 +3,15 @@
 // docker runs a fake engine, the fake GitHub API answers, the real gate-check.sh and leak-check.mjs run
 // (run-task-fixture.ts). The isolation rows (I, C, E, P, S) are in run-task-isolation.test.ts.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { apiCalls, deletes, git, REPO, tokenPosts } from "./gate-app-fixture";
 import {
-  BRANCH, BRIEF, CLAUDE_TOKEN, dockerCalls, engineCalls, gitCalls, lastLine, metrics, remoteBranch, ready, runTask, rxSetup, scratchDirs, type Rx,
+  BRANCH, BRIEF, CLAUDE_TOKEN, dockerCalls, engineCalls, gitCalls, killWhen, lastLine, metrics, remoteBranch, ready, runTask, rxSetup, scratchDirs, type Rx,
 } from "./run-task-fixture";
-import { metricsProblem } from "../../scripts/lib/runner.mjs";
+import { metricsProblem, noRewrite, prTextProblem } from "../../scripts/lib/runner.mjs";
 
 const TIMEOUT = 180_000;
 const show = (rx: Rx, ref: string, p: string) => spawnSync("git", ["--git-dir", rx.wsBare, "show", `${ref}:${p}`], { encoding: "utf8" }).stdout;
@@ -45,9 +46,9 @@ describe.concurrent("run-task.sh: brief to PR", { timeout: TIMEOUT }, () => {
     // AC4, U2: neutral identity, fixed message, no trailer
     expect(bareLog(rx, "%an <%ae>|%cn <%ce>")).toBe("Task Runner <runner@noreply.invalid>|Task Runner <runner@noreply.invalid>");
     expect(bareLog(rx, "%B")).toBe("Task 3: add a feature");
-    // AC4, U5: the PR body is the brief's Why section and the task id, nothing else of the workspace
+    // AC4, U5: a brief without ## Summary gives a PR body of the title and the task id: its ## Why never leaves
     const pr = r.state.repos[REPO].pulls["1"] as Record<string, unknown>;
-    expect(pr).toMatchObject({ title: "Task 3: add a feature", body: "Add a small feature to the app.\n\nTask 3.\n", state: "open", head: { sha: head, ref: BRANCH }, base: { ref: "main" } });
+    expect(pr).toMatchObject({ title: "Task 3: add a feature", body: "Task 3: add a feature\n\nTask 3.\n", state: "open", head: { sha: head, ref: BRANCH }, base: { ref: "main" } });
     // AC5: gate files on the workspace's main, bound to the PR head (6a format), committed by the runner
     const sec = show(rx, "refs/heads/main", "specs/3/security-gate.md");
     expect(sec.split("\n").slice(0, 6)).toEqual(["Result: PASS", "App-Repo: owner/erp", "PR: 1", `Head: ${head}`, "Workspace: acme", ""]);
@@ -128,6 +129,34 @@ describe.concurrent("run-task.sh: brief to PR", { timeout: TIMEOUT }, () => {
     expect(gitCalls(r).filter((c) => c.git.includes("push")).flatMap((c) => c.git).filter((a) => /^(-f|--force.*|\+.*|--all|--tags|--mirror)$/.test(a))).toEqual([]);
   });
 
+  it("AC7: SIGTERM while the engine runs -> the container is removed, the lock released, a fail metrics record naming build, scratch kept, exit 143", async () => {
+    const rx = rxSetup();
+    const r = await runTask(rx, {}, { build: { sleep: 60 } }, undefined, killWhen(rx.log, '"engine":"build"'));
+    expect(r.code, r.out).toBe(143);
+    expect(lastLine(r)).toBe("run-task: build: stopped by SIGTERM");
+    const id = dockerCalls(r).find((d) => d[0] === "start")![2];
+    expect(dockerCalls(r)).toContainEqual(["rm", "-f", id]);
+    expect(readdirSync(join(rx.runnerDir, "locks"))).toEqual([]);
+    expect(metrics(rx)).toHaveLength(1);
+    expect(metrics(rx)[0]).toMatchObject({ result: "fail", failed_step: "build" });
+    expect(metricsProblem(metrics(rx)[0])).toBe("");
+    expect(scratchDirs(rx)).toHaveLength(1);
+    expect(pushed(rx)).toBe(false);
+  });
+
+  it("AC7, U4: SIGTERM while the push token is live -> the token is revoked before the runner exits", async () => {
+    const rx = rxSetup();
+    const r = await runTask(rx, { GATE_TEST_PUSH_SLEEP: "2" }, {}, undefined, killWhen(rx.log, '"tokEnv":true'));
+    expect(r.code, r.out).toBe(143);
+    expect(lastLine(r)).toMatch(/^run-task: (push|pr): stopped by SIGTERM/);
+    expect(tokenPosts(r)).toHaveLength(1);
+    expect(deletes(r)).toHaveLength(1);
+    expect(Object.values(r.state.tokens).every((t) => t.revoked)).toBe(true);
+    expect(readdirSync(join(rx.runnerDir, "locks"))).toEqual([]);
+    expect(metrics(rx)).toHaveLength(1);
+    expect(r.state.checkRuns.filter((c) => c.conclusion === "success")).toEqual([]);
+  });
+
   it("section 10: the PR call fails (HTTP 500) -> one line at pr, the push token still revoked, scratch kept", async () => {
     const rx = rxSetup(ready((s) => { s.routes["POST /repos/owner/erp/pulls"] = { status: 500, body: {} }; }));
     const r = await runTask(rx);
@@ -181,12 +210,45 @@ describe.concurrent("run-task.sh: the push path (U1-U5)", { timeout: TIMEOUT }, 
     expect(tokenPosts(r)).toEqual([]);
   });
 
-  it("U2: GIT_AUTHOR_*/GIT_COMMITTER_* in the person's environment are ignored: the commit is the neutral identity", async () => {
+  it("U2: GIT_AUTHOR_*/GIT_COMMITTER_* in the environment and author.*/committer.* in the person's git config are ignored: both commits are the neutral identity", async () => {
     const rx = rxSetup();
+    appendFileSync(join(rx.home, ".gitconfig"), "[author]\n\tname = Author Person\n\temail = author@example.com\n[committer]\n\tname = Committer Person\n\temail = committer@example.com\n");
     const r = await runTask(rx, { GIT_AUTHOR_NAME: "Person", GIT_AUTHOR_EMAIL: "person@example.com", GIT_COMMITTER_EMAIL: "person@example.com" });
     expect(r.code, r.out).toBe(0);
     expect(bareLog(rx, "%an %ae %cn %ce")).toBe("Task Runner runner@noreply.invalid Task Runner runner@noreply.invalid");
     expect(bareLog(rx, "%B")).not.toMatch(/Co-Authored-By|Claude|Signed-off-by/i);
+    expect(spawnSync("git", ["--git-dir", rx.wsBare, "log", "-1", "--format=%an %ae %cn %ce", "main"], { encoding: "utf8" }).stdout.trim())
+      .toBe("Task Runner runner@noreply.invalid Task Runner runner@noreply.invalid");
+  });
+
+  it("network git calls (clone, ls-remote, fetch, push) keep the system gitconfig (Git for Windows' credential manager); local ones ignore it", async () => {
+    const rx = rxSetup();
+    const r = await runTask(rx);
+    expect(r.code, r.out).toBe(0);
+    const calls = gitCalls(r);
+    const net = calls.filter((c) => c.git.some((a) => ["clone", "ls-remote", "fetch", "push"].includes(a)));
+    expect(new Set(net.map((c) => c.git.find((a) => ["clone", "ls-remote", "fetch", "push"].includes(a)))))
+      .toEqual(new Set(["clone", "ls-remote", "fetch", "push"]));
+    for (const c of net) expect(c.nosys, c.git.join(" ")).toBeNull();
+    const local = calls.filter((c) => c.git.includes("commit-tree"));
+    expect(local).toHaveLength(2); // the app commit and the gate-files commit
+    for (const c of local) expect(c.nosys).toBe("1");
+  });
+
+  it("L-3: the runner's identity rewrite beats a person's insteadOf/pushInsteadOf prefix rules for the push URL", () => {
+    const home = mkdtempSync(join(tmpdir(), "rt-rewrite-"));
+    try {
+      writeFileSync(join(home, ".gitconfig"), '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n[url "file:///elsewhere/"]\n\tpushInsteadOf = https://github.com/owner/\n');
+      git(home, "init", "-q", "r");
+      const url = "https://github.com/owner/erp.git";
+      git(join(home, "r"), "remote", "add", "origin", url);
+      const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(home, ".gitconfig") };
+      const get = (pre: string[], args: string[]) => spawnSync("git", ["-C", join(home, "r"), ...pre, ...args], { encoding: "utf8", env }).stdout.trim();
+      expect(get([], ["remote", "get-url", "--push", "origin"])).toBe("file:///elsewhere/erp.git"); // the rules do apply without it
+      expect(get([], ["ls-remote", "--get-url", url])).toBe("git@github.com:owner/erp.git");
+      expect(get(noRewrite(url), ["remote", "get-url", "--push", "origin"])).toBe(url);
+      expect(get(noRewrite(url), ["ls-remote", "--get-url", url])).toBe(url);
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
   it("U3: the task branch on GitHub moves while the engine works -> FAIL before any token, no force push", async () => {
@@ -201,12 +263,13 @@ describe.concurrent("run-task.sh: the push path (U1-U5)", { timeout: TIMEOUT }, 
     expect(remoteBranch(rx)).toBe(other);
   });
 
-  it("U3: the pre-push hook runs the leak check on exactly the pushed ref (a moved local ref is refused by it)", async () => {
+  it("U3, L-3: the checked SHA is pushed by exact refspec to the exact GitHub URL, insteadOf rewrites pinned; the pre-push hook runs the leak check on it", async () => {
     const rx = rxSetup();
     const r = await runTask(rx);
     expect(r.code, r.out).toBe(0);
     const push = gitCalls(r).find((c) => c.git.includes("push") && c.git.some((a) => a.startsWith("credential.helper=!")))!;
-    expect(push.git.slice(-2)).toEqual(["origin", `refs/heads/${BRANCH}:refs/heads/${BRANCH}`]);
+    expect(push.git.slice(-2)).toEqual(["https://github.com/owner/erp.git", `${remoteBranch(rx)}:refs/heads/${BRANCH}`]);
+    expect(push.git).toEqual(expect.arrayContaining(noRewrite("https://github.com/owner/erp.git")));
     expect(push.git.filter((a) => a.startsWith("core.hooksPath=")).pop()).toMatch(/\/hooks$/);
     expect(push.git).not.toContain("--no-verify");
   });
@@ -233,8 +296,40 @@ describe.concurrent("run-task.sh: the push path (U1-U5)", { timeout: TIMEOUT }, 
     expect(r.state.tokens[tokens[0]].revoked).toBe(true);
   });
 
-  it("U5: the brief's Why holds a deny.txt value -> leak check FAIL on the PR text before any token", async () => {
-    await refusedBeforeToken({}, "leak check FAILED", { brief: BRIEF({ why: "For ZqCustomerSecretValue's shop." }) });
+  it("U5: the brief's Summary is the PR body; a deny.txt value in it -> leak check FAIL on the PR text before any token; ## Why is never sent", async () => {
+    await refusedBeforeToken({}, "leak check FAILED", { brief: BRIEF({ summary: "For ZqCustomerSecretValue's shop." }) });
+    const rx = rxSetup(ready(), { brief: BRIEF({ why: "Internal: see PLAN.md and ZqCustomerSecretValue.", summary: "Adds a small feature." }) });
+    const r = await runTask(rx);
+    expect(r.code, r.out).toBe(0);
+    expect((r.state.repos[REPO].pulls["1"] as { body: string }).body).toBe("Adds a small feature.\n\nTask 3.\n");
+    const wx = rxSetup(ready(), { brief: BRIEF({ why: "For ZqCustomerSecretValue's shop, see specs/3/x.md." }) }); // no Summary: the title only
+    const w = await runTask(wx);
+    expect(w.code, w.out).toBe(0);
+    expect((w.state.repos[REPO].pulls["1"] as { body: string }).body).toBe("Task 3: add a feature\n\nTask 3.\n");
+  });
+
+  it("U5: a Summary or title naming a workspace path (specs/6c/x.md, tasks/3/), the workspace's name or its folder -> FAIL at workspace, before any clone of the app", async () => {
+    const cases: [(rx: Rx) => Parameters<typeof BRIEF>[0], string][] = [
+      [() => ({ summary: "Details in specs/6c/x.md." }), "a workspace path"],
+      [() => ({ summary: "See tasks/3/TASK_BRIEF.md" }), "a workspace path"],
+      [() => ({ summary: "As agreed in ws-acme." }), "the workspace's repository name"],
+      [(rx) => ({ summary: `Notes are in ${rx.ws}/notes.` }), "the workspace's folder on this computer"],
+      [() => ({ title: "Task 3: per deny.txt" }), "a workspace file name"],
+    ];
+    for (const [brief, want] of cases) {
+      const rx = rxSetup();
+      writeFileSync(join(rx.ws, "tasks", "3", "TASK_BRIEF.md"), BRIEF(brief(rx)));
+      git(rx.ws, "commit", "-q", "-am", "brief");
+      git(rx.ws, "push", "-q", "origin", "HEAD:refs/heads/main");
+      const r = await runTask(rx);
+      expect(r.code, r.out).toBe(1);
+      expect(lastLine(r)).toMatch(/^run-task: workspace: the PR text \(the brief's title or ## Summary\) names /);
+      expect(lastLine(r)).toContain(want);
+      expect(gitCalls(r).filter((c) => c.git.includes("clone") && c.git.includes("https://github.com/owner/erp.git"))).toEqual([]);
+      expect(tokenPosts(r)).toEqual([]);
+    }
+    expect(prTextProblem("Adds a CSV export of invoices (src/export.ts).", { paths: ["/home/p/ws-acme"], name: "ws-acme" })).toBe("");
+    expect(prTextProblem("in C:\\Users\\P\\ws-acme\\x", { paths: ["C:/Users/p/ws-acme"] })).toBe("the workspace's folder on this computer");
   });
 });
 

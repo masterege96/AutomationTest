@@ -3,12 +3,15 @@
 //   - the sample framework also holds the runner (run-task.sh, lib/runner.mjs, lib/engine/**), leak-check.mjs, the real
 //     gate-check.sh and workspace.sh (report runs them; gh is the fake), the template checks and three role files;
 //   - remote/erp.git (bare) is "https://github.com/owner/erp.git" through url.insteadOf in the temp HOME's .gitconfig,
-//     and the fake API reads PR heads from it; remote/ws.git is the workspace's origin; ws/ is the person's checkout
+//     and the fake API reads PR heads from it; remote/ws-acme.git is the workspace's origin; ws/ is the person's checkout
 //     with a brief tasks/3/TASK_BRIEF.md and deny.txt;
-//   - bin/docker (FAKE_DOCKER) logs every argv, answers version/inspect/network, keeps `create`'s argv and on
-//     `start -a` runs the fake engine (FAKE_ENGINE) with the --mount sources as WORK, IN and SECRET; `kill` stops it;
-//   - bin/gitleaks exits GATE_TEST_GITLEAKS (default 0); bin/git logs push/clone/ls-remote argv (and whether the push
-//     token variable was set), then runs the real git.
+//   - bin/docker (FAKE_DOCKER) logs every argv, answers version (GATE_TEST_DOCKER_VERSION "<engine>|<platform>"),
+//     ps (docker/ps.txt), inspect and network, keeps `create`'s argv and on `start -a` runs the fake engine
+//     (FAKE_ENGINE) with the --mount sources as WORK, IN and SECRET; `kill` and `rm` stop it; GATE_TEST_DOCKER names a
+//     fault (down, network-open, proxy-down, extra-mount, swap-mount, inspect-env|user|image|nnp|pid|ipc|userns);
+//   - bin/gitleaks exits GATE_TEST_GITLEAKS (default 0); bin/git logs push/clone/ls-remote/fetch/commit-tree argv
+//     (whether the push token variable and GIT_CONFIG_NOSYSTEM were set; a push with the token sleeps
+//     GATE_TEST_PUSH_SLEEP seconds first), then runs the real git.
 // GATE_TEST_PLAN (JSON, per step build|security|review) tells the fake engine what to do: write {path: text},
 // symlink {path: target}, fifo [path], hardlink {new: existing}, rm [path], sleep <s>, cost <number or raw JSON text>,
 // result <text>, stdout <raw>, exit <code>, exec [argv] (a host command, to move things under the runner's feet). Marker values stand in for every secret (CLAUDE_TOKEN).
@@ -32,7 +35,8 @@ fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify({ docker: argv }) + 
 const mode = process.env.GATE_TEST_DOCKER || "";
 const out = (s) => process.stdout.write(s + "\n");
 const a0 = argv[0], a1 = argv[1];
-if (a0 === "version") { if (mode === "down") { process.stderr.write("Cannot connect to the Docker daemon\n"); process.exit(1); } out("27.3.1"); process.exit(0); }
+if (a0 === "version") { if (mode === "down") { process.stderr.write("Cannot connect to the Docker daemon\n"); process.exit(1); } out(process.env.GATE_TEST_DOCKER_VERSION || "27.3.1|Docker Engine - Community"); process.exit(0); }
+if (a0 === "ps") { try { process.stdout.write(fs.readFileSync(path.join(D, "ps.txt"), "utf8")); } catch {} process.exit(0); }
 if (a0 === "image" && a1 === "inspect") { const n = argv[argv.length - 1]; out(n.startsWith("sha256:") ? n : process.env.GATE_TEST_IMAGE); process.exit(0); }
 if (a0 === "network" && a1 === "inspect") {
   if (argv[2] !== "--format" && !fs.existsSync(path.join(D, "net"))) process.exit(1); // setup: not made yet
@@ -41,7 +45,7 @@ if (a0 === "network" && a1 === "inspect") {
 if (a0 === "network" && a1 === "create") { fs.writeFileSync(path.join(D, "net"), ""); process.exit(0); }
 if (a0 === "container" && a1 === "inspect" && argv[2] === "--format") { out(mode === "proxy-down" ? "false" : "true"); process.exit(0); }
 const parse = (av) => {
-  const c = { mounts: [], env: [], capDrop: [], net: "", ro: false, priv: false };
+  const c = { mounts: [], env: [], capDrop: [], secOpt: [], net: "", ro: false, priv: false, user: "", image: "" };
   for (let i = 1; i < av.length; i++) {
     const x = av[i];
     if (x === "--mount") { const o = Object.fromEntries(av[++i].split(",").map((kv) => { const j = kv.indexOf("="); return j < 0 ? [kv, true] : [kv.slice(0, j), kv.slice(j + 1)]; }));
@@ -51,6 +55,9 @@ const parse = (av) => {
     else if (x === "--cap-drop") c.capDrop.push(av[++i]);
     else if (x === "--read-only") c.ro = true;
     else if (x === "--privileged") c.priv = true;
+    else if (x === "--user") c.user = av[++i];
+    else if (x === "--security-opt") c.secOpt.push(av[++i]);
+    else if (/^sha256:/.test(x) && !c.image) c.image = x;
   }
   return c;
 };
@@ -63,8 +70,17 @@ if (a0 === "container" && a1 === "inspect") {
   const av = JSON.parse(fs.readFileSync(path.join(D, argv[2] + ".json"), "utf8"));
   const c = parse(av);
   if (mode === "extra-mount") c.mounts.push({ Type: "bind", Source: process.env.HOME, Destination: "/host", RW: true });
+  if (mode === "swap-mount") c.mounts.find((m) => m.Destination === "/work").Source = process.env.HOME; // same count, another source
   if (mode === "inspect-env") c.env.push("GH_TOKEN=ghs_x");
-  out(JSON.stringify([{ Id: argv[2], Mounts: c.mounts, HostConfig: { Privileged: c.priv, NetworkMode: c.net, ReadonlyRootfs: c.ro, CapDrop: c.capDrop, CapAdd: null, Devices: [] }, Config: { Env: ["PATH=/usr/bin", ...c.env] } }]));
+  const hc = { Privileged: c.priv, NetworkMode: c.net, ReadonlyRootfs: c.ro, CapDrop: c.capDrop, CapAdd: null, Devices: [], SecurityOpt: c.secOpt, PidMode: "", IpcMode: "private", UsernsMode: "" };
+  let user = c.user, image = c.image;
+  if (mode === "inspect-user") user = "0:0";
+  if (mode === "inspect-image") image = "sha256:" + "f".repeat(64);
+  if (mode === "inspect-nnp") hc.SecurityOpt = [];
+  if (mode === "inspect-pid") hc.PidMode = "host";
+  if (mode === "inspect-ipc") hc.IpcMode = "container:abc";
+  if (mode === "inspect-userns") hc.UsernsMode = "host";
+  out(JSON.stringify([{ Id: argv[2], Image: image, Mounts: c.mounts, HostConfig: hc, Config: { User: user, Image: c.image, Env: ["PATH=/usr/bin", ...c.env] } }]));
   process.exit(0);
 }
 if (a0 === "start") {
@@ -80,7 +96,7 @@ if (a0 === "start") {
   return;
 }
 if (a0 === "kill") { try { process.kill(Number(fs.readFileSync(path.join(D, argv[1] + ".pid"), "utf8")), "SIGKILL"); } catch {} process.exit(0); }
-if (a0 === "rm") process.exit(0);
+if (a0 === "rm") { try { process.kill(Number(fs.readFileSync(path.join(D, argv[argv.length - 1] + ".pid"), "utf8")), "SIGKILL"); } catch {} process.exit(0); }
 if (["build", "run", "network"].includes(a0)) { if (a0 === "build") out("sha256:" + "e".repeat(64)); process.exit(0); }
 process.stderr.write("fake docker: unknown " + a0 + "\n"); process.exit(3);
 `;
@@ -116,13 +132,14 @@ exit "\${GATE_TEST_GITLEAKS:-0}"
 const fakeGit = (real: string) => String.raw`#!/usr/bin/env node
 const fs = require("fs"), cp = require("child_process");
 const argv = process.argv.slice(2);
-if (argv.some((a) => a === "push" || a === "clone" || a === "ls-remote") && process.env.GATE_TEST_LOG)
-  fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify({ git: argv, tokEnv: !!process.env.GATE_RUNNER_PUSH_TOKEN }) + "\n");
+if (argv.some((a) => ["push", "clone", "ls-remote", "fetch", "commit-tree"].includes(a)) && process.env.GATE_TEST_LOG)
+  fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify({ git: argv, tokEnv: !!process.env.GATE_RUNNER_PUSH_TOKEN, nosys: process.env.GIT_CONFIG_NOSYSTEM ?? null }) + "\n");
+if (argv.includes("push") && process.env.GATE_RUNNER_PUSH_TOKEN && process.env.GATE_TEST_PUSH_SLEEP) cp.execFileSync("sleep", [process.env.GATE_TEST_PUSH_SLEEP]);
 const r = cp.spawnSync(${JSON.stringify(real)}, argv, { stdio: "inherit" });
 process.exit(r.status === null ? 1 : r.status);
 `;
 
-export const BRIEF = (o: { allowed?: string; branch?: string; title?: string; why?: string } = {}) => `# ${o.title ?? "Task 3: add a feature"}
+export const BRIEF = (o: { allowed?: string; branch?: string; title?: string; why?: string; summary?: string } = {}) => `# ${o.title ?? "Task 3: add a feature"}
 
 | Field | Value |
 |-------|-------|
@@ -132,7 +149,7 @@ ${o.branch === "" ? "" : `| Branch | \`${o.branch ?? BRANCH}\` |\n`}| Owner role
 ## Why
 
 ${o.why ?? "Add a small feature to the app."}
-
+${o.summary === undefined ? "" : `\n## Summary\n\n${o.summary}\n`}
 ## Scope
 
 **Allowed paths**
@@ -178,13 +195,13 @@ export function rxSetup(state: State = ready(), o: RxOpts = {}): Rx {
   const st = JSON.parse(readFileSync(fx.stateFile, "utf8")) as State;
   st.bare = bare;
   writeFileSync(fx.stateFile, JSON.stringify(st));
-  writeFileSync(join(fx.home, ".gitconfig"), `[url "file://${bare}"]\n\tinsteadOf = https://github.com/owner/erp.git\n[user]\n\tname = Person\n\temail = person@example.com\n`);
-  // the workspace: the person's checkout with origin remote/ws.git
+  writeFileSync(join(fx.home, ".gitconfig"), `[url "file://${bare}"]\n\tinsteadOf = https://github.com/owner/erp.git\n\tpushInsteadOf = https://github.com/owner/erp.git\n[user]\n\tname = Person\n\temail = person@example.com\n`);
+  // the workspace: the person's checkout with origin remote/ws-acme.git
   writeFileSync(join(fx.ws, "deny.txt"), o.deny ?? "# deny list\ndeny zqcustomersecretvalue\n");
   mkdirSync(join(fx.ws, "tasks", "3"), { recursive: true });
   writeFileSync(join(fx.ws, "tasks", "3", "TASK_BRIEF.md"), o.brief ?? BRIEF());
   git(fx.ws, "add", "-A"); git(fx.ws, "commit", "-q", "-m", "brief");
-  const wsBare = join(remote, "ws.git");
+  const wsBare = join(remote, "ws-acme.git");
   git(fx.tmp, "clone", "-q", "--bare", fx.ws, wsBare);
   git(fx.ws, "remote", "add", "origin", wsBare);
   git(fx.ws, "fetch", "-q", "origin");
@@ -205,14 +222,18 @@ export function rxSetup(state: State = ready(), o: RxOpts = {}): Rx {
   return { ...fx, remote, bare, wsBare, runnerDir, tokenFile, dockerDir, engine };
 }
 export type Plan = Record<string, Record<string, unknown>>;
-export function runTask(rx: Rx, extra: Record<string, string | undefined> = {}, plan: Plan = {}, args?: string[]): Promise<Run> {
+export function runTask(rx: Rx, extra: Record<string, string | undefined> = {}, plan: Plan = {}, args?: string[], wrap?: (cmd: string[]) => string[]): Promise<Run> {
   return run(rx, "run-task.sh", args ?? ["--workspace", rx.ws, "--task", "3"], {
     GATE_TEST_DOCKER_DIR: rx.dockerDir, GATE_TEST_ENGINE: rx.engine, GATE_TEST_IMAGE: IMAGE, GATE_TEST_PLAN: JSON.stringify(plan), ...extra,
-  }, undefined, 180_000);
+  }, wrap, 180_000);
 }
+// killWhen: a wrap for runTask that sends <signal> to the runner (run-task.sh execs node) once the log holds <text>
+export const killWhen = (log: string, text: string, signal = "TERM") => (cmd: string[]) => ["bash", "-c",
+  'L=$1 K=$2 S=$3; shift 3; set -m; "$@" & p=$!; exec 2>/dev/null; for i in $(seq 1 900); do grep -qF -- "$K" "$L" && break; sleep 0.1; done; kill -"$S" "$p"; wait "$p"',
+  "kill-when", log, text, signal, ...cmd];
 export const dockerCalls = (r: Run) => r.calls.filter((c) => (c as { docker?: string[] }).docker).map((c) => (c as { docker: string[] }).docker);
 export const engineCalls = (r: Run) => r.calls.filter((c) => (c as { engine?: string }).engine) as unknown as { engine: string; workRw: string; secretOk: boolean; env: string[] }[];
-export const gitCalls = (r: Run) => r.calls.filter((c) => (c as { git?: string[] }).git) as unknown as { git: string[]; tokEnv: boolean }[];
+export const gitCalls = (r: Run) => r.calls.filter((c) => (c as { git?: string[] }).git) as unknown as { git: string[]; tokEnv: boolean; nosys: string | null }[];
 export const remoteBranch = (rx: Rx) => spawnSync("git", ["--git-dir", rx.bare, "rev-parse", "-q", "--verify", `refs/heads/${BRANCH}`], { encoding: "utf8" }).stdout.trim();
 export const lastLine = (r: Run) => r.stderr.trim().split("\n").pop() ?? "";
 export function metrics(rx: Rx): Record<string, unknown>[] {

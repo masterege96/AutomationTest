@@ -5,8 +5,9 @@
 //
 // One run, in order (each step's name is what a failure line says: "run-task: <step>: <why>"):
 //   preflight   settings, the engine adapter (isolated=docker, I4/E4), the Claude token file (C1), the scratch root
-//               (S1), Docker, the image (by id, E2), the internal network and its egress proxy (I5), the framework
-//               checkout (clean origin/main, as report needs), a lock per customer (S3)
+//               (S1), Docker (a version with the CVE-2024-29018 fix, M-1), the image (by id, E2), the internal network
+//               and its egress proxy (I5), the framework checkout (clean origin/main, as report needs), a lock per
+//               customer (S3; a killed run's lock and containers are removed)
 //   workspace   a fresh clone of the workspace's origin (the person's checkout is only read for its origin and
 //               WORKSPACE); brief (tasks/<id>/TASK_BRIEF.md, regular file on main) and deny.txt read as data (P4)
 //   clone       a --no-checkout clone of https://github.com/<app>.git; the task branch is resumed if it is on GitHub
@@ -20,7 +21,8 @@
 //   checks      every commit of <merge-base>..<head>: paths, modes 120000/160000, merges (U1); leak-check.mjs with
 //               the PR text and the workspace's deny list; gitleaks with the framework's config
 //   push        a push token from `gate-app.sh token push` (only now, U4), given to git by a credential helper that
-//               reads it from one process's environment; one exact branch, pre-push leak check (U3)
+//               reads it from one process's environment; the checked SHA to one exact branch at the exact URL,
+//               pre-push leak check (U3)
 //   pr          opened (or found, on a rerun) through the API with the push token, then the token is revoked
 //   security, review   engine steps on a read-only copy of the PR head; the verdict is parsed by a fixed pattern
 //               and the runner writes the gate file with its own header (G1, G2)
@@ -123,14 +125,26 @@ const DEVNULL = WIN ? "NUL" : "/dev/null";
 const SAFE_GIT = ["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${DEVNULL}`, "-c", `core.attributesFile=${DEVNULL}`,
   "-c", "diff.external=", "-c", "core.untrackedCache=false", "-c", "protocol.ext.allow=never", "-c", "submodule.recurse=false",
   "-c", "core.autocrlf=false", "-c", "core.symlinks=false", "--no-replace-objects"];
-function gitEnv(extra = {}) {
+// gitEnv: local git calls ignore the system gitconfig (GIT_CONFIG_NOSYSTEM). Network calls (net: clone, ls-remote,
+// fetch, push) keep it: Git for Windows puts the person's login (credential.helper=manager) and its TLS settings
+// (http.sslBackend, http.sslCAInfo) there, and a private workspace or app can't be cloned without them. That is the
+// person's own machine config, never a file an agent wrote: the agent's folder is never a git repository to the
+// runner, and SAFE_GIT's -c values override the risky keys on every call.
+function gitEnv(extra = {}, net = false) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k]; // U2: GIT_AUTHOR_*, GIT_DIR and the like are never used
-  return { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", ...extra };
+  return { ...env, ...(net ? {} : { GIT_CONFIG_NOSYSTEM: "1" }), GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", ...extra };
 }
-function git(dir, args, { input, env, pre = [], max = 1 << 30 } = {}) {
+// U2: the runner's identity wins over user.*, author.* and committer.* in the person's config (git 2.22+)
+export const IDENTITY = ["-c", `user.name=${NEUTRAL.name}`, "-c", `user.email=${NEUTRAL.email}`, "-c", `author.name=${NEUTRAL.name}`, "-c", `author.email=${NEUTRAL.email}`,
+  "-c", `committer.name=${NEUTRAL.name}`, "-c", `committer.email=${NEUTRAL.email}`, "-c", "commit.gpgSign=false"];
+// L-3: git rewrites a URL by the LONGEST matching url.<base>.insteadOf / pushInsteadOf. An identity rewrite of the
+// whole URL is the longest any prefix rule can be, so a person's `url."git@github.com:".insteadOf=https://github.com/`
+// can't send the App-token push over their own SSH login.
+export const noRewrite = (url) => ["-c", `url.${url}.insteadOf=${url}`, "-c", `url.${url}.pushInsteadOf=${url}`];
+function git(dir, args, { input, env, pre = [], max = 1 << 30, net = false } = {}) {
   const r = spawnSync("git", [...(dir ? ["-C", dir] : []), ...SAFE_GIT, ...pre, ...args], {
-    input: input ?? "", env: gitEnv(env), maxBuffer: max, windowsHide: true,
+    input: input ?? "", env: gitEnv(env, net), maxBuffer: max, windowsHide: true,
   });
   if (r.error) stop(r.error.code === "ENOENT" ? "git is not installed" : `git could not run (${esc(r.error.code)})`);
   return { status: r.status, out: r.stdout, err: r.stderr ? r.stderr.toString("utf8") : "" };
@@ -232,15 +246,23 @@ function tokenAclProblem(file, os) {
   if (typeof process.getuid === "function" && st.uid !== process.getuid()) return "it belongs to another user";
   return "";
 }
-function tokenFile(o) {
+function tokenFile(o, clean = false) {
   const place = tokenPlace(o);
   const bad = tokenAclProblem(place.file, o.os);
   if (bad === "missing") stop(`no Claude token file at ${place.file}`, 1);
   if (bad) stop(`the Claude token file: ${bad}; it must be readable by you only (run: bash scripts/run-task.sh setup)`);
   const st = fs.statSync(place.file);
   if (st.size > 4096) stop("the Claude token file is larger than a token");
-  const tok = fs.readFileSync(place.file, "utf8").trim();
+  const raw = fs.readFileSync(place.file, "utf8");
+  const tok = raw.replace(/^\uFEFF/, "").trim();
   if (!CLAUDE_TOKEN_RE.test(tok)) stop("the Claude token file doesn't hold one token from `claude setup-token` (sk-ant-...)");
+  // the engine's entrypoint reads the file as it is: a UTF-8 byte-order mark (Notepad), a CR or spaces would become
+  // part of the token there and fail with an unclear login error
+  if (raw !== tok && raw !== `${tok}\n`) {
+    if (!clean) stop("the Claude token file has a byte-order mark (Notepad's UTF-8), a CR (Windows line end) or spaces around the token: run bash scripts/run-task.sh setup to clean it");
+    fs.writeFileSync(place.file, `${tok}\n`);
+    say("run-task: setup: the Claude token file had a byte-order mark, a CR or spaces around the token: rewritten as the token and one line end");
+  }
   HIDE.push(tok);
   return { ...place, tok };
 }
@@ -296,9 +318,40 @@ function docker(args, { soft = false, timeout = 600_000 } = {}) {
 function dockerReady() {
   const h = process.env.DOCKER_HOST || "";
   if (/^tcp:/i.test(h) && process.env.DOCKER_TLS_VERIFY !== "1") stop("DOCKER_HOST is a tcp:// daemon without TLS: anyone on the network could run containers there; use the local socket or pipe", 2);
-  const r = docker(["version", "--format", "{{.Server.Version}}"], { soft: true, timeout: 60_000 });
-  if (r.status !== 0 || !/^[0-9][0-9A-Za-z.+~-]{0,40}$/.test(r.stdout.trim())) stop("Docker needed: the Docker daemon doesn't answer (start Docker Desktop, or the docker service)");
-  return r.stdout.trim();
+  const r = docker(["version", "--format", "{{.Server.Version}}|{{.Server.Platform.Name}}"], { soft: true, timeout: 60_000 });
+  const [ver, platform = ""] = r.status === 0 ? r.stdout.trim().split("|") : [""];
+  if (!/^[0-9][0-9A-Za-z.+~-]{0,40}$/.test(ver || "")) stop("Docker needed: the Docker daemon doesn't answer (start Docker Desktop, or the docker service)");
+  const bad = dockerVersionProblem(ver, platform);
+  if (bad) stop(`${bad}: update Docker (an older one lets a container on an --internal network send DNS queries out, CVE-2024-29018)`);
+  return ver;
+}
+// M-1 (CVE-2024-29018): Docker Engine 26.0.0+, 25.0.4+ or 23.0.11+ on those lines; Docker Desktop 4.28+
+export function dockerVersionProblem(ver, platform = "") {
+  const num = (s) => { const m = /^([0-9]+)\.([0-9]+)(?:\.([0-9]+))?/.exec(s || ""); return m ? [Number(m[1]), Number(m[2]), Number(m[3] || 0)] : null; };
+  const atLeast = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i]; return true; };
+  const desk = /Docker Desktop\s+([0-9][0-9.]*)/i.exec(platform || "");
+  if (desk) {
+    const d = num(desk[1]);
+    return d && atLeast(d, [4, 28, 0]) ? "" : `Docker Desktop ${desk[1]} is older than 4.28`;
+  }
+  const v = num(ver);
+  if (!v) return `the Docker Engine version (${esc(String(ver).slice(0, 40))}) can't be read`;
+  const ok = atLeast(v, [26, 0, 0]) || (v[0] === 25 && atLeast(v, [25, 0, 4])) || (v[0] === 23 && atLeast(v, [23, 0, 11]));
+  return ok ? "" : `Docker Engine ${v.join(".")} is older than 26.0.0 (or 25.0.4, 23.0.11)`;
+}
+// leftover containers of runs that were killed (Ctrl+C in Git Bash ends node without cleanup): each container carries
+// the runner's PID; one whose runner is gone is removed. Another customer's live run keeps its own.
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+function removeLeftovers() {
+  const r = docker(["ps", "-a", "--filter", "label=gate-runner.pid", "--format", '{{.ID}} {{.Label "gate-runner.pid"}}'], { soft: true, timeout: 60_000 });
+  if (r.status !== 0) return;
+  for (const l of r.stdout.split(/\r?\n/)) {
+    const m = /^([0-9a-f]{12,64}) ([0-9]{1,10})$/.exec(l.trim());
+    if (m && Number(m[2]) !== process.pid && !pidAlive(Number(m[2]))) {
+      docker(["rm", "-f", m[1]], { soft: true, timeout: 60_000 });
+      say(`run-task: preflight: removed container ${m[1].slice(0, 12)} left by a stopped run (pid ${m[2]})`);
+    }
+  }
 }
 // the image and network record written by `setup` next to the token file (E2: an image id, never a tag)
 function engineRecord(dir) {
@@ -323,7 +376,7 @@ function dockerChecks(rec) {
 
 // I1: every mount source is the run's own folder (or the token file), never a home, secrets folder, the framework,
 // a workspace, a drive root or the Docker socket; no comma or quote (Docker's --mount syntax)
-function checkMounts(ctx, mounts) {
+export function checkMounts(ctx, mounts) {
   const home = realOf(hostPath(process.env.HOME || "") || "/nonexistent");
   const want = ["/work", "/in", "/run/secrets/claude"];
   if (mounts.length !== 3 || mounts.some((m, i) => m.dst !== want[i])) stop("internal: the mount list is not the fixed one", 2);
@@ -361,6 +414,13 @@ function inspectProblem(ctx, j, mounts) {
   if (!Array.isArray(j) || j.length !== 1 || !j[0] || typeof j[0] !== "object") return "docker inspect's answer can't be read";
   const c = j[0], hc = c.HostConfig || {}, cfg = c.Config || {};
   if (hc.Privileged !== false) return "the container is privileged";
+  if (cfg.User !== ctx.user) return "the container's user is not the one asked for";
+  if (c.Image !== ctx.rec.image) return "the container's image is not the recorded image id";
+  if (!Array.isArray(hc.SecurityOpt) || !hc.SecurityOpt.some((x) => /^no-new-privileges(:true|=true)?$/.test(String(x)))) return "the container may gain privileges (no-new-privileges is off)";
+  for (const [k, v] of [["PidMode", hc.PidMode], ["IpcMode", hc.IpcMode], ["UsernsMode", hc.UsernsMode]]) {
+    if (v !== undefined && v !== null && typeof v !== "string") return `the container's ${k} can't be read`;
+    if (/^(host|container:)/i.test(v || "")) return `the container shares the host's or another container's namespace (${k} ${esc(v)})`;
+  }
   if (hc.NetworkMode !== ctx.rec.network) return "the container is not on the runner's internal network";
   if (hc.ReadonlyRootfs !== true) return "the container's root file system is not read-only";
   if (!Array.isArray(hc.CapDrop) || !hc.CapDrop.map(String).map((s) => s.toUpperCase()).includes("ALL") || (Array.isArray(hc.CapAdd) && hc.CapAdd.length)) return "the container keeps Linux capabilities";
@@ -400,6 +460,7 @@ async function engineStep(ctx, step, workDir, workRw, inDir) {
     { src: inDir, dst: "/in", ro: true },
     { src: ctx.token.real, dst: "/run/secrets/claude", ro: true },
   ];
+  if (ctx.stopping) await new Promise(() => {});
   checkMounts(ctx, mounts);
   const envs = ctx.adapter.env({ proxy: `http://${ctx.rec.proxy}:8888` });
   checkEnv(envs);
@@ -407,7 +468,7 @@ async function engineStep(ctx, step, workDir, workRw, inDir) {
   if (left <= 0) stop(`the run's cost cap (RUNNER_MAX_COST ${ctx.maxCost}) is used up`);
   const [u, g] = ctx.user.split(":");
   const cname = `gate-run-${ctx.runId}-${step}`;
-  const argv = ["create", "--rm", "--name", cname, "--user", ctx.user,
+  const argv = ["create", "--rm", "--name", cname, "--label", `gate-runner.pid=${process.pid}`, "--user", ctx.user,
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
     "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=1g", "--tmpfs", `/home/agent:rw,nosuid,nodev,size=1g,uid=${u},gid=${g},mode=0700`,
     "--pids-limit", "512", "--memory", "4g", "--cpus", "2", "--network", ctx.rec.network, "--workdir", "/work",
@@ -417,6 +478,7 @@ async function engineStep(ctx, step, workDir, workRw, inDir) {
   const made = docker(argv);
   const id = made.stdout.trim().split(/\r?\n/).pop();
   if (!/^[0-9a-f]{12,64}$/.test(id)) { docker(["rm", "-f", cname], { soft: true }); stop("docker create gave no container id"); }
+  ctx.container = id;
   try {
     const ins = docker(["container", "inspect", id], { soft: true });
     let j = null;
@@ -438,6 +500,7 @@ async function engineStep(ctx, step, workDir, workRw, inDir) {
     return res;
   } finally {
     docker(["rm", "-f", id], { soft: true });
+    ctx.container = "";
   }
 }
 
@@ -486,8 +549,24 @@ export function parseBrief(text, id) {
     const j = lines.findIndex((l, k) => k > i && /^## /.test(l));
     return lines.slice(i + 1, j < 0 ? undefined : j).join("\n").trim();
   };
-  const summary = (section("Summary") || section("Why")).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").slice(0, 3000);
+  // U5: the PR body is the brief's ## Summary (written for the customer) or, without one, the title only; ## Why and
+  // the rest of the brief are workspace notes and never leave the workspace
+  const summary = section("Summary").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").slice(0, 3000);
   return { title, branch, role, allowed, summary };
+}
+
+// prTextProblem (U5): PR text naming the workspace: one of its files (specs/<id>/, tasks/<id>/, runs/<id>/,
+// TASK_BRIEF.md, deny.txt), its folder on this computer or its repository name. leak-check checks values; this
+// checks the workspace's own names. Returns what was found, or "".
+/** @param {string} text @param {{ paths?: string[], name?: string }} [where] */
+export function prTextProblem(text, { paths = [], name = "" } = {}) {
+  const t = String(text);
+  if (/(^|[^A-Za-z0-9_.-])(specs|tasks|runs)\/[0-9]+[a-z0-9]*(\/|\b)/i.test(t)) return "a workspace path (specs/<id>/, tasks/<id>/ or runs/<id>/)";
+  if (/TASK_BRIEF\.md|(^|[^A-Za-z0-9_-])deny\.txt/i.test(t)) return "a workspace file name (TASK_BRIEF.md or deny.txt)";
+  const low = t.replace(/\\/g, "/").toLowerCase();
+  for (const p of paths) if (p && p.length > 3 && low.includes(p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase())) return "the workspace's folder on this computer";
+  if (name && name.length >= 3 && new RegExp(`(^|[^A-Za-z0-9_.-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^A-Za-z0-9_-])`, "i").test(t)) return "the workspace's repository name";
+  return "";
 }
 
 // ---------------------------------------------------------------- files out of and into the scratch copy
@@ -507,7 +586,10 @@ function catBatch(repo, oids) {
   }
   return out;
 }
-const UNSAFE_NAME = (s) => /[\x00-\x1f\x7f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\\]/.test(s) || s.length > 255 || (WIN && (/[:*?"<>|]/.test(s) || /[. ]$/.test(s)));
+// L-4: on Windows also the reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with any extension)
+export const unsafeName = (s, win = WIN) => /[\x00-\x1f\x7f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\\]/.test(s) || s.length > 255
+  || (win && (/[:*?"<>|]/.test(s) || /[. ]$/.test(s) || /^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(\.[^.]*)*$/i.test(s.replace(/[. ]+$/, ""))));
+const UNSAFE_NAME = (s) => unsafeName(s);
 const isDotGit = (s) => s.toLowerCase().replace(/[. ]+$/, "") === ".git";
 // treeOf: the tree of <commit>, path -> {mode, oid}
 function treeOf(repo, commit) {
@@ -636,6 +718,7 @@ function writeIn(dir, files) {
 // ---------------------------------------------------------------- one run
 function now() { return new Date().toISOString().replace(/\.\d+Z$/, "Z"); }
 async function step(ctx, name, fn) {
+  if (ctx.stopping) await new Promise(() => {}); // stopped by a signal: nothing new starts
   ctx.step = name;
   ctx.stepCost = 0;
   const s = { name, result: "fail", started: now(), ended: null, cost_usd: 0 };
@@ -659,6 +742,7 @@ async function run(o, a) {
     metrics: { schema: 1, task: id, started: now(), ended: null, result: "fail", failed_step: null, steps: [], fix_loops: 0, cost_usd: 0, pr: null, head: null, merge_gate: null, engine: null, image: null },
   };
   let wsDir = "", code = 1, keep = false, last = "";
+  ACTIVE = { ctx, wsDir: () => wsDir };
   try {
     await step(ctx, "preflight", async () => {
       if (process.env.GATE_GITHUB_API !== undefined) {
@@ -705,19 +789,27 @@ async function run(o, a) {
       const locks = path.join(ctx.token.dir, "locks");
       fs.mkdirSync(locks, { recursive: true, mode: 0o700 });
       const lock = path.join(locks, `${ctx.customer}.lock`);
-      try {
-        const fd = fs.openSync(lock, "wx", 0o600);
-        fs.writeSync(fd, `${process.pid} ${now()}\n`);
-        fs.closeSync(fd);
-        ctx.lock = lock;
-      } catch {
-        let pid = 0, since = "";
-        try { [pid, since] = fs.readFileSync(lock, "utf8").trim().split(" "); pid = Number(pid); } catch { /* unreadable */ }
-        let alive = false;
-        try { if (pid > 0) { process.kill(pid, 0); alive = true; } } catch (e) { alive = e.code === "EPERM"; }
-        stop(alive || !pid ? `another run for ${ctx.customer} is running (pid ${pid || "?"} since ${esc(since || "?")}); one task per customer at a time`
-          : `a stale lock for ${ctx.customer} (pid ${pid} is not running): if no run is going, remove ${lock}`);
+      for (let attempt = 1; !ctx.lock; attempt++) {
+        try {
+          const fd = fs.openSync(lock, "wx", 0o600);
+          fs.writeSync(fd, `${process.pid} ${now()}\n`);
+          fs.closeSync(fd);
+          ctx.lock = lock;
+        } catch {
+          let pid = 0, since = "";
+          try { [pid, since] = fs.readFileSync(lock, "utf8").trim().split(" "); pid = /^[0-9]{1,10}$/.test(pid) ? Number(pid) : 0; } catch { /* unreadable */ }
+          const alive = pid > 0 && pidAlive(pid);
+          // a lock whose run was killed (Ctrl+C, a closed window): its PID is gone, so it is removed once
+          if (pid > 0 && !alive && attempt === 1) {
+            fs.rmSync(lock, { force: true });
+            say(`run-task: preflight: removed the lock of a stopped run for ${ctx.customer} (pid ${pid} since ${esc(since || "?")})`);
+            continue;
+          }
+          stop(alive || !pid ? `another run for ${ctx.customer} is running (pid ${pid || "?"} since ${esc(since || "?")}); one task per customer at a time`
+            : `the lock for ${ctx.customer} can't be taken: if no run is going, remove ${lock}`);
+        }
       }
+      removeLeftovers();
       ctx.runId = `${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
       ctx.runDir = fs.mkdtempSync(path.join(ctx.scratch, `${ctx.customer}-${id}-`));
       if (!WIN) fs.chmodSync(ctx.runDir, 0o700);
@@ -731,7 +823,7 @@ async function run(o, a) {
       const url = urls[0];
       if (!/^(https:\/\/|ssh:\/\/|git@[A-Za-z0-9.-]+:|file:\/\/|\/|[A-Za-z]:[\\/])/.test(url) || /^(ext|fd)::/.test(url) || /[\s]/.test(url)) stop("the workspace's origin is not an https, ssh or local URL");
       ctx.ws = path.join(ctx.runDir, "ws");
-      const c = git(null, ["clone", "--no-checkout", "--no-recurse-submodules", "--quiet", "--", url, ctx.ws]);
+      const c = git(null, ["clone", "--no-checkout", "--no-recurse-submodules", "--quiet", "--", url, ctx.ws], { net: true });
       if (c.status !== 0) stop("could not clone the workspace's origin (your git login for it?)");
       const main = revOf(ctx.ws, "refs/remotes/origin/main");
       if (!main) stop("the workspace's origin has no main branch");
@@ -756,16 +848,19 @@ async function run(o, a) {
       fs.writeFileSync(ctx.deny, d.buf, { flag: "wx", mode: 0o600 });
       ctx.prTitle = brief.title;
       ctx.prBody = `${brief.summary || brief.title}\n\nTask ${id}.\n`;
+      const wsName = (/([^/\\:]+?)(\.git)?\/*$/.exec(url) || [])[1] || "";
+      const named = prTextProblem(`${ctx.prTitle}\n${ctx.prBody}`, { paths: [wsDir, ctx.wsReal], name: wsName });
+      if (named) stop(`the PR text (the brief's title or ## Summary) names ${named}: nothing was pushed; write the Summary for the customer`);
       ctx.prText = path.join(ctx.runDir, "pr-text.txt");
       fs.writeFileSync(ctx.prText, `${ctx.prTitle}\n\n${ctx.prBody}\n`, { flag: "wx", mode: 0o600 });
-      scanSecret(ctx.prText && fs.readFileSync(ctx.prText), "the PR text");
+      scanSecret(fs.readFileSync(ctx.prText), "the PR text");
       say(`run-task: workspace: ok (${ctx.customer}, app ${ctx.app}, branch ${brief.branch}, role ${brief.role})`);
     });
 
     await step(ctx, "clone", async () => {
       ctx.repo = path.join(ctx.runDir, "repo");
       ctx.url = `https://github.com/${ctx.app}.git`;
-      const c = git(null, ["clone", "--no-checkout", "--no-recurse-submodules", "--quiet", "--", ctx.url, ctx.repo]);
+      const c = git(null, ["clone", "--no-checkout", "--no-recurse-submodules", "--quiet", "--", ctx.url, ctx.repo], { net: true });
       if (c.status !== 0) stop(`could not clone ${ctx.url} (for a private repo: your git login for github.com)`);
       const sym = gitOut(ctx.repo, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], "the app's default branch can't be read");
       const def = sym.replace(/^refs\/remotes\/origin\//, "");
@@ -841,8 +936,7 @@ async function run(o, a) {
       gitOut(ctx.repo, ["update-index", "-z", "--index-info"], "could not stage the files", { env, input: recs.join("") });
       const tree = gitOut(ctx.repo, ["write-tree"], "could not write the tree", { env });
       const msg = `${new RegExp(`^task ${id}\\b`, "i").test(ctx.brief.title) ? ctx.brief.title : `Task ${id}: ${ctx.brief.title}`}\n`;
-      const head = gitOut(ctx.repo, ["-c", `user.name=${NEUTRAL.name}`, "-c", `user.email=${NEUTRAL.email}`, "-c", "commit.gpgSign=false",
-        "commit-tree", tree, "-p", ctx.start], "could not commit", { input: msg });
+      const head = gitOut(ctx.repo, [...IDENTITY, "commit-tree", tree, "-p", ctx.start], "could not commit", { input: msg });
       if (!SHA_RE.test(head)) stop("git gave an unexpected commit id");
       gitOut(ctx.repo, ["update-ref", `refs/heads/${ctx.brief.branch}`, head, ctx.start], "could not move the task branch");
       ctx.head = head;
@@ -901,55 +995,43 @@ async function run(o, a) {
     await step(ctx, "push", async () => {
       const url = git(ctx.repo, ["config", "--get-all", "remote.origin.url"]).out.toString("utf8").trim();
       if (url !== ctx.url || git(ctx.repo, ["config", "--get-all", "remote.origin.pushurl"]).out.toString().trim() !== "") stop("the clone's origin is not the plain GitHub URL");
-      const now1 = git(ctx.repo, ["ls-remote", "--", "origin", `refs/heads/${ctx.brief.branch}`]);
+      const now1 = git(ctx.repo, ["ls-remote", "--", "origin", `refs/heads/${ctx.brief.branch}`], { net: true });
       if (now1.status !== 0) stop("could not read the task branch on GitHub");
       const remote = (now1.out.toString("utf8").split(/\s/)[0] || "");
       if (remote !== (ctx.remoteHead || "")) stop("the task branch on GitHub moved since the clone: nothing pushed (run again to resume from it)");
       if (ctx.head === ctx.remoteHead) { say("run-task: push: nothing new to push"); return; }
       if (ctx.remoteHead && git(ctx.repo, ["merge-base", "--is-ancestor", ctx.remoteHead, ctx.head]).status !== 0) stop("the new head doesn't build on the branch on GitHub: no force push");
       // U4: the token exists only from here, in memory
-      const env = { ...process.env };
-      if (o.keySet === "1") env.GATE_APP_KEY_FILE = o.key; else delete env.GATE_APP_KEY_FILE;
-      const m = spawnSync(o.bash, [fwd(path.join(FW, "scripts", "gate-app.sh")), "token", "push", ctx.app], { encoding: "utf8", env, windowsHide: true, timeout: 300_000, stdio: ["ignore", "pipe", "pipe"] });
-      passOn(m.stderr || "");
-      const tok = (m.stdout || "").trim();
-      if (m.status !== 0 || !PUSH_TOKEN_RE.test(tok)) stop(`no push token (gate-app.sh token push exited ${m.status})`);
-      HIDE.push(tok);
-      ctx.tokens.push(tok);
-      // U3: the pre-push hook runs the leak check on exactly what git pushes
+      const tok = mintPushToken(ctx);
+      // U3: the pre-push hook runs the leak check on exactly what git pushes. The push names the checked commit by
+      // its SHA, so git gives the hook "<sha> <sha> refs/heads/<branch> <old>"; the hook writes the runner's own
+      // branch name in place of that one exact SHA, and leak-check then requires the one task branch at the head.
       const hooks = path.join(ctx.runDir, "hooks");
       fs.mkdirSync(hooks, { mode: 0o700 });
       fs.writeFileSync(path.join(hooks, "pre-push"), `#!/bin/sh
-cat > "$RUNNER_PREPUSH_FILE" || exit 1
+sed "s|^$RUNNER_HEAD $RUNNER_HEAD |refs/heads/$RUNNER_BRANCH $RUNNER_HEAD |" > "$RUNNER_PREPUSH_FILE" || exit 1
 exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUNNER_BRANCH" --workspace-deny "$RUNNER_DENY" --pr-text "$RUNNER_PRTEXT" --pre-push "$RUNNER_PREPUSH_FILE"
 `, { mode: 0o755, flag: "wx" });
-      const p = git(ctx.repo, ["-c", "credential.helper=", "-c", `credential.helper=${HELPER}`, "-c", "credential.useHttpPath=false", "-c", `core.hooksPath=${fwd(hooks)}`,
+      // U3, L-3: the exact checked SHA to the exact GitHub URL (no insteadOf/pushInsteadOf rewrite of it)
+      const p = git(ctx.repo, [...noRewrite(ctx.url), "-c", "credential.helper=", "-c", `credential.helper=${HELPER}`, "-c", "credential.useHttpPath=false", "-c", `core.hooksPath=${fwd(hooks)}`,
         "-c", "push.followTags=false", "-c", "push.gpgSign=false", "-c", "push.recurseSubmodules=no",
-        "push", "--porcelain", "--", "origin", `refs/heads/${ctx.brief.branch}:refs/heads/${ctx.brief.branch}`], {
+        "push", "--porcelain", "--", ctx.url, `${ctx.head}:refs/heads/${ctx.brief.branch}`], {
+        net: true,
         env: {
+          RUNNER_HEAD: ctx.head,
           GATE_RUNNER_PUSH_TOKEN: tok, RUNNER_PREPUSH_FILE: fwd(path.join(ctx.runDir, "pre-push.txt")), RUNNER_NODE: fwd(process.execPath),
           RUNNER_LEAK: fwd(path.join(FW, "scripts", "leak-check.mjs")), RUNNER_REPO: fwd(ctx.repo), RUNNER_RANGE: `${ctx.mb}..${ctx.head}`,
           RUNNER_BRANCH: ctx.brief.branch, RUNNER_DENY: fwd(ctx.deny), RUNNER_PRTEXT: fwd(ctx.prText),
         },
       });
       if (p.status !== 0) { passOn(redact(p.err).split(/\r?\n/).slice(-10).join("\n")); stop(`git push failed (exit ${p.status}); the pre-push leak check or GitHub refused it`); }
-      const after = git(ctx.repo, ["ls-remote", "--", "origin", `refs/heads/${ctx.brief.branch}`]).out.toString("utf8").split(/\s/)[0];
+      const after = git(ctx.repo, ["ls-remote", "--", "origin", `refs/heads/${ctx.brief.branch}`], { net: true }).out.toString("utf8").split(/\s/)[0];
       if (after !== ctx.head) stop("the task branch on GitHub is not the pushed commit");
       say(`run-task: push: ok (${ctx.brief.branch} at ${ctx.head.slice(0, 12)})`);
     });
 
     await step(ctx, "pr", async () => {
-      let tok = ctx.tokens[ctx.tokens.length - 1];
-      if (!tok) {
-        const env = { ...process.env };
-        if (o.keySet === "1") env.GATE_APP_KEY_FILE = o.key; else delete env.GATE_APP_KEY_FILE;
-        const m = spawnSync(o.bash, [fwd(path.join(FW, "scripts", "gate-app.sh")), "token", "push", ctx.app], { encoding: "utf8", env, windowsHide: true, timeout: 300_000, stdio: ["ignore", "pipe", "pipe"] });
-        passOn(m.stderr || "");
-        tok = (m.stdout || "").trim();
-        if (m.status !== 0 || !PUSH_TOKEN_RE.test(tok)) stop(`no push token (gate-app.sh token push exited ${m.status})`);
-        HIDE.push(tok);
-        ctx.tokens.push(tok);
-      }
+      const tok = ctx.tokens[ctx.tokens.length - 1] || mintPushToken(ctx);
       const auth = `token ${tok}`;
       const owner = ctx.app.split("/")[0];
       const open = await api("GET", `/repos/${ctx.app}/pulls?state=open&head=${encodeURIComponent(`${owner}:${ctx.brief.branch}`)}&per_page=10`, auth);
@@ -1022,13 +1104,13 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
         }
         gitOut(ctx.ws, ["update-index", "-z", "--index-info"], "could not stage the gate files", { env, input: recs.join("") });
         const tree = gitOut(ctx.ws, ["write-tree"], "could not write the workspace tree", { env });
-        const c = gitOut(ctx.ws, ["-c", `user.name=${NEUTRAL.name}`, "-c", `user.email=${NEUTRAL.email}`, "-c", "commit.gpgSign=false", "commit-tree", tree, "-p", main],
+        const c = gitOut(ctx.ws, [...IDENTITY, "commit-tree", tree, "-p", main],
           "could not commit the gate files", { input: `Task ${id}: security and review results for PR ${ctx.pr} (head ${ctx.head.slice(0, 12)})\n` });
         gitOut(ctx.ws, ["update-ref", "refs/heads/main", c, main], "could not move the workspace clone's main");
-        const p = git(ctx.ws, ["-c", "push.followTags=false", "push", "--porcelain", "--", "origin", "refs/heads/main:refs/heads/main"]);
+        const p = git(ctx.ws, ["-c", "push.followTags=false", "push", "--porcelain", "--", "origin", "refs/heads/main:refs/heads/main"], { net: true });
         if (p.status === 0) break;
         if (attempt >= 2) stop("could not push the gate files to the workspace's main (your git login for it?)");
-        gitOut(ctx.ws, ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main"], "could not fetch the workspace");
+        gitOut(ctx.ws, ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main"], "could not fetch the workspace", { net: true });
         gitOut(ctx.ws, ["update-ref", "refs/heads/main", revOf(ctx.ws, "refs/remotes/origin/main")], "could not reset the workspace clone's main");
       }
       say(`run-task: gate-files: ok (specs/${id}/security-gate.md and review.md on the workspace's main)`);
@@ -1047,6 +1129,7 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
     code = 0;
     last = `run-task: DONE: ${ctx.prUrl} has merge-gate success. Read the PR and merge it yourself; the runner never merges.`;
   } catch (e) {
+    if (ctx.stopping) await new Promise(() => {}); // the signal handler finishes the run and exits
     keep = true;
     if (!(e instanceof Stop)) e = new Stop(`unexpected error (${e && e.name}: ${esc(redact(e && e.message)).slice(0, 200)})`);
     code = e.code;
@@ -1059,6 +1142,8 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
     if (ctx.runDir) say(`run-task: scratch kept for inspection: ${ctx.runDir}${ctx.prUrl ? `; the PR stays open: ${ctx.prUrl}` : ""}`);
     last = `run-task: ${ctx.metrics.failed_step}: ${e.message}`; // AC7: the last line says which step and why
   } finally {
+    if (ctx.stopping) await new Promise(() => {});
+    ACTIVE = null;
     await revokeAll(ctx).catch(() => {});
     ctx.metrics.ended = now();
     writeMetrics(ctx, wsDir);
@@ -1067,6 +1152,39 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
     if (last) say(last);
   }
   return code;
+}
+function mintPushToken(ctx) {
+  const env = { ...process.env };
+  if (ctx.o.keySet === "1") env.GATE_APP_KEY_FILE = ctx.o.key; else delete env.GATE_APP_KEY_FILE;
+  const m = spawnSync(ctx.o.bash, [fwd(path.join(FW, "scripts", "gate-app.sh")), "token", "push", ctx.app], { encoding: "utf8", env, windowsHide: true, timeout: 300_000, stdio: ["ignore", "pipe", "pipe"] });
+  passOn(m.stderr || "");
+  const tok = (m.stdout || "").trim();
+  if (m.status !== 0 || !PUSH_TOKEN_RE.test(tok)) stop(`no push token (gate-app.sh token push exited ${m.status})`);
+  HIDE.push(tok);
+  ctx.tokens.push(tok);
+  return tok;
+}
+// Ctrl+C or a kill (SIGINT, SIGTERM): the engine container is removed, the push token revoked, the metrics file
+// written and the lock released before the runner exits. (Where node is ended without a signal, as Ctrl+C in a
+// mintty window can do, the next run's preflight removes the dead run's lock and container.)
+let ACTIVE = null;
+function onSignal(sig) {
+  const code = sig === "SIGINT" ? 130 : 143;
+  const a = ACTIVE;
+  if (!a || a.ctx.stopping) process.exit(code);
+  const ctx = a.ctx;
+  ctx.stopping = true;
+  const failed = STEPS.includes(ctx.step) ? ctx.step : "preflight";
+  try { if (ctx.container) docker(["rm", "-f", ctx.container], { soft: true, timeout: 60_000 }); } catch { /* the next preflight removes it */ }
+  revokeAll(ctx).catch(() => {}).finally(() => {
+    ctx.metrics.failed_step = failed;
+    ctx.metrics.ended = now();
+    try { writeMetrics(ctx, a.wsDir()); } catch { /* said by writeMetrics */ }
+    if (ctx.lock) { try { fs.unlinkSync(ctx.lock); } catch { /* gone */ } }
+    if (ctx.runDir) say(`run-task: scratch kept for inspection: ${ctx.runDir}${ctx.prUrl ? `; the PR stays open: ${ctx.prUrl}` : ""}`);
+    say(`run-task: ${failed}: stopped by ${sig}${ctx.prUrl ? " (no merge-gate posted; run again to finish)" : ""}`);
+    process.exit(code);
+  });
 }
 async function revokeAll(ctx) {
   while (ctx.tokens.length) {
@@ -1078,14 +1196,14 @@ async function report(ctx, pass) {
   const f = path.join(ctx.runDir, `summary-${pass ? "pass" : "fail"}-${Date.now()}.md`);
   const v = ctx.verdicts || {};
   fs.writeFileSync(f, `Task ${ctx.id}: ${ctx.brief.title}\n\n- checks (Allowed paths, no workflow, symlink or submodule, leak check, gitleaks): PASS\n- security: ${v.security || "not run"}\n- review: ${v.review || "not run"}\n- failed step: ${pass ? "none" : (ctx.step || "?")}\n`, { flag: "wx" });
-  const fe = git(ctx.repo, ["fetch", "--quiet", "origin"]);
+  const fe = git(ctx.repo, ["fetch", "--quiet", "origin"], { net: true });
   if (fe.status !== 0) say("   note: could not fetch the app before report");
   const env = { ...process.env };
   if (ctx.o.keySet === "1") env.GATE_APP_KEY_FILE = ctx.o.key; else delete env.GATE_APP_KEY_FILE;
   const r = await new Promise((resolve) => {
     let out = "";
-    const c = spawn(ctx.o.bash, [fwd(path.join(FW, "scripts", "gate-app.sh")), "report", ctx.app, ctx.head, pass ? "pass" : "fail", f,
-      "--workspace", ctx.ws, "--app", ctx.repo, "--pr", String(ctx.pr)], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const c = spawn(ctx.o.bash, [fwd(path.join(FW, "scripts", "gate-app.sh")), "report", ctx.app, ctx.head, pass ? "pass" : "fail", fwd(f),
+      "--workspace", fwd(ctx.ws), "--app", fwd(ctx.repo), "--pr", String(ctx.pr)], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     c.stdout.setEncoding("utf8").on("data", (d) => { out += d; });
     c.stderr.setEncoding("utf8").on("data", (d) => { out += d; });
     c.on("error", () => resolve({ code: -1, out }));
@@ -1158,7 +1276,7 @@ async function setup(o) {
     stop("no Claude token file yet", 1);
   }
   if (tokenAclProblem(place.file, o.os)) limitTokenFile(place.file, o.os);
-  const tok = tokenFile(o);
+  const tok = tokenFile(o, true);
   say("run-task: setup: Claude token file ok (yours only)");
   const build = (tag, dir) => {
     say(`run-task: setup: building ${tag} (a few minutes the first time)`);
@@ -1184,8 +1302,7 @@ async function setup(o) {
   return 0;
 }
 function listScratch(o) {
-  let root;
-  try { root = scratchRoot(o, ""); } catch (e) { throw e; }
+  const root = scratchRoot(o, "");
   const dirs = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory());
   if (!dirs.length) { say(`run-task: no scratch folders kept in ${root}`); return 0; }
   for (const d of dirs) process.stdout.write(`${esc(path.join(root, d.name))}  ${new Date(fs.statSync(path.join(root, d.name)).mtimeMs).toISOString()}\n`);
@@ -1201,15 +1318,21 @@ async function main(argv) {
   for (; i < argv.length && argv[i] !== "--"; i += 2) o[argv[i].replace(/^--/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = argv[i + 1];
   const rest = argv.slice(i + 1);
   if (!["windows", "posix"].includes(o.os) || !["0", "1"].includes(o.keySet) || !["0", "1"].includes(o.tokenSet) || typeof o.key !== "string" || typeof o.token !== "string" || !o.bash) stop("run this through scripts/run-task.sh", 2);
-  if (cmd === "run") return run(o, rest);
+  if (cmd === "run") {
+    process.on("SIGINT", () => onSignal("SIGINT"));
+    process.on("SIGTERM", () => onSignal("SIGTERM"));
+    return run(o, rest);
+  }
   if (cmd === "setup" && !rest.length) return setup(o);
   if (cmd === "list-scratch" && !rest.length) return listScratch(o);
   stop("unknown command", 2);
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // a failure outside a run's steps is labelled with its command (setup, list-scratch), else preflight
+  const label = ["setup", "list-scratch"].includes(process.argv[2]) ? process.argv[2] : "preflight";
   main(process.argv.slice(2)).then((code) => process.exit(code), (e) => {
-    if (e instanceof Stop) { say(`run-task: preflight: ${e.message}`); process.exit(e.code); }
-    say(`run-task: preflight: unexpected error (${e && e.name})`);
+    if (e instanceof Stop) { say(`run-task: ${label}: ${e.message}`); process.exit(e.code); }
+    say(`run-task: ${label}: unexpected error (${e && e.name})`);
     process.exit(1);
   });
 }

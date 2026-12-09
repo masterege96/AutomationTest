@@ -4,14 +4,17 @@
 // every argv and runs a fake engine (run-task-fixture.ts); rows only a real Docker can show are listed in the brief's
 // Handoff as live checks (AC9).
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tokenPosts } from "./gate-app-fixture";
 import {
   CLAUDE_TOKEN, dockerCalls, engineCalls, gitCalls, IMAGE, lastLine, metrics, remoteBranch, ready, runTask, rxSetup, scratchDirs, type Rx,
 } from "./run-task-fixture";
-import { globRe, HELPER, parseBrief, pathProblem, redact, sameHost } from "../../scripts/lib/runner.mjs";
+import {
+  checkMounts, dockerVersionProblem, globRe, HELPER, parseBrief, pathProblem, redact, sameHost, unsafeName,
+} from "../../scripts/lib/runner.mjs";
 import * as claude from "../../scripts/lib/engine/claude.mjs";
 
 const TIMEOUT = 180_000;
@@ -79,8 +82,19 @@ describe.concurrent("run-task.sh: the container (I1-I6, E1-E4)", { timeout: TIME
     expect(order).toEqual(Array(3).fill(["create", "container", "start", "rm"]).flat());
   });
 
-  it("I1: Docker reports an extra mount (or a token in the environment) after create -> removed before it starts, step FAIL", async () => {
-    for (const [mode, want] of [["extra-mount", "the container's mounts differ from the ones asked for"], ["inspect-env", "the container's environment holds GH_TOKEN"]]) {
+  it("I1-I3, L-1: Docker reports an extra mount, /work from another source at the same count, a token in the environment, another user or image, no no-new-privileges, or a host pid/ipc/userns mode after create -> removed before it starts, step FAIL", async () => {
+    const cases = [
+      ["extra-mount", "the container's mounts differ from the ones asked for"],
+      ["swap-mount", "the container's mount /work differs from the one asked for"],
+      ["inspect-env", "the container's environment holds GH_TOKEN"],
+      ["inspect-user", "the container's user is not the one asked for"],
+      ["inspect-image", "the container's image is not the recorded image id"],
+      ["inspect-nnp", "no-new-privileges is off"],
+      ["inspect-pid", "(PidMode host)"],
+      ["inspect-ipc", "(IpcMode container:abc)"],
+      ["inspect-userns", "(UsernsMode host)"],
+    ];
+    await Promise.all(cases.map(async ([mode, want]) => {
       const rx = rxSetup();
       const r = await runTask(rx, { GATE_TEST_DOCKER: mode });
       expect(r.code, r.out).toBe(1);
@@ -90,7 +104,40 @@ describe.concurrent("run-task.sh: the container (I1-I6, E1-E4)", { timeout: TIME
       expect(dockerCalls(r).filter((d) => d[0] === "start")).toEqual([]);
       expect(dockerCalls(r).filter((d) => d[0] === "rm")).toHaveLength(1);
       expect(engineCalls(r)).toEqual([]);
+    }));
+  });
+
+  it("I1: checkMounts refuses a source outside this run's scratch folder (another run's folder, the run folder itself), and takes one inside it", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-mounts-")));
+    try {
+      const runDir = join(root, "acme-3-aaa"), other = join(root, "acme-3-bbb");
+      for (const d of [join(runDir, "work"), join(runDir, "in-build"), join(other, "work")]) mkdirSync(d, { recursive: true });
+      const tok = join(root, "token");
+      writeFileSync(tok, "x");
+      const ctx = { runDir, token: { real: tok }, wsReal: "" };
+      const m = (work: string) => [{ src: work, dst: "/work", ro: false }, { src: join(runDir, "in-build"), dst: "/in", ro: true }, { src: tok, dst: "/run/secrets/claude", ro: true }];
+      expect(() => checkMounts(ctx, m(join(runDir, "work")))).not.toThrow();
+      expect(() => checkMounts(ctx, m(join(other, "work")))).toThrow("a mount source is not inside this run's scratch folder (/work)");
+      expect(() => checkMounts(ctx, m(runDir))).toThrow("a mount source is not inside this run's scratch folder (/work)");
+      expect(() => checkMounts(ctx, [...m(join(runDir, "work")).slice(0, 2), { src: join(other, "work"), dst: "/run/secrets/claude", ro: true }])).toThrow("the token mount is not the token file");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("M-1: a Docker older than the CVE-2024-29018 fix -> FAIL at preflight (run and setup), no container; the version rule", async () => {
+    for (const args of [undefined, ["setup"]]) {
+      const rx = rxSetup();
+      const r = await runTask(rx, { GATE_TEST_DOCKER_VERSION: "25.0.3|Docker Engine - Community" }, {}, args);
+      expect(r.code, r.out).toBe(1);
+      expect(lastLine(r)).toBe(`run-task: ${args ? "setup" : "preflight"}: Docker Engine 25.0.3 is older than 26.0.0 (or 25.0.4, 23.0.11): update Docker (an older one lets a container on an --internal network send DNS queries out, CVE-2024-29018)`);
+      expect(creates(r)).toEqual([]);
+      expect(dockerCalls(r).filter((d) => d[0] === "build")).toEqual([]);
     }
+    const ok = ["26.0.0", "27.3.1", "25.0.4", "25.0.10", "23.0.11", "26.1.4-ce", "28.0.0+dfsg1"];
+    for (const v of ok) expect(dockerVersionProblem(v, "Docker Engine - Community"), v).toBe("");
+    for (const v of ["25.0.3", "24.0.9", "23.0.10", "20.10.24", "x"]) expect(dockerVersionProblem(v, ""), v).not.toBe("");
+    expect(dockerVersionProblem("25.0.3", "Docker Desktop 4.28.0 (139021)")).toBe("");
+    expect(dockerVersionProblem("26.1.1", "Docker Desktop 4.27.2 (137060)")).toBe("Docker Desktop 4.27.2 is older than 4.28");
+    expect(dockerVersionProblem("27.0.3", "Docker Desktop 4.32.0 (157355)")).toBe("");
   });
 
   it("I1, S1: a scratch root that is HOME, holds .ssh, is under OneDrive, is a symlink into the framework or sits in the workspace -> exit 2, no container", async () => {
@@ -237,6 +284,32 @@ describe.concurrent("run-task.sh: the Claude token (C1-C4)", { timeout: TIMEOUT 
     expect(dockerCalls(s)).toContainEqual(["network", "connect", "gate-runner-net", "gate-runner-egress"]);
   });
 
+  it("C1: a token file with a UTF-8 byte-order mark or a CRLF line end -> a run refuses it clearly; setup rewrites it as the token and one LF", async () => {
+    for (const raw of [`\uFEFF${CLAUDE_TOKEN}`, `${CLAUDE_TOKEN}\r\n`, `\uFEFF${CLAUDE_TOKEN}\r\n`]) {
+      const rx = rxSetup();
+      writeFileSync(rx.tokenFile, raw);
+      const r = await runTask(rx);
+      expect(r.code, r.out).toBe(1);
+      expect(lastLine(r)).toBe("run-task: preflight: the Claude token file has a byte-order mark (Notepad's UTF-8), a CR (Windows line end) or spaces around the token: run bash scripts/run-task.sh setup to clean it");
+      expect(dockerCalls(r).filter((d) => d[0] === "create")).toEqual([]);
+      const s = await runTask(rx, {}, {}, ["setup"]);
+      expect(s.code, s.out).toBe(0);
+      expect(s.out).toContain("rewritten as the token and one line end");
+      expect(readFileSync(rx.tokenFile, "utf8")).toBe(`${CLAUDE_TOKEN}\n`);
+      expect(spawnSync("stat", ["-c", "%a", rx.tokenFile], { encoding: "utf8" }).stdout.trim()).toBe("600");
+    }
+  });
+
+  it("setup and --list-scratch failures name their own command, not preflight", async () => {
+    const rx = rxSetup(ready(), { token: null });
+    const s = await runTask(rx, {}, {}, ["setup"]);
+    expect(s.code, s.out).toBe(1);
+    expect(lastLine(s)).toBe("run-task: setup: no Claude token file yet");
+    const l = await runTask(rx, { RUNNER_SCRATCH_ROOT: rx.home }, {}, ["--list-scratch"]);
+    expect(l.code, l.out).toBe(2);
+    expect(lastLine(l)).toMatch(/^run-task: list-scratch: the scratch root is your home folder or above it/);
+  });
+
   it("C2: the token reaches the container only as a read-only file: never in argv, env, output, runs/ or the scratch folder; bash -x is refused", async () => {
     const rx = rxSetup();
     const r = await runTask(rx, {}, { security: { stdout: "garbage", exit: 1 } }); // a failed run keeps its scratch folder
@@ -327,7 +400,7 @@ describe.concurrent("run-task.sh: prompt injection (P1-P4)", { timeout: TIMEOUT 
 });
 
 describe.concurrent("run-task.sh: scratch folders and locks (S1-S4)", { timeout: TIMEOUT }, () => {
-  it("S3: a second run for the same customer while one runs -> exit 1, no clone; a lock whose PID is gone is named stale", async () => {
+  it("S3: a second run for the same customer while one runs -> exit 1, no clone; a lock whose PID is gone (a killed run) is removed and the run goes on", async () => {
     const rx = rxSetup();
     mkdirSync(join(rx.runnerDir, "locks"));
     writeFileSync(join(rx.runnerDir, "locks", "acme.lock"), `${process.pid} 2026-12-09T10:00:00Z\n`);
@@ -338,7 +411,21 @@ describe.concurrent("run-task.sh: scratch folders and locks (S1-S4)", { timeout:
     expect(existsSync(join(rx.runnerDir, "locks", "acme.lock"))).toBe(true); // not ours to remove
     writeFileSync(join(rx.runnerDir, "locks", "acme.lock"), "999999 2026-12-09T10:00:00Z\n");
     const s = await runTask(rx);
-    expect(lastLine(s)).toContain("a stale lock for acme (pid 999999 is not running)");
+    expect(s.code, s.out).toBe(0);
+    expect(s.out).toContain("run-task: preflight: removed the lock of a stopped run for acme (pid 999999 since 2026-12-09T10:00:00Z)");
+    expect(readdirSync(join(rx.runnerDir, "locks"))).toEqual([]);
+  });
+
+  it("S4: a gate-run container left by a killed run (its runner PID gone) is removed at preflight; one of a live runner is kept; every container carries the runner's PID", async () => {
+    const rx = rxSetup();
+    const dead = "a".repeat(64), live = "b".repeat(64);
+    writeFileSync(join(rx.dockerDir, "ps.txt"), `${dead} 999999\n${live} ${process.pid}\n`);
+    const r = await runTask(rx);
+    expect(r.code, r.out).toBe(0);
+    expect(dockerCalls(r)).toContainEqual(["rm", "-f", dead]);
+    expect(dockerCalls(r).filter((d) => d[0] === "rm" && d.includes(live))).toEqual([]);
+    expect(r.out).toContain(`removed container ${dead.slice(0, 12)} left by a stopped run (pid 999999)`);
+    for (const c of creates(r)) expect(valuesAfter(c, "--label")).toEqual([expect.stringMatching(/^gate-runner\.pid=[1-9][0-9]*$/)]);
   });
 
   it("S3: one run's containers mount only that run's folders", async () => {
@@ -364,11 +451,14 @@ describe.concurrent("run-task.sh: scratch folders and locks (S1-S4)", { timeout:
 });
 
 describe("runner.mjs and the claude adapter: pure parts", () => {
-  it("parseBrief: title, Branch row, role, Allowed paths (comments dropped), Why as the summary; bad blocks refused", () => {
+  it("parseBrief: title, Branch row, role, Allowed paths (comments dropped), ## Summary as the summary (never ## Why); bad blocks refused", () => {
     const b = parseBrief(readFileSync(join(process.cwd(), "tasks", "6c", "TASK_BRIEF.md"), "utf8"), "6c");
     expect(b).toMatchObject({ title: "Task 6c: the runner on the person's PC (phase 6c of the new model)", branch: "feat/6c-runner", role: "devops-cicd" });
     expect(b.allowed).toEqual(["specs/6c/threat-model.md", "scripts/run-task.sh", "scripts/lib/**", "scripts/template/manifest.txt", "templates/workspace/**", "tests/integration/**"]);
-    expect(b.summary).toMatch(/^6a and 6b give the pieces/);
+    expect(b.summary).toBe(""); // this brief has a ## Why and no ## Summary: the PR body would be the title
+    const base = "# Task 3: x\n\n## Why\n\nInternal notes.\n\n## Summary\n\nFor the customer.\n\n## Scope\n\n**Allowed paths**\n\n```\nsrc/**\n```\n";
+    expect(parseBrief(base, "3").summary).toBe("For the customer.");
+    expect(parseBrief(base.replace("## Summary\n\nFor the customer.\n\n", ""), "3").summary).toBe("");
     expect(parseBrief("no title", "3").err).toContain("no '# <title>'");
     expect(parseBrief("# t\n**Allowed paths**\n\n```\n../x\n```\n", "3").err).toContain("not a plain path");
     expect(parseBrief("# t\n", "3").err).toContain("no **Allowed paths**");
@@ -382,6 +472,12 @@ describe("runner.mjs and the claude adapter: pure parts", () => {
     expect(pathProblem(".github/workflows/x.yml", [globRe("**")])).toContain("a .github change needs the person");
     expect(pathProblem(".GitHub/x", [globRe("**")])).toContain(".github");
     expect(pathProblem("src/.gitmodules", [globRe("**")])).toContain("submodules are refused");
+  });
+
+  it("L-4: Windows reserved device names (CON, NUL, COM1, LPT9, with an extension) are unsafe file names on Windows", () => {
+    for (const n of ["CON", "nul", "Aux.txt", "com1", "LPT9.tar.gz", "prn.md", "NUL "]) expect(unsafeName(n, true), n).toBe(true);
+    for (const n of ["console.ts", "nullable.ts", "com10.txt", "auxiliary", "src", "lpt.md"]) expect(unsafeName(n, true), n).toBe(false);
+    expect(unsafeName("con.txt", false)).toBe(false);
   });
 
   it("sameHost: Docker Desktop's forms of a Windows path match; other paths don't", () => {

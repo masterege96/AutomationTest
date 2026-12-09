@@ -152,3 +152,48 @@ No. New scripts only. Rollback: revert the PR.
   paths, in PR text).
 - **Question for the person:** the PR body is the brief's `## Why` (or `## Summary`) section. Customer briefs may say
   things meant for you only there; if so, add a `## Summary` section written for the customer, and the runner uses it.
+
+### devops-cicd + qa-test (builder), 2026-12-09, review round 1
+
+- **Fixed (review `REQUEST_CHANGES` and security gate findings):**
+  - Must 1: network git calls (both clones, `ls-remote`, the workspace fetch and push, the app push, the report fetch)
+    no longer set `GIT_CONFIG_NOSYSTEM`, so Git for Windows' `credential.helper=manager` and TLS settings apply; local
+    calls keep it. The agent's folder is never a git repo to the runner, so no agent-written file reaches git config.
+  - Must 2 / M-2 / U5: the PR body is the brief's `## Summary`, else the title only; `## Why` is never sent. New
+    `prTextProblem()` stops the run at `workspace` (before any app clone or token) when the title or Summary names a
+    workspace path (`specs/<id>/`, `tasks/<id>/`, `runs/<id>/`, `TASK_BRIEF.md`, `deny.txt`), the workspace's folder on
+    this PC or its repo name (`ws-<customer>`). Workspace README updated.
+  - Should 3: tests for the inspect read-back of `/work` from another source at the same count, and `checkMounts()`
+    (exported) with a source outside this run's folder.
+  - Should 4: `setup` and `--list-scratch` failures are labelled `run-task: setup:` / `run-task: list-scratch:`.
+  - Should 5 / AC7: SIGINT/SIGTERM handler removes the running container, revokes the push token, writes the metrics
+    file (failed step = the current step) and releases the lock (exit 130/143). Every container carries
+    `--label gate-runner.pid=<pid>`; preflight removes `gate-run` containers and a customer lock whose PID is gone
+    (another live run's are kept). README failed-run bullet says so.
+  - Should 6 / U2: `author.*` and `committer.*` are set with `-c` on both commits (`IDENTITY`).
+  - Should 7: `gate-app.sh report` gets `fwd()` paths.
+  - M-1: `setup` and preflight refuse Docker Engine < 26.0.0 (25.0.4+, 23.0.11+ on those lines) and Docker Desktop
+    < 4.28 (`dockerVersionProblem()`, from `docker version` server version and platform name).
+  - L-1: the inspect read-back also checks `Config.User`, `Image` (= the recorded id), `no-new-privileges`, and refuses
+    `host`/`container:` pid, ipc and userns modes.
+  - L-3 / U3: the push is `<checked sha>:refs/heads/<branch>` to the exact `https://github.com/<app>.git`, with
+    identity `url.<url>.insteadOf` / `pushInsteadOf` rewrites (the longest match wins over any prefix rule of the
+    person's). The runner's pre-push hook writes the branch name in place of that one SHA before leak-check (which
+    still requires the one task branch at the scanned head). Residual: a person's rule for the exact full URL ties
+    and the person's own rule wins (the test fixture relies on this).
+  - L-4: `unsafeName()` refuses CON, PRN, AUX, NUL, COM1-9, LPT1-9 (any extension) on Windows.
+  - Token file: a UTF-8 BOM, a CR or spaces around the token are refused by a run with a clear line; `setup` rewrites
+    the file as the token and one LF (same file, so its mode/ACL stays).
+  - Nits taken: `mintPushToken()` (one copy), the `&&` at the PR text scan and the no-op try/catch removed. Not taken:
+    the module split of `runner.mjs`, L-2 (container gone before import), L-5 (filter/LFS checks on resumed commits).
+- **Tests (each file run alone, all passing):** `run-task.test.ts` 26 (was 21: SIGTERM during build, SIGTERM with a
+  live push token, network/local `NOSYSTEM` split, L-3 rewrite unit, U5 workspace names; U2, U3, U5 and AC4 updated),
+  `run-task-isolation.test.ts` 34 (was 28: L-1/I1 inspect cases incl. swapped mount source, `checkMounts` unit, M-1,
+  token BOM/CRLF, setup/list-scratch labels, killed-run containers, L-4; S3 stale lock and parseBrief updated). Each
+  new check was mutated away once and its test failed. Lint clean; `tsc` clean for these files.
+- **AC9 live list, additions:** (1) an https clone of a private workspace and of a private app, and the gate-files push
+  to the workspace, all with Git Credential Manager on the PC (must 1); (2) inside a build container,
+  `nslookup <random>.example.com` fails (M-1) and record the Docker Engine/Desktop version; (3) the internal network's
+  gateway IP and `host.docker.internal` refuse connections on common ports (M-3); (4) Ctrl+C in Git Bash during a
+  build: check the container is gone, the lock released (or removed by the next run's preflight); (5) the inspect
+  read-back on Docker Desktop: `Config.User`, `Image`, `SecurityOpt` and the mount `Source` forms match.

@@ -84,21 +84,27 @@ triggers start. Approval labels count only from the person's own label event aft
 
 `bash scripts/run-task.sh --workspace <this repo's checkout> --task <id>` in the framework repo, on the person's own
 computer, takes `tasks/<id>/TASK_BRIEF.md` from this repo's `main` to a pull request with a `merge-gate` result. The
-brief needs a `# <title>`, a `Branch` row with `<type>/<id>-<name>` in it (or one is made from the title), an `## Why` (or
-`## Summary`) section, which becomes the PR body, and a `**Allowed paths**` block: the runner refuses any change
-outside it, any `.github/` change, symlinks and submodules, then runs the leak check and gitleaks before it pushes.
+brief needs a `# <title>`, a `Branch` row with `<type>/<id>-<name>` in it (or one is made from the title) and a
+`**Allowed paths**` block. The PR body is the brief's `## Summary` section, written for the customer; without one it is
+the title only. `## Why` and the rest of the brief never leave this repo, and a title or Summary that names a path of
+this repo (`specs/<id>/...`, `tasks/<id>/...`), its name or its folder stops the run before anything is pushed. The
+runner refuses any change outside Allowed paths, any `.github/` change, symlinks and submodules, then runs the leak
+check and gitleaks before it pushes.
 Every agent step runs in a fresh Docker container that sees only a scratch copy of the app and its prompt; it gets no
 GitHub token, App key or file of this repo. The runner commits as `Task Runner <runner@noreply.invalid>`, writes
 `specs/<id>/security-gate.md` and `review.md` here (pushed to `main`) and runs `gate-app.sh report`. It never merges.
 
-- **Once:** Docker Desktop (Windows; WSL2 on) or Docker Engine (Linux); in Docker Desktop's settings keep "Expose
-  daemon on tcp://localhost:2375" off. Make a separate token for the runner with `claude setup-token` (not your own
-  login), save it as `~/.gate-runner/claude-token` (or `RUNNER_CLAUDE_TOKEN_FILE`, an absolute path outside every git
+- **Once:** Docker Desktop 4.28 or newer (Windows; WSL2 on) or Docker Engine 26.0.0 or newer (Linux; 25.0.4+ and
+  23.0.11+ on those lines); older ones let a container on the runner's internal network send DNS queries out, and the
+  runner refuses them. In Docker Desktop's settings keep "Expose daemon on tcp://localhost:2375" off. Make a separate
+  token for the runner with `claude setup-token` (not your own login), save it as `~/.gate-runner/claude-token` (or `RUNNER_CLAUDE_TOKEN_FILE`, an absolute path outside every git
   repo and cloud folder), then `bash scripts/run-task.sh setup`: it limits the file to you, builds the engine image
   and the egress proxy (only `api.anthropic.com` is reachable from the containers) and records the image id.
 - **A failed run** prints one last line, `run-task: <step>: <why>`, leaves the PR open and keeps its scratch folder
   (customer code) for you to look at: `bash scripts/run-task.sh --list-scratch` lists them; delete each when done. Run
-  the same command again to resume from the task branch on GitHub.
+  the same command again to resume from the task branch on GitHub. Ctrl+C (or closing the window) stops a run the
+  same way: the runner removes its container, revokes its push token, writes the metrics file and releases the lock.
+  If the window was closed so fast that it couldn't, the next run removes the dead run's lock and container itself.
 - **If the runner's Claude token is exposed** (a run stops with "holds the Claude token", or the PC is lost): revoke it
   in your Claude account settings, make a new one with `claude setup-token`, replace the token file, and run `setup`
   again. The token reaches only Anthropic; usage per run is capped by `RUNNER_MAX_COST` (US dollars, default 20) and
