@@ -1,5 +1,80 @@
 Result: APPROVE
 
+## Fix review (eb2df8f, branch fix/6a-ws-windows)
+
+Scope: `git diff origin/main..HEAD`, which covers scripts/new-workspace.sh (the repo-top check and the ERR trap message),
+tests/integration/new-workspace.test.ts (one new test plus one new assertion) and tasks/6a/TASK_BRIEF.md (a note).
+
+### Correctness
+
+- The diagnosis holds. Git for Windows' `rev-parse --show-toplevel` prints `C:/Users/...` and Git Bash's `pwd -P` prints
+  `/c/Users/...`, so the old line 71 could never match on Windows. On the person's machine it fails after `mkdir`, which
+  fits the reported message (the ERR trap message, not a usage or die message from earlier).
+- The new check (`--show-cdup` empty and `--git-dir` = `.git`, both run with `-C "$TARGET"`) is as strong as the old one.
+  An empty cdup means the folder is the top of a work tree. A `.git` git dir means the repo is the folder's own `./.git`.
+  If git found an enclosing repo, cdup is `../...`, and a git dir elsewhere is printed as an absolute path. Both answers
+  are relative, so no path form is compared, and they come out the same on Git Bash, macOS and Linux. GIT_DIR,
+  GIT_WORK_TREE and GIT_CEILING_DIRECTORIES are already unset by line 43. Git prints LF only, so `$(...)` has no `\r`.
+- `$LINENO` in the ERR trap names the right line, and the `cleanup` call before it does not change that. Checked by
+  making each step fail: tar gives 62, init 68, a faked `--show-cdup` of `../` gives 71, a faked `--git-dir` of
+  `/x/.git` gives 71, commit gives 73, and the folder is removed each time. One exception: a sed failure is reported
+  as line 66 (the `{{` guard), not 64. sed is on the left of `&&`, so it never triggers ERR itself, and the guard is
+  what catches it. That is acceptable, and the message is still useful.
+
+### Other lines on Windows Git Bash (reasoned; not run on Windows)
+
+None of these should fail on a standard Git for Windows install:
+- `dirname`, `pwd -P`, `mkdir --`, `rm -rf --`, `mv --`, `find -print0` and `grep -rq` are MSYS coreutils, findutils
+  and GNU grep, and `/usr/bin` comes first in Git Bash's PATH.
+- `tar -x -C /c/... --no-same-owner --no-same-permissions` is MSYS GNU tar with a POSIX path. A `host:` reading only
+  applies to `-f`, not `-C`.
+- sed is GNU sed, which accepts `--` after the script.
+- git.exe receives `-C /c/...` converted to `C:/...` by MSYS. `HEAD:templates/workspace` does not start with `/`, so
+  it is not converted. `core.hooksPath=/dev/null` and `core.excludesFile=/dev/null` become `nul` or stay as they are;
+  either works.
+- The symlink walk over `/c/Users/<name>`: `/c` is an MSYS mount, not a symlink. A junction on the way would be
+  reported as a symlink, but that is a clear exit-2 refusal, not a silent failure.
+- `GIT_CONFIG_NOSYSTEM=1` drops Git for Windows' system `core.autocrlf=true`. With `* text=auto eol=lf` in
+  .gitattributes, the script itself checks out with LF.
+
+### Findings
+
+Must-fix: none.
+
+Nits and follow-ups (none blocks this fix):
+1. Pre-existing on macOS, not in this diff and not a Windows issue: line 64 `sed "s#...#g" -- "$f"`. BSD/macOS sed
+   uses plain `getopt()`, which does not permute, so a `--` after the script is read as a file operand
+   ("sed: --: No such file or directory", exit 1). The `&& mv` is then skipped, `{{` remain, and the run fails with
+   "failed at line 66". GNU sed (Linux, Git Bash) is fine. This comes from reading BSD sed's argument handling, not
+   from a run on a Mac. Suggested follow-up: drop the `--`. It is safe without it, because every path `find` prints
+   starts with `$TARGET`, and line 23 refuses a leading `-`. Then add a run on macOS to the checklist.
+2. The new test fakes only `--show-toplevel`, which the new script no longer calls. On the new code it is a regression
+   guard against reintroducing a path comparison, not a model of Git Bash's path conversion. It does fail on the old
+   script (checked). The real proof is the person running it again in Git Bash. If anything else fails, the line
+   number will now say where.
+3. `/failed at line \d+; nothing left behind/` doesn't pin the line, which is fine because pinning it would be brittle.
+   A tar failure gives line 62 today.
+4. Not Windows-specific, and only if someone hits it: a global `commit.gpgsign=true` with no working gpg would fail at
+   line 73. A global `core.autocrlf=true` would make `git archive` write CRLF into the working files, though the
+   commit is still LF. Neither is set by a default Git for Windows install, because the system config is skipped.
+5. TASK_BRIEF note: accurate and appropriately hedged ("Likely cause"). It names the branch, the check and both tests.
+   No change needed.
+
+### What I ran
+
+- `bash scripts/db-lock.sh run -- npx vitest run tests/integration/new-workspace.test.ts`: 31 passed.
+- The same test file against `origin/main`'s script (temporarily copied in, then restored, so the tree is clean):
+  2 failed. They were the new Windows-path test (the old check rejects `C:/...`) and the new line-number assertion.
+- `npx eslint tests/integration/new-workspace.test.ts`: clean. `bash -n scripts/new-workspace.sh`: OK.
+- A manual harness (bash 5.2, Linux) with PATH wrappers failing tar, sed, git init, git commit, faking `--show-cdup`
+  and `--git-dir`, and faking `--show-toplevel` as `C:/x`. The line numbers were as listed above, the folder was
+  removed every time, and the fake Windows toplevel ran through to success.
+- No Windows or macOS machine was available, so the Git Bash and BSD findings are reasoned, not run.
+
+## Earlier reviews
+
+Result: APPROVE
+
 ## Round 3a: head `39c80cd` (test comments only)
 
 Commits since round 3 (`4e6a63a`): `3e52db2` (threat model: W3.3, W3.13 and W4.4 now describe the content-based

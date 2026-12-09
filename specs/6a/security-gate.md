@@ -1,4 +1,76 @@
 Result: PASS
+# Security gate, task 6a: fix fix/6a-ws-windows (head eb2df8f)
+
+Reviewer: security reviewer (Claude), 2026-12-09.
+
+## Scope
+
+`git diff origin/main..HEAD` (one commit, eb2df8f): `scripts/new-workspace.sh` (repo-top check at line 71, ERR trap
+message at line 60), `tests/integration/new-workspace.test.ts` (+1 test, +1 assertion), `tasks/6a/TASK_BRIEF.md`
+(note). Threat model W1.8 / W1.9: git add/commit must act only on a fresh repo whose top is exactly the new folder,
+with no hooks or inherited GIT_* redirection.
+
+## The check
+
+Old: `rev-parse --show-toplevel` = `$(cd TARGET && pwd -P)` (a path comparison that cannot match on Git for Windows,
+`C:/...` vs `/c/...`). New: `rev-parse --show-cdup` is empty AND `rev-parse --git-dir` is exactly `.git`, both run
+with `-C "$TARGET"`, after the script has unset every inherited `GIT_*` except author/committer identity and
+`GIT_CONFIG_GLOBAL`. `--show-cdup` is empty only when the cwd is the work-tree top (below the top it prints `../`,
+outside the work tree git 2.43 prints the absolute top path, so non-empty); `--git-dir` prints the relative `.git`
+only when the repo dir was discovered as `./.git` (a parent repo, a gitlink `.git` file or GIT_DIR elsewhere print an
+absolute path). Together they say: top = TARGET and git dir = TARGET/.git, with no path spelling involved.
+
+Probed with git 2.43.0 (cdup / git-dir / toplevel, cwd = the folder):
+
+| Case | cdup | git-dir | New check |
+|---|---|---|---|
+| plain `git init` in folder | `` | `.git` | pass (correct) |
+| folder inside a parent repo, no init | `../` | `/abs/parent/.git` | reject |
+| folder inside a parent repo, init done (the script's case) | `` | `.git` | pass (correct, own repo) |
+| `.git` gitlink file to another repo | `` | `/abs/real/.git` | reject |
+| GIT_DIR elsewhere (+/- GIT_WORK_TREE) | `` | absolute | reject (and unset by the script anyway) |
+| core.worktree = other folder | `/abs/other` | `.git` | reject |
+| core.worktree = subfolder of the target | `/abs/target/sub` | `.git` | reject |
+| core.worktree = `../..` (parent of the target) | `../` | absolute | reject |
+| core.worktree = `..` (the target itself) | `` | `.git` | pass (correct, top is the target) |
+| global-config core.worktree (GIT_CONFIG_GLOBAL kept) | `` | `.git` | pass (git ignores it outside repo config; top is the target) |
+| core.bare = true in `.git/config` | `` | `.git` | pass, but `git add` then fails ("must be run in a work tree") so the ERR trap cleans up; `git init` also resets a template's `bare = true` to false |
+
+End to end (the script itself, `init.templateDir` in a global config whose template `config` sets
+`core.worktree = /tmp/sx/other` or `../..`): both exit 1 with "failed at line 71; nothing left behind", target removed,
+nothing written to the other folder. Run from inside a parent repo with GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE
+pointing at another repo: exit 0, ws-acme has exactly 1 commit on main, the other repo has 0 commits, the parent repo
+only sees `?? ws-acme/`.
+
+## Findings
+
+- None blocking. No High or Medium.
+- Low / informational: the new check accepts a repo with `core.bare = true` where the old one did not (old:
+  `--show-toplevel` fails, so it never matched). Not exploitable: `git init` writes `bare = false` over a template value,
+  and a bare repo makes the next `git add` fail, which triggers the ERR trap and removes the folder. No change needed.
+- Informational: a failing `rev-parse` inside `$( )` would yield an empty string, which satisfies the cdup half; the
+  git-dir half then sees an empty string, not `.git`, and rejects. With `set -E` the ERR trap also fires in the
+  substitution subshell. Either way the run fails closed.
+- Line number in the ERR message: `$LINENO` is the script's own line (e.g. 71); it carries no path, argument, env
+  value or secret. No leakage.
+- No regression: hooks off (`core.hooksPath=/dev/null`), fsmonitor off, excludesFile, `--no-replace-objects`,
+  `GIT_CONFIG_NOSYSTEM`, GIT_* unsetting, symlink-on-path refusal and cleanup are unchanged. The fix is not proven on
+  Windows here (only simulated by a `git` wrapper that prints `C:/...` for `--show-toplevel`); if something else fails
+  there, the new line number will say where.
+
+## What I ran
+
+- `git diff origin/main..HEAD`; read `scripts/new-workspace.sh` whole.
+- Probes of `rev-parse --show-cdup / --git-dir / --show-toplevel` for every case in the table, in /tmp scratch dirs.
+- End-to-end runs of the script with hostile `init.templateDir` (core.worktree elsewhere and `../..`) and with
+  inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE from inside a parent repo.
+- `bash scripts/db-lock.sh run -- npx vitest run tests/integration/new-workspace.test.ts`: 31/31 pass on head.
+  With the origin/main script swapped in temporarily: 2 fail (the new Windows-path test and the new line-number
+  assertion), 29 pass; script restored, working tree clean apart from this file.
+
+## Earlier gates
+
+Result: PASS
 
 # Security gate, task 6a slice 6a-1 (PR 51), round 3
 
