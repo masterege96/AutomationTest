@@ -37,7 +37,19 @@ export const REPO_RE = /^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/[A-Za-z0-9
 const LOGIN_RE = /^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const SLUG_RE = /^[a-z0-9-]{1,34}$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
-const TOKEN_RE = /^ghs_[A-Za-z0-9]{20,255}$/;
+// An installation token: GitHub's ghs_ prefix, then URL-safe characters only (letters, digits, '_', '-', '.'), so it
+// can't carry a space, newline or quote into a header or git's credential helper. GitHub has made these longer and
+// may use '_' or '-' in them; the length cap is only a sanity bound (the 6b live check met a token the old
+// /^ghs_[A-Za-z0-9]{20,255}$/ refused).
+const TOKEN_RE = /^ghs_[A-Za-z0-9_.-]{20,4092}$/; // at most 4096 characters in all, the revoke limit below
+// tokenShape: what a refused token looks like, without any of its secret part (its prefix, length, character kinds)
+export function tokenShape(t) {
+  if (typeof t !== "string") return `not a string but ${t === null ? "null" : typeof t}`;
+  const m = t.match(/^([A-Za-z]{2,4}_)/);
+  const kinds = [[/[A-Za-z]/, "letters"], [/[0-9]/, "digits"], [/_/, "'_'"], [/-/, "'-'"], [/\./, "'.'"], [/[^A-Za-z0-9_.-]/, "other characters"]]
+    .filter(([re]) => re.test(t.slice(m ? m[1].length : 0))).map(([, n]) => n);
+  return `prefix ${m ? m[1].slice(0, -1) : "none"}, ${t.length} characters, uses ${kinds.join(", ") || "nothing"}`;
+}
 const PR_RE = /^[1-9][0-9]{0,9}$/;
 const CUSTOMER_RE = /^[a-z0-9][a-z0-9-]{0,38}$/; // = WS_CUSTOMER_RE (6a)
 const isId = (v) => Number.isSafeInteger(v) && v > 0 && /^[1-9][0-9]{0,15}$/.test(String(v));
@@ -367,7 +379,7 @@ async function installationOf(jwt, rec, repo) {
 // tokenProblem: GitHub's answer to an access_tokens request is exactly what was asked (T2, T3)
 export function tokenProblem(j, kind, repoId, repoName, now = Date.now()) {
   const want = TOKEN_KINDS[kind];
-  if (typeof j.token !== "string" || !TOKEN_RE.test(j.token)) return "the token has an unexpected shape";
+  if (typeof j.token !== "string" || !TOKEN_RE.test(j.token)) return `the token has an unexpected shape: ${tokenShape(j.token)}`;
   const exp = typeof j.expires_at === "string" && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$/.test(j.expires_at) ? Date.parse(j.expires_at) : NaN;
   if (!Number.isFinite(exp)) return "expires_at is missing or malformed";
   if (exp <= now || exp > now + 3660_000) return "expires_at is not within the next hour";
@@ -393,8 +405,11 @@ async function mint(jwt, inst, kind, repoId, repoName) {
   const { json: j } = await api("POST", `/app/installations/${inst}/access_tokens`, { auth: `Bearer ${jwt}`, body, ok: [201] });
   const bad = tokenProblem(j, kind, repoId, repoName);
   if (bad) {
-    if (typeof j.token === "string" && /^[\x21-\x7e]{1,300}$/.test(j.token)) await revoke(j.token);
-    stop(`the ${kind} token GitHub made is not what was asked (${bad}): revoked, not used`);
+    // only a token that fits in a header (printable, no space) is sent back; any other is named as not revoked
+    const sendable = typeof j.token === "string" && /^[\x21-\x7e]{1,4096}$/.test(j.token);
+    if (sendable) await revoke(j.token);
+    else say("   note: a token could not be revoked (it has a space, newline or other character a header can't carry); it expires within an hour");
+    stop(`the ${kind} token GitHub made is not what was asked (${bad}): ${sendable ? "revoked" : "thrown away"}, not used`);
   }
   return j.token;
 }

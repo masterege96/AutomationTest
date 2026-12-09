@@ -1,5 +1,65 @@
 Result: PASS
 
+# Task 6b security gate: fix fix/6b-token-shape (head c0a77e6)
+
+Reviewer: security, 2026-12-09. Scope: `git diff origin/main..c0a77e6` (bfd47ae..c0a77e6, commits cc603d4 and
+c0a77e6): `scripts/lib/gate-app.mjs` (`TOKEN_RE`, `tokenShape`, `tokenProblem` message, `mint` revoke-or-discard),
+`specs/6b/threat-model.md` T2 row, `tasks/6b/TASK_BRIEF.md` note, `tests/integration/gate-app-fixture.ts`,
+`gate-app-token.test.ts`, `onboard-customer.test.ts`. Re-review of c0a77e6 against the notes on cc603d4 (Low: T2 row
+stale; Info: regex allowed 4100 characters vs the 4096 revoke limit; Info: up to 6 prefix letters shown).
+
+## Earlier notes on cc603d4: resolved
+
+- Low (T2 row stale): fixed. T2 now states `^ghs_[A-Za-z0-9_.-]{20,4092}$`, the shape-only description (2-4 letter
+  prefix, length, character kinds), that a token with a space or newline is not sent back and the run says it could
+  not be revoked, and the matching abuse tests. Matches the code.
+- Info (4100 vs 4096): fixed. `TOKEN_RE` is `{20,4092}`, so an accepted token is at most 4096 characters. Checked:
+  `ghs_` + 4092 passes the shape check, `ghs_` + 4093 is refused as "prefix ghs, 4097 characters".
+- Info (6 prefix letters): fixed. `tokenShape` shows a prefix only for 2-4 letters followed by `_`; `abcde_...` shows
+  "prefix none".
+
+## Checks
+
+- Secret leakage in messages: pass. A refused token appears only as `tokenShape` (prefix of 2-4 letters, length,
+  character kinds); the value never reaches stdout or stderr. `revoke`'s catch prints `e.message`, but `api` reports
+  network errors only by `esc(e.code)` and never the Authorization header or body. Tests assert stdout empty, no
+  secret marks, and that "S3cr3tPart" is not in the output for space, newline, quote and wrong-prefix tokens.
+- Header injection: pass. An accepted token is `ghs_` + `[A-Za-z0-9_.-]`: no space, CR/LF, quote, `:` or `@`, so it
+  is safe in `Authorization: token ...`, on the stdout line and in a git credential or URL. A refused token is sent
+  back only if it matches `^[\x21-\x7e]{1,4096}$` (printable ASCII, no space or control character). `"` and `\` are
+  legal in a header value and Node's `http.request` accepts them, so sending one cannot split a header. Anything else
+  (space, CR/LF, non-ASCII, over 4096, empty, not a string) is not sent and is reported as "thrown away, not used".
+- Revoke safety: pass. The DELETE goes only to the fixed `API` + `/installation/token` with the token as its own
+  bearer, so revoking can only kill that token. The run still stops (exit 1) whether the revoke worked or not; the
+  token is never returned or printed. If the revoke fails, a note is printed and the token expires within an hour (T3).
+- Threat-model T-rows: T2 is current (see above). T1 and T3-T5 are unchanged by this diff and still hold: `mint` still
+  sends explicit `repository_ids` and `permissions`, the expires_at window is unchanged, and `token gate` is still refused.
+
+## Findings
+
+- Info: the "could not be revoked (it has a space, newline or other character a header can't carry)" note is also
+  printed for a refused token that is printable but over 4096 characters, and for a missing, empty or non-string
+  token, where there is nothing to revoke. The wording is slightly off in those cases. No security impact: the run
+  still stops, prints nothing secret and does not use the token. Optional: word it as "can't be sent back".
+- Info: no test covers the over-4096 printable token (not sent, "thrown away"). The logic is simple and was checked
+  by reading it. Optional test.
+
+No Critical, High, Medium or Low findings.
+
+## Tests (one file each, `scripts/db-lock.sh run`, node 22)
+
+- `tests/integration/gate-app-token.test.ts`: 25 passed
+- `tests/integration/onboard-customer.test.ts`: 20 passed
+- `tests/integration/gate-app.test.ts`: 281 passed
+- `tests/integration/gate-app-report.test.ts`: 17 passed
+- `tests/integration/gate-app-create.test.ts`: 15 passed
+- Ad hoc `node -e` against `scripts/lib/gate-app.mjs`: `TOKEN_RE` boundary (4096 accepted, 4097 refused) and
+  `tokenShape` prefix limits (4 letters shown, 5 shown as "none", null shown as "not a string but null").
+
+## Earlier gates
+
+Result: PASS
+
 # Task 6b security gate: fix `fix/6b-os-env` (head 14540e9)
 
 Reviewer: security, 2026-12-09. Scope: `git diff origin/main..14540e9` (6b764b0..14540e9): `scripts/gate-app.sh:62`,
