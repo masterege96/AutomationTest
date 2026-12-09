@@ -79,6 +79,7 @@ export interface State {
   tokens: Record<string, { perms: Record<string, string>; repos: string[]; revoked: boolean }>;
   tokenPatch: Record<string, Record<string, unknown>>; // kind (push|gate|read|list) -> fields merged into the answer
   checkRuns: Record<string, unknown>[];
+  listLag?: number; // how many check-run list reads still leave out the runs posted by report (GitHub's lag)
   readBack: Record<string, unknown> | null; // protection answered after a PUT, instead of what was written
   routes: Record<string, { status?: number; body?: unknown; raw?: string; hang?: boolean; headers?: Record<string, string>; who?: string }>;
   nextId: number;
@@ -254,11 +255,13 @@ const srv = http.createServer((req, res) => {
     if ((m = rest.match(/^\/pulls\/(\d+)$/)) && can("pull_requests", "read")) { const pr = R.pulls[m[1]]; return pr ? send(200, pr) : send(404, {}); }
     if (rest === "/check-runs" && req.method === "POST" && who === "token") {
       if (tok.perms.checks !== "write") return send(403, { message: "Resource not accessible by integration" });
-      const run = { id: S.nextId++, name: body.name, head_sha: body.head_sha, conclusion: body.conclusion, app: { id: S.app.id }, body };
+      const run = { id: S.nextId++, name: body.name, head_sha: body.head_sha, conclusion: body.conclusion, app: { id: S.app.id }, body, posted: true };
       S.checkRuns.push(run); save(S); return send(201, { id: run.id });
     }
     if ((m = rest.match(/^\/commits\/([0-9a-f]{40})\/check-runs$/)) && who === "token" && tok.perms.checks) {
-      const runs = S.checkRuns.filter((r) => r.head_sha === m[1]).map((r) => ({ id: r.id, name: r.name, app: r.app, conclusion: r.conclusion }));
+      const lag = (S.listLag || 0) > 0;
+      if (lag) { S.listLag -= 1; save(S); }
+      const runs = S.checkRuns.filter((r) => r.head_sha === m[1] && !(lag && r.posted)).map((r) => ({ id: r.id, name: r.name, app: r.app, conclusion: r.conclusion }));
       return send(200, { total_count: runs.length, check_runs: runs });
     }
     send(404, { message: "no route" });

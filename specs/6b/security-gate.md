@@ -1,5 +1,27 @@
 Result: PASS
 
+# Task 6b security gate: fix fix/6b-report-lag (head b5df869)
+
+Date: 2026-12-09. Scope: `git diff origin/main..HEAD` (scripts/lib/gate-app.mjs `report` R4 check, fixture `listLag`, two R4 tests, TASK_BRIEF note).
+
+## Findings
+
+- R4 intact. A newer run is still caught: the loop breaks as soon as the list's largest id is >= the posted id, and any id > posted stops with "newer" exactly as before. The only behaviour change is that a list missing the posted run (largest id < posted, including 0) is read again instead of being reported as "newer"; GitHub check-run ids are increasing, so a smaller largest id cannot hide a newer run. A newer run the list itself lags on was equally invisible to the old single read; that run's own `report` checks itself. The per repo+PR lock is still held across the POST and the retries, so concurrent `report` runs still wait or exit 1.
+- Fail-closed: if the posted run never appears after 0/0.5/1/2/3 s, `report` stops (exit 1) with its own message; it never claims success. Same posture as the old "newer" stop (the check run already posted stays on GitHub, as before).
+- Token lifetime: the gate token (checks write, one repo) lives at most ~6.5 s longer; it is still revoked in `finally` on every path (T5 tests pass, including the error path). Installation tokens expire within an hour regardless; no concern.
+- No new inputs, output or secrets: the message prints only numeric ids. No finding blocks.
+
+## What I ran
+
+- `git diff origin/main..HEAD`; read threat-model R1-R6 rows and `report`'s lock/finally.
+- `bash scripts/db-lock.sh run -- npx vitest run tests/integration/gate-app-report.test.ts`: 19/19 passed.
+- `bash scripts/db-lock.sh run -- npx vitest run tests/integration/gate-app-token.test.ts`: 25/25 passed.
+- Mutation check: with origin/main's gate-app.mjs, both new R4 tests fail (the old "id 0" stop); restored, tree clean.
+
+## Earlier gates
+
+Result: PASS
+
 # Task 6b security gate: fix fix/6b-token-shape (head c0a77e6)
 
 Reviewer: security, 2026-12-09. Scope: `git diff origin/main..c0a77e6` (bfd47ae..c0a77e6, commits cc603d4 and
