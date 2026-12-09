@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_PROGRESS |
+| State | IN_REVIEW |
 | Owner role | devops-cicd (runner); qa-test (tests); security (threat model first) |
 | Branch | `feat/6c-runner` |
 | Worktree | `/home/claude/wt-6b` (agent machine) |
@@ -36,23 +36,23 @@ on a test repo with nothing of the framework in it.
 
 ## Acceptance criteria (slice 6c-1; agents' quality is 6d)
 
-- [ ] AC1: `scripts/run-task.sh --workspace <ws> --task <id>` reads `tasks/<id>/TASK_BRIEF.md` from the workspace,
+- [x] AC1: `scripts/run-task.sh --workspace <ws> --task <id>` reads `tasks/<id>/TASK_BRIEF.md` from the workspace,
   clones the workspace's app repo into a fresh scratch folder, and creates branch `<type>/<id>-<name>` from the
   default branch.
-- [ ] AC2: the build step calls the engine adapter with the brief, the framework's role prompts and the scratch
+- [x] AC2: the build step calls the engine adapter with the brief, the framework's role prompts and the scratch
   folder, isolated as above; the adapter returns a result code and cost only. A fake engine (writes a file) is used
   in tests.
-- [ ] AC3: after the build step the runner refuses (no push) any change outside the brief's Allowed paths, any
+- [x] AC3: after the build step the runner refuses (no push) any change outside the brief's Allowed paths, any
   `.github/workflows/**` change, any symlink or submodule, and runs the 6a leak check on the new commits.
-- [ ] AC4: the runner commits under the neutral identity, mints a push token (`gate-app.sh token push`), pushes the
+- [x] AC4: the runner commits under the neutral identity, mints a push token (`gate-app.sh token push`), pushes the
   branch with it (token never in argv, files or logs), and opens the PR with a body made from the brief.
-- [ ] AC5: security and review steps run as engine calls that write `specs/<id>/security-gate.md` and `review.md` in
+- [x] AC5: security and review steps run as engine calls that write `specs/<id>/security-gate.md` and `review.md` in
   the workspace, bound to the PR head (6a format); the runner commits them in the workspace.
-- [ ] AC6: the runner calls `gate-app.sh report ... pass` and prints the PR link and the merge-gate result. It never
+- [x] AC6: the runner calls `gate-app.sh report ... pass` and prints the PR link and the merge-gate result. It never
   merges; the person merges.
-- [ ] AC7: every failure stops with one line saying which step and why, leaves the PR (if any) open, and leaves the
+- [x] AC7: every failure stops with one line saying which step and why, leaves the PR (if any) open, and leaves the
   scratch folder for inspection; a rerun of the same task resumes from the branch on GitHub.
-- [ ] AC8: metrics file written for every run, pass or fail; it holds no token, key or customer secret.
+- [x] AC8: metrics file written for every run, pass or fail; it holds no token, key or customer secret.
 - [ ] AC9 (live, the person): on a fresh public test repo, one brief (a small change) goes to a PR with a green
   merge-gate, and the person merges it.
 
@@ -91,3 +91,64 @@ No. New scripts only. Rollback: revert the PR.
 - Brief drafted after the 6b live check passed. The person chose the Claude Code CLI engine (swappable) and Docker
   isolation (decision cards, 2026-12-09). Threat model: `specs/6c/threat-model.md`. Next: the build (State
   IN_PROGRESS).
+
+### devops-cicd + qa-test (builder), 2026-12-09
+
+- **Built:** `scripts/run-task.sh` (thin wrapper as `gate-app.sh`: xtrace refused, task id checked, allow-listed
+  environment, so `GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`, `GIT_ASKPASS` and `GIT_*` never reach the runner) and
+  `scripts/lib/runner.mjs`: `--workspace <ws> --task <id>`, `setup`, `--list-scratch`. Steps, each named in the one
+  failure line `run-task: <step>: <why>`: preflight, workspace, clone, build, import, commit, checks, push, pr, security,
+  review, gate-files, report. The engine adapter `scripts/lib/engine/claude.mjs` (contract in its header: `isolated`,
+  `env`, `args`, `parse` -> code, cost, text) with `Dockerfile` (node 22.23.5-bookworm-slim pinned by digest, Claude
+  Code 2.1.337, user 10001, managed settings: no hooks, no project MCP, `/run/secrets/**` denied), `entrypoint.sh`
+  (token file -> the engine's own environment, prompt from `/in/prompt.md`) and `egress/` (tinyproxy on alpine 3.22.8
+  pinned, CONNECT to `api.anthropic.com:443` only). `setup` checks Docker and the token file (limits it: chmod 600 /
+  icacls by SID), builds both images, creates the `--internal` network `gate-runner-net`, starts the proxy on it and
+  records the image id in `~/.gate-runner/engine.json`; runs use the image by id only (E2).
+- **How the threat model's rows are met:** every engine step is `docker create` from a fixed argv (three `--mount`s:
+  the run's scratch copy at `/work`, rw for build and ro for the gates, its prompt folder at `/in` ro, the token file at
+  `/run/secrets/claude` ro; `--cap-drop ALL`, `no-new-privileges`, `--read-only`, tmpfs `/tmp` and `/home/agent`,
+  pids/memory/cpu limits, `--rm`, the internal network), then `docker container inspect` is checked (mounts, env,
+  privileges, network) before `start -a`; a wall-clock timeout kills it. The agent copy has no `.git`; the import takes
+  regular files only (symlink, FIFO, device, hard link refused; any `.git` skipped) and writes them into the runner's
+  own `--no-checkout` clone with plumbing (`hash-object --no-filters`, `update-index --index-info`, `commit-tree`), so
+  no checkout, hook, filter or attribute ever runs on the person's side. Then every commit of merge-base..head is checked
+  (Allowed paths from the brief's ``` block, `.github/**`, `.gitmodules`, modes 120000/160000, merges), the 6a
+  `leak-check.mjs` runs with the PR text and the workspace's `deny.txt`, and gitleaks with the framework's config.
+  Only then `gate-app.sh token push`; git gets the token from a credential helper reading one process's environment
+  (the person's helpers reset first), the pre-push hook re-runs the leak check on exactly the pushed ref, no force; the
+  PR is opened (or found on a rerun) through the API and the token revoked. Security and review run on a read-only
+  copy of the PR head; their first line must be exactly `Result: PASS|FAIL` / `Result: APPROVE|CHANGES` (else counted
+  as FAIL/CHANGES); the runner writes `specs/<id>/security-gate.md` and `review.md` with its own header (body lines
+  that look like header fields are quoted), commits and pushes them to the workspace origin's `main`, and runs
+  `gate-app.sh report` from its fresh clones (pass only when both passed). Metrics: `<ws>/runs/<id>/<UTC>.json`,
+  fixed schema (`metricsProblem()`), exclusive create, refused through a symlink. A failed run keeps its scratch
+  folder, leaves the PR open, posts `merge-gate` failure once a PR exists, and a rerun resumes from the branch.
+- **Tests (all passing, run one file at a time):** `run-task.test.ts` 21 (AC1-AC8, U1-U5, G1-G4, M1-M2, section 10),
+  `run-task-isolation.test.ts` 28 (I1-I6, C1-C4, E1-E4, P1-P4, S1-S4, pure helpers, image files). End to end with a fake
+  `docker` (records argv, runs a fake engine with the mount sources), the 6b fake GitHub API (now also opens and lists
+  PRs, reading heads from a bare repo), and the **real** `gate-check.sh` workspace mode and `leak-check.mjs`, so the
+  runner's gate files pass the real 6a parser. Also re-run after the fixture, template and manifest changes:
+  gate-app-report 19, onboard-customer 20, new-workspace 31, export-template 253. Lint clean.
+- **Deviations (for review):** (1) no host-mode engine at all, not even for tests (stricter than I4): tests fake
+  `docker` instead. (2) `--max-turns` is not in this CLI's `--help`; the cap is `--max-budget-usd` (what is left of
+  `RUNNER_MAX_COST`) plus the runner's own total check and the step timeout (E3). (3) The container user is the
+  person's own uid:gid on Linux/macOS (a bind mount is otherwise not writable, nor the 600 token file readable);
+  10001:10001 on Windows (Docker Desktop maps the mount). Root is warned about, not refused. (4) Gate steps get no
+  writable file: the verdict comes from the engine's JSON `result` (G1 is stricter). (5) The runner works on its own
+  fresh clones of the workspace and the app; the person's workspace checkout is only read (origin, WORKSPACE) and gets
+  the untracked `runs/` files; the gate files go straight to the workspace origin's `main` with the person's git login.
+  (6) `node_modules/` folders in the scratch copy are skipped; other `.gitignore` rules are not applied (an ignored
+  build output outside Allowed paths fails the run). (7) Commit identity `Task Runner <runner@noreply.invalid>`.
+- **Left / live only (AC9, the person):** the real image builds (this sandbox's network blocked Docker Hub and apk; the
+  Dockerfiles are unbuilt here), the egress allowlist (Claude Code may need a host besides `api.anthropic.com`: add it
+  to `egress/filter` if the live call fails), I1 live (`ls /mnt /host /run/desktop`, `find / -name key.pem` in a
+  container), I5 live (`curl https://example.com` fails inside), I7 (Docker Desktop settings, tcp 2375 off), C2 on the
+  PC, and the Windows paths: `cygpath` conversion, `--mount source=C:/...` and what Docker Desktop reports in
+  `inspect` (`sameHost()` accepts `C:\`, `/run/desktop/mnt/host/c/`, `/host_mnt/c/`; if a live run stops with "the
+  container's mount /work differs", that comparison needs the form it printed), and the token ACL by SID. Not in 6c-1:
+  a token-less install step on the registry allowlist (I5 second half), sha256-object repos, updating a branch whose
+  default branch moved, a fix loop (metrics `fix_loops` is always 0), PR text paths (U5: leak-check checks values, not
+  paths, in PR text).
+- **Question for the person:** the PR body is the brief's `## Why` (or `## Summary`) section. Customer briefs may say
+  things meant for you only there; if so, add a `## Summary` section written for the customer, and the runner uses it.

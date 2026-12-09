@@ -83,6 +83,7 @@ export interface State {
   readBack: Record<string, unknown> | null; // protection answered after a PUT, instead of what was written
   routes: Record<string, { status?: number; body?: unknown; raw?: string; hang?: boolean; headers?: Record<string, string>; who?: string }>;
   nextId: number;
+  bare?: string; // a bare git repo standing in for the app repo's git side: PRs (6c runner) read their heads from it
 }
 export function repo(full: string, over: Partial<Repo> = {}): Repo {
   const [login] = full.split("/");
@@ -123,7 +124,8 @@ export function freshState(over: Partial<State> = {}): State {
 
 // ---------------------------------------------------------------- the fake API (its own process)
 export const FAKE_API = String.raw`
-const http = require("http"), fs = require("fs"), crypto = require("crypto");
+const http = require("http"), fs = require("fs"), crypto = require("crypto"), cp = require("child_process");
+const refOf = (S, ref) => { try { return cp.execFileSync("git", ["--git-dir", S.bare, "rev-parse", "--verify", "-q", ref + "^{commit}"]).toString().trim(); } catch { return ""; } };
 const load = () => JSON.parse(fs.readFileSync(process.env.GATE_TEST_STATE, "utf8"));
 const save = (S) => fs.writeFileSync(process.env.GATE_TEST_STATE, JSON.stringify(S));
 const log = (o) => fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify(o) + "\n");
@@ -252,7 +254,25 @@ const srv = http.createServer((req, res) => {
       return send(200, R.rulesets.map((r) => ({ id: r.id, name: r.name, target: r.target, enforcement: r.enforcement })));
     }
     if ((m = rest.match(/^\/rulesets\/(\d+)$/)) && who === "person") { const r = R.rulesets.find((x) => String(x.id) === m[1]); return r ? send(200, r) : send(404, {}); }
-    if ((m = rest.match(/^\/pulls\/(\d+)$/)) && can("pull_requests", "read")) { const pr = R.pulls[m[1]]; return pr ? send(200, pr) : send(404, {}); }
+    if ((m = rest.match(/^\/pulls\/(\d+)$/)) && can("pull_requests", "read")) {
+      const pr = R.pulls[m[1]];
+      if (pr && S.bare && pr.html_url) { const h = refOf(S, "refs/heads/" + pr.head.ref); if (h) { pr.head.sha = h; save(S); } } // a push moves a runner PR's head
+      return pr ? send(200, pr) : send(404, {});
+    }
+    // task 6c (the runner): open a PR with the push token, list the open PRs of a branch
+    if (rest === "/pulls" && req.method === "POST" && who === "token") {
+      if (tok.perms.pull_requests !== "write") return send(403, { message: "Resource not accessible by integration" });
+      const sha = refOf(S, "refs/heads/" + body.head), base = refOf(S, "refs/heads/" + body.base);
+      if (!sha || !base) return send(422, { message: "Validation Failed" });
+      const n = Math.max(0, ...Object.keys(R.pulls).map(Number)) + 1;
+      R.pulls[n] = { number: n, state: "open", title: body.title, body: body.body, html_url: "https://github.com/" + name + "/pull/" + n,
+        head: { sha, ref: body.head, repo: { full_name: name } }, base: { sha: base, ref: body.base, repo: { full_name: name } } };
+      save(S); return send(201, R.pulls[n]);
+    }
+    if (rest === "/pulls" && req.method === "GET" && can("pull_requests", "read")) {
+      const h = u.searchParams.get("head") || "", st = u.searchParams.get("state") || "open";
+      return send(200, Object.values(R.pulls).filter((p) => (!h || R.owner.login + ":" + p.head.ref === h) && (st === "all" || p.state === st)));
+    }
     if (rest === "/check-runs" && req.method === "POST" && who === "token") {
       if (tok.perms.checks !== "write") return send(403, { message: "Resource not accessible by integration" });
       const run = { id: S.nextId++, name: body.name, head_sha: body.head_sha, conclusion: body.conclusion, app: { id: S.app.id }, body, posted: true };

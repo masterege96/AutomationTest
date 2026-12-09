@@ -147,3 +147,8 @@ P tests/integration/gate-app-token.test.ts
 P tests/integration/gate-app-report.test.ts
 P tests/integration/onboard-customer.test.ts
 P tests/integration/approval-label.test.ts
+# Task 6c (the runner): pilot-only, never exported (scripts/lib/** above covers runner.mjs and engine/).
+P scripts/run-task.sh
+P tests/integration/run-task-fixture.ts
+P tests/integration/run-task.test.ts
+P tests/integration/run-task-isolation.test.ts
