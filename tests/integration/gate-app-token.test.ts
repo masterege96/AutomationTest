@@ -54,6 +54,30 @@ describe.concurrent("gate-app.sh token push", { timeout: TIMEOUT }, () => {
     }
   });
 
+  it("T2: GitHub's longer tokens with '_', '-' or '.' are accepted; a space, newline, quote or another prefix is refused with only its shape shown", async () => {
+    // built at run time so the secret scan sees no token-shaped literal
+    const long = ["ghs", "A1b2".repeat(40) + "_x-y.z" + "Q".repeat(60)].join("_");
+    const ok = await push(freshState({ tokenPatch: { push: { token: long } } }));
+    expect(ok.code, ok.out).toBe(0);
+    expect(tokenLine(ok)).toBe(long);
+    const secret = "S3cr3tPart" + "9".repeat(30);
+    for (const [tok, shape] of [
+      [["ghs", secret + " tail"].join("_"), /prefix ghs, \d+ characters, uses letters, digits, other characters/],
+      [["ghs", secret + "\ninjected"].join("_"), /other characters/],
+      [["ghs", secret + '"'].join("_"), /other characters/],
+      [["ght", secret].join("_"), /prefix ght, \d+ characters/],
+    ] as const) {
+      const r = await push(freshState({ tokenPatch: { push: { token: tok } } }));
+      failedClean(r);
+      expect(r.out).toMatch(shape);
+      expect(r.out).not.toContain("S3cr3tPart");
+      // sent back to GitHub to be revoked when it can go in a header at all; one with a space, newline or quote can't, and
+      // the run says so (it expires within the hour)
+      if (/[\s"]/.test(tok)) expect(deletes(r).length === 1 || r.out.includes("could not be revoked"), r.out).toBe(true);
+      else expect(deletes(r)).toHaveLength(1);
+    }
+  });
+
   it("T3: expires_at missing, in the past or two hours ahead -> exit 1, revoked", async () => {
     const iso = (ms: number) => new Date(Date.now() + ms).toISOString().replace(/\.\d+Z$/, "Z");
     for (const e of [null, iso(-60_000), iso(7_200_000)]) {

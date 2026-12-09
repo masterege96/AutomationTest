@@ -185,6 +185,7 @@ const srv = http.createServer((req, res) => {
         repository_selection: "selected", repositories: names.map((n) => ({ id: S.repos[n] ? S.repos[n].id : 1, full_name: n })),
         ...(S.tokenPatch[kindOf(body.permissions)] || {}) };
       if (ans.token === "<same>") ans.token = token;
+      else if (typeof ans.token === "string" && ans.token !== token) { S.tokens[ans.token] = S.tokens[token]; delete S.tokens[token]; save(S); } // a patched token can be used and revoked like the real one
       return send(201, ans);
     }
     if (p === "/installation/token" && req.method === "DELETE" && who === "token") {

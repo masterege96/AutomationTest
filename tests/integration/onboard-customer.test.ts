@@ -37,6 +37,14 @@ describe.concurrent("onboard-customer.sh", { timeout: TIMEOUT }, () => {
     expect(JSON.parse(readFileSync(join(fx.keyDir, "repos.json"), "utf8"))).toEqual({ repos: { [REPO]: { id: REPO_ID } } });
   });
 
+  it("AC2: GitHub's longer list token (with '_' and '-') is accepted and still revoked after use", async () => {
+    const s = freshState({ tokenPatch: { list: { token: ["ghs", "Zz9".repeat(50) + "_a-b" + "C".repeat(40)].join("_") } } });
+    const r = await onboard(fresh(s));
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("onboard-customer: DONE (owner/erp)");
+    expect(Object.values(r.state.tokens).every((t) => t.revoked)).toBe(true);
+  });
+
   it("AC2: gh missing -> exit 1, nothing asked or changed", async () => {
     const fx = fresh();
     const r = await onboard(fx, [REPO], { PATH: onlyTools(fx, ["bash", "node", "dirname"]) });
