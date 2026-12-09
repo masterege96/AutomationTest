@@ -57,7 +57,7 @@ done < <("${G[@]}" -C "$FW" ls-tree -r -z HEAD -- templates/workspace)
   || die "git has no user.name / user.email: run git config --global user.name and user.email first"
 mkdir -- "$TARGET" || die "can't create $TARGET"
 cleanup() { rm -rf -- "$TARGET"; }
-trap 'cleanup; die "failed; nothing left behind"' ERR
+trap 'cleanup; die "failed at line $LINENO; nothing left behind"' ERR
 set -E
 "${G[@]}" -C "$FW" archive --format=tar HEAD:templates/workspace | tar -x -C "$TARGET" --no-same-owner --no-same-permissions
 while IFS= read -r -d '' f; do
@@ -66,8 +66,9 @@ done < <(find "$TARGET" -type f -print0)
 if grep -rq '{{' -- "$TARGET"; then false; fi
 
 "${G[@]}" -C "$TARGET" init -q -b main
-# The repo must be the new folder itself, never one around it or elsewhere.
-[ "$("${G[@]}" -C "$TARGET" rev-parse --show-toplevel)" = "$(cd -- "$TARGET" && pwd -P)" ] || false
+# The repo must be the new folder itself, never one around it or elsewhere. Asked as "no way up to the top and the git
+# dir is ./.git", not by comparing paths: Git for Windows prints C:/... where Git Bash's pwd prints /c/...
+[ -z "$("${G[@]}" -C "$TARGET" rev-parse --show-cdup)" ] && [ "$("${G[@]}" -C "$TARGET" rev-parse --git-dir)" = .git ] || false
 "${G[@]}" -C "$TARGET" add -A -- .
 "${G[@]}" -C "$TARGET" commit -q --no-verify -m "Workspace for $CUSTOMER ($APP)"
 trap - ERR
