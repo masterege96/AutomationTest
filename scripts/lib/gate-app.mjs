@@ -688,10 +688,18 @@ async function report(o, a) {
       },
     });
     if (!isId(posted.id)) stop("GitHub's answer to the check run has no id");
-    // R4: the newest merge-gate check run of this App on the head is the one just posted
-    const runs = await allPages((q) => api("GET", q, { auth: `token ${gateTok}` }), `/repos/${repo}/commits/${head}/check-runs?check_name=merge-gate&app_id=${rec.id}&filter=all`, (j) => j.check_runs);
-    const newest = runs.filter((x) => x && isId(x.id) && x.name === "merge-gate" && (!x.app || x.app.id === rec.id)).reduce((m, x) => (x.id > m ? x.id : m), 0);
-    if (newest !== posted.id) stop(`a newer merge-gate check run (id ${newest}) is on this head: run the gate again`);
+    // R4: the newest merge-gate check run of this App on the head is the one just posted. GitHub's list can lag a
+    // just-posted run by a few seconds (seen live: an empty list), so a list without it is asked again; only a
+    // newer run, or one still missing after the waits, stops the report.
+    let newest = 0;
+    for (const wait of [0, 0.5, 1, 2, 3]) {
+      if (wait) await new Promise((res) => setTimeout(res, wait * 1000));
+      const runs = await allPages((q) => api("GET", q, { auth: `token ${gateTok}` }), `/repos/${repo}/commits/${head}/check-runs?check_name=merge-gate&app_id=${rec.id}&filter=all`, (j) => j.check_runs);
+      newest = runs.filter((x) => x && isId(x.id) && x.name === "merge-gate" && (!x.app || x.app.id === rec.id)).reduce((m, x) => (x.id > m ? x.id : m), 0);
+      if (newest >= posted.id) break;
+    }
+    if (newest > posted.id) stop(`a newer merge-gate check run (id ${newest}) is on this head: run the gate again`);
+    if (newest !== posted.id) stop(`GitHub doesn't list the merge-gate check run it accepted (id ${posted.id}) after 6.5 s: look at the PR's checks, and run the gate again if it isn't there`);
     say(`gate-app: merge-gate ${conclusion} posted on ${head.slice(0, 12)}${why ? ` (${why})` : ""}`);
     return conclusion === "success" ? 0 : 1;
   } finally {

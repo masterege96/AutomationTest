@@ -334,3 +334,14 @@ delete the `gate-test` repo, `~/gate-test`, `~/ws-gatetest` and `~/summary.md` i
   shows its cause. A refused token that can't be sent in a header (space, newline) is not sent back; the run says it could not be
   revoked and "thrown away" instead of claiming "revoked". Tests: "T2: GitHub's longer tokens ..." (gate-app-token)
   and "AC2: GitHub's longer list token ..." (onboard-customer).
+
+### orchestrator, 2026-12-09 (live check, part 3, report)
+
+- The person's real `gate-app.sh report` posted its check run, then stopped with "a newer merge-gate check run (id 0)
+  is on this head". Cause: GitHub's check-run list didn't include the just-posted run yet (it came back empty), and
+  R4 read "not the newest" as "a newer one exists". Fix (branch `fix/6b-report-lag`): the list is asked again after
+  0.5, 1, 2 and 3 s; only a run newer than the posted one stops with "newer", and one still missing after the waits
+  stops with its own message. Tests: two R4 rows in gate-app-report (a lagging list, a list that never shows it).
+- The same run's gate-check failed the leak check on the test commit's author and committer: the person made it with
+  their own git identity, which the deny list holds. That is the leak check working; the live-check steps now commit
+  with a neutral identity.

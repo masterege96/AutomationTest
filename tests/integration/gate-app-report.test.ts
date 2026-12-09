@@ -142,6 +142,20 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
     expect(r.out).toContain("a newer merge-gate check run (id 999999)");
   });
 
+  it("R4: GitHub's list leaves out the just-posted run at first (seen live) -> asked again, success posted, exit 0", async () => {
+    const r = await report(setup(ready((s) => { s.listLag = 2; })));
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("merge-gate success posted");
+    expect(r.out).not.toContain("newer merge-gate");
+  });
+
+  it("R4: the just-posted run never shows in the list -> exit 1, says so, no 'newer run' claim", async () => {
+    const r = await report(setup(ready((s) => { s.listLag = 99; })));
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/GitHub doesn't list the merge-gate check run it accepted \(id \d+\)/);
+    expect(r.out).not.toContain("newer merge-gate");
+  }, 30_000);
+
   it("R5: a symlinked, FIFO, empty or 70 KB summary -> exit 2 before gate-check; JSON-looking text is sent as data, the conclusion unchanged", async () => {
     const fx = setup(ready());
     const real = summary(fx);
