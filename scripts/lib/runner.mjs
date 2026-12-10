@@ -280,9 +280,21 @@ function tokenFile(o, clean = false) {
     say("run-task: setup: the Claude token file had a byte-order mark, a CR or spaces around the token: rewritten as the token and one line end");
   }
   // O1: an agent printing the token base64- or hex-encoded is the cheap bypass of the exact match
-  const b = Buffer.from(tok, "utf8");
-  HIDE.push(tok, b.toString("base64"), b.toString("base64").replace(/=+$/, ""), b.toString("base64url"), b.toString("hex"), b.toString("hex").toUpperCase());
+  hideToken(tok);
   return { ...place, tok };
+}
+// hideToken (O1): the token, its hex forms and its base64 forms at all three byte offsets. Base64 of data that holds
+// the token at an offset k (mod 3) contains a fixed run of characters: the encoding of the token's whole 3-byte
+// groups at that offset, without the first group (it mixes in the byte(s) before) and the last partial one.
+export function hideToken(tok) {
+  const b = Buffer.from(tok, "utf8");
+  HIDE.push(tok, b.toString("hex"), b.toString("hex").toUpperCase());
+  for (const k of [0, 1, 2]) {
+    const x = Buffer.concat([Buffer.alloc(k), b]);
+    const whole = x.subarray(0, Math.floor(x.length / 3) * 3);
+    for (const enc of ["base64", "base64url"]) HIDE.push(whole.toString(enc).slice(k ? 4 : 0));
+  }
+  HIDE.sort((p, q) => q.length - p.length); // longer forms first
 }
 function limitTokenFile(file, os) {
   if (os !== "windows") { fs.chmodSync(file, 0o600); return; }
@@ -488,10 +500,11 @@ function inspectProblem(ctx, j, mounts, want = { image: ctx.rec.image, network: 
 // second while it runs; a non-empty answer kills the container (X4).
 function dockerStart(id, limit, o = {}) {
   return new Promise((resolve) => {
-    let out = "", err = "", timedOut = false, stopped = "", fd = null, written = 0, tail = Buffer.alloc(0);
+    let out = "", err = "", timedOut = false, stopped = "", fd = null, written = 0, seen = 0, tail = Buffer.alloc(0);
     if (o.log) fd = fs.openSync(o.log, "wx", 0o600);
     const kill = () => { spawnSync("docker", ["kill", id], { env: dockerEnv(), windowsHide: true, timeout: 60_000 }); c.kill("SIGKILL"); };
     const toLog = (d) => {
+      seen += d.length;
       tail = Buffer.concat([tail, d]).subarray(-65536);
       if (written >= o.cap) return;
       const part = d.subarray(0, o.cap - written);
@@ -509,7 +522,7 @@ function dockerStart(id, limit, o = {}) {
     const done = (code) => {
       clearTimeout(t); if (w) clearInterval(w);
       if (fd !== null) { try { fs.closeSync(fd); } catch { /* closed */ } out = tail.toString("utf8"); }
-      resolve({ code, out, err, timedOut, stopped });
+      resolve({ code, out, err, timedOut, stopped, outCut: seen > tail.length });
     };
     c.on("error", () => done(-1));
     c.on("close", (code) => done(code));
@@ -625,6 +638,7 @@ function readRegular(p, max) {
   if (st.size > max) stop(`${path.basename(p)} after the install is larger than ${max} bytes`);
   return fs.readFileSync(p);
 }
+const INSTALL_FILES = ["package.json", "package-lock.json", "runner.npmrc", "global.npmrc", "node_modules"];
 const sha256hex = (b) => createHash("sha256").update(b).digest("hex");
 // npmInstall (N1-N9, Q1-Q5): one install from package.json (checked) and a lockfile (checked) or none, into a fresh
 // folder of this run. resolve: the runner makes or updates the lockfile first (npm install --package-lock-only
@@ -633,22 +647,28 @@ async function npmInstall(ctx, pkgBuf, lockBuf, resolve) {
   const n = ctx.installs = (ctx.installs || 0) + 1;
   const proxy = `http://${ctx.rec.npmProxy}:8888`;
   const envs = {
-    HOME: "/home/agent", PATH: TOOL_PATH, NPM_CONFIG_IGNORE_SCRIPTS: "true", NPM_CONFIG_USERCONFIG: "/install/runner.npmrc", NPM_CONFIG_GLOBALCONFIG: "/install/runner.npmrc",
+    HOME: "/home/agent", PATH: TOOL_PATH, NPM_CONFIG_IGNORE_SCRIPTS: "true", NPM_CONFIG_USERCONFIG: "/install/runner.npmrc", NPM_CONFIG_GLOBALCONFIG: "/install/global.npmrc",
     NPM_CONFIG_UPDATE_NOTIFIER: "false", NPM_CONFIG_AUDIT: "false", NPM_CONFIG_FUND: "false", NPM_CONFIG_CACHE: "/home/agent/.npm", HTTPS_PROXY: proxy, HTTP_PROXY: proxy,
   };
-  const flags = ["--ignore-scripts", "--no-audit", "--no-fund", "--userconfig", "/install/runner.npmrc", "--globalconfig", "/install/runner.npmrc"];
+  // npm 10 refuses one file as both user and global config ("double-loading config"): the global one is a second,
+  // empty runner-written file (the user config wins over it anyway)
+  const flags = ["--ignore-scripts", "--no-audit", "--no-fund", "--userconfig", "/install/runner.npmrc", "--globalconfig", "/install/global.npmrc"];
   const fresh = (name, lb) => {
     const d = path.join(ctx.runDir, name);
     fs.mkdirSync(d, { mode: 0o700 });
     fs.writeFileSync(path.join(d, "package.json"), pkgBuf, { flag: "wx", mode: 0o644 });
     if (lb) fs.writeFileSync(path.join(d, "package-lock.json"), lb, { flag: "wx", mode: 0o644 });
     fs.writeFileSync(path.join(d, "runner.npmrc"), NPMRC(proxy), { flag: "wx", mode: 0o644 });
+    fs.writeFileSync(path.join(d, "global.npmrc"), "", { flag: "wx", mode: 0o644 });
     if (ctx.user === "10001:10001" && typeof process.getuid === "function" && process.getuid() === 0) spawnSync("chown", ["-R", "10001:10001", "--", d]);
     return d;
   };
   const npmFailed = (r, what) => {
     if (r.code === 0) return;
     passOn(redact(`${r.out}\n${r.err}`).split(/\r?\n/).filter((l) => l.trim()).slice(-10).map((l) => l.slice(0, 300)).join("\n"));
+    // Z3: npm's ETARGET for --before, as one line ("No matching version found for <name>@<range> with a date before ...")
+    const nt = /No matching version found for (\S+?)@(\S+) with a date before/.exec(`${r.out}\n${r.err}`);
+    if (nt) stop(`no version of ${esc(nt[1].slice(0, 100))} matching ${esc(nt[2].slice(0, 60))} is older than ${ctx.minAgeDays} days (RUNNER_DEP_MIN_AGE_DAYS); nothing was installed`);
     stop(`npm ${what} failed (exit ${r.code}); nothing was installed`);
   };
   let lb = lockBuf;
@@ -684,7 +704,7 @@ async function npmInstall(ctx, pkgBuf, lockBuf, resolve) {
   if (!st) fs.mkdirSync(nm, { mode: 0o755 });
   const w = walkModules(nm, { bytes: ctx.maxModulesMb << 20, files: MAX_FILES, win: WIN });
   if (w.err) fail(w.err);
-  for (const e of fs.readdirSync(dir)) if (!["package.json", "package-lock.json", "runner.npmrc", "node_modules"].includes(e)) fail(`the install wrote ${esc(e.slice(0, 60))} next to node_modules: refused`);
+  for (const e of fs.readdirSync(dir)) if (!INSTALL_FILES.includes(e)) fail(`the install wrote ${esc(e.slice(0, 60))} next to node_modules: refused`);
   return { dir, lockBuf: lb, lockSha, entries: lk.entries, files: w.files, bytes: w.bytes };
 }
 // blobIn: a regular file of <tree-ish> or null when it is not there (a symlink or submodule at that path stops the run)
@@ -1028,6 +1048,147 @@ async function step(ctx, name, fn) {
   }
 }
 
+// installAfterImport (6d AC1, AC4; Z2, N7, Q5, D1): the second install when the agent changed package.json, or the
+// first when it made one; the runner's lockfile joins the commit (changed) when it differs from the app's. Returns
+// the package.json that is committed (null: none).
+async function installAfterImport(ctx, changed, wsDir) {
+  const pkgChange = changed.find((c) => c.p === "package.json");
+  const finalPkg = pkgChange ? pkgChange.buf : (ctx.removed.includes("package.json") ? null : ctx.basePkg);
+  if (!finalPkg && ctx.baseLock) { ctx.step = "install"; stop("package.json was removed but package-lock.json stays: refused"); }
+  if (finalPkg) {
+    const again = !ctx.inst || !finalPkg.equals(ctx.basePkg);
+    const body = async () => {
+      if (again) {
+        const pk = packageProblem(finalPkg);
+        if (pk.err) stop(pk.err);
+        const nd = newDirectProblem(ctx.basePkgJson ? ctx.basePkgJson.direct : null, pk.direct, ctx.brief.deps);
+        if (nd) stop(nd);
+        const from = ctx.inst ? ctx.inst.lockBuf : null;
+        if (ctx.inst) { fs.rmSync(ctx.inst.dir, { recursive: true, force: true }); ctx.inst = null; } // Q5: never reused
+        ctx.inst = await npmInstall(ctx, finalPkg, from, true);
+      }
+      const lockNow = ctx.inst.lockBuf;
+      if (!ctx.baseLock || !lockNow.equals(ctx.baseLock)) {
+        const bad = pathProblem("package-lock.json", ctx.allowedRes);
+        if (bad) stop(`${bad} (the runner made package-lock.json for the app: add it to the brief's Allowed paths)`);
+        scanSecret(lockNow, "package-lock.json");
+        changed.push({ p: "package-lock.json", buf: lockNow, mode: "100644" });
+      }
+      const newPkg = packageProblem(finalPkg).pkg;
+      const d = depChanges(ctx.baseEntries || null, ctx.inst.entries, ctx.basePkgJson ? ctx.basePkgJson.pkg : null, newPkg);
+      ctx.deps = d;
+      Object.assign(ctx.metrics, { deps_added: d.counts.added, deps_removed: d.counts.removed, deps_changed: d.counts.changed, install_script_pkgs: d.counts.installScripts });
+      const all = [...d.pkgNotes, ...d.lines];
+      if (all.length) {
+        fs.writeFileSync(path.join(ctx.runDir, "deps.txt"), `${all.join("\n")}\n`, { flag: "wx", mode: 0o600 });
+        say(`run-task: install: dependency change: ${d.counts.added} added, ${d.counts.removed} removed, ${d.counts.changed} changed (${d.counts.direct} direct, ${d.counts.transitive} transitive; ${d.counts.installScripts} with an install script, not run); a risky change: the PR needs your risky-approved label`);
+        for (const l of all.slice(0, 100)) say(`   ${l}`);
+        if (all.length > 100) say(`   ... ${all.length - 100} more in ${path.join(ctx.runDir, "deps.txt")}`);
+      }
+      if (again) say(`run-task: install: ok (${ctx.inst.entries.size} package(s), ${ctx.inst.files} file(s); package-lock.json by the runner)`);
+    };
+    if (again) await step(ctx, "install", body); else { ctx.step = "install"; await body(); }
+  }
+  ctx.metrics.lockfile_sha256 = ctx.inst && finalPkg ? ctx.inst.lockSha : null;
+  if (ctx.deps && (ctx.deps.lines.length || ctx.deps.pkgNotes.length)) {
+    // Z2 (c), D1: the PR body's checks section names the dependency change and the label it needs
+    const list = [...ctx.deps.pkgNotes, ...ctx.deps.lines];
+    ctx.prBody += `\n## Checks\n\nDependency change (a risky change: merge only after you add the risky-approved label):\n\n${list.slice(0, 50).map((l) => `- ${l}`).join("\n")}${list.length > 50 ? `\n- ... ${list.length - 50} more` : ""}\n`;
+    ctx.depsRisky = true;
+    const named = prTextProblem(ctx.prBody, { paths: [wsDir, ctx.wsReal], name: `ws-${ctx.customer}` });
+    if (named) stop(`the PR text names ${named}: nothing was pushed`);
+    fs.writeFileSync(ctx.prText, `${ctx.prTitle}\n\n${ctx.prBody}\n`, { mode: 0o600 });
+    scanSecret(fs.readFileSync(ctx.prText), "the PR text");
+  }
+  return finalPkg;
+}
+// testStep (6d X, O, V): writes the tree that is committed next (ctx.newTree, X5) and runs the brief's test command on
+// exactly that tree in a fresh container from the install image: no network, no token, node_modules read-only
+async function testStep(ctx, changed, finalPkg) {
+  if (!changed.length && !ctx.removed.length) ctx.newTree = gitOut(ctx.repo, ["rev-parse", "--verify", "--end-of-options", `${ctx.start}^{tree}`], "the start tree can't be read");
+  else {
+    const idx = path.join(ctx.runDir, "index");
+    const env = { GIT_INDEX_FILE: idx };
+    gitOut(ctx.repo, ["read-tree", "--end-of-options", ctx.start], "could not read the start tree", { env });
+    const recs = [];
+    for (const c of changed) {
+      const oid = gitOut(ctx.repo, ["hash-object", "-w", "--no-filters", "--stdin"], "could not store a file", { input: c.buf });
+      if (!SHA_RE.test(oid)) stop("git gave an unexpected object id");
+      recs.push(`${c.mode} ${oid}\t${c.p}\0`);
+    }
+    for (const p of ctx.removed) recs.push(`0 ${"0".repeat(40)}\t${p}\0`);
+    gitOut(ctx.repo, ["update-index", "-z", "--index-info"], "could not stage the files", { env, input: recs.join("") });
+    ctx.newTree = gitOut(ctx.repo, ["write-tree"], "could not write the tree", { env });
+  }
+  if (!SHA_RE.test(ctx.newTree)) stop("git gave an unexpected tree id");
+  if (!finalPkg) { ctx.metrics.tests = "skipped"; say("run-task: test: SKIPPED (no package.json)"); return; }
+  // N7: the tree holds exactly the package files that were installed
+  const tp = blobIn(ctx.repo, ctx.newTree, "package.json"), tl = blobIn(ctx.repo, ctx.newTree, "package-lock.json");
+  if (!tp || !tp.equals(finalPkg) || !tl || sha256hex(tl) !== ctx.inst.lockSha) stop("the tree to commit doesn't hold the package.json and package-lock.json that were installed");
+  const cmd = testArgv(ctx.brief.test);
+  if (!cmd) stop("the test command is not allowed", 2);
+  // V3: npm test and npm run <script> need that script (npm's own "Missing script" reads like a test failure)
+  if (cmd[0] === "npm") {
+    const script = cmd[1] === "test" ? "test" : cmd[2];
+    const scripts = (packageProblem(finalPkg).pkg || {}).scripts;
+    if (!scripts || typeof scripts !== "object" || typeof scripts[script] !== "string") {
+      ctx.metrics.tests = "fail";
+      stop(`package.json has no ${script} script: add one, or a | Test | row with another command (${cmd.join(" ")} would fail); nothing was committed`);
+    }
+  }
+  const work = path.join(ctx.runDir, "test-work");
+  fs.mkdirSync(work, { mode: 0o700 });
+  exportTree(ctx.repo, ctx.newTree, work);
+  const nmDst = path.join(work, "node_modules");
+  fs.rmSync(nmDst, { recursive: true, force: true });
+  fs.mkdirSync(nmDst, { mode: 0o755 });
+  if (ctx.user === "10001:10001" && typeof process.getuid === "function" && process.getuid() === 0) spawnSync("chown", ["-R", "10001:10001", "--", work]);
+  const log = path.join(ctx.runDir, "test.log");
+  const cap = ctx.testMaxMb << 20;
+  // X4: the writable copy is capped while the tests run, in bytes and in entries (L6: millions of empty files would
+  // use up inodes and stall this walk); node_modules is the install's, read-only
+  const watch = () => {
+    let total = 0, count = 0;
+    const stack = [work];
+    while (stack.length) {
+      const d = stack.pop();
+      let names = [];
+      try { names = fs.readdirSync(d); } catch { continue; }
+      for (const nme of names) {
+        const p = path.join(d, nme);
+        if (p === nmDst) continue;
+        if (++count > ctx.testMaxFiles) return `the tests made more than ${ctx.testMaxFiles} files in their copy of the app`;
+        let st;
+        try { st = fs.lstatSync(p); } catch { continue; }
+        if (st.isDirectory()) stack.push(p); else total += st.size;
+        if (total > cap) return `the tests wrote more than ${ctx.testMaxMb} MB into their copy of the app`;
+      }
+    }
+    return "";
+  };
+  say(`run-task: test: ${cmd.join(" ")} (no network, no token, limit ${ctx.testTimeout} s)`);
+  const t0 = Date.now();
+  let r;
+  try {
+    r = await toolStep(ctx, "test", "test", [{ src: work, dst: "/work", ro: false }, { src: path.join(ctx.inst.dir, "node_modules"), dst: "/work/node_modules", ro: true }],
+      { HOME: "/home/agent", PATH: TOOL_PATH, CI: "true", NODE_ENV: "test", NPM_CONFIG_OFFLINE: "true", NPM_CONFIG_YES: "false", NPM_CONFIG_UPDATE_NOTIFIER: "false", NPM_CONFIG_FUND: "false", NPM_CONFIG_AUDIT: "false" },
+      cmd, { limit: ctx.testTimeout, log, watch });
+  } catch (e) { ctx.metrics.tests = "fail"; throw e; } finally { fs.rmSync(work, { recursive: true, force: true }); } // X4: never imported or committed
+  ctx.metrics.test_exit = Number.isInteger(r.code) && r.code >= 0 ? r.code : null;
+  // O3: pass or fail by the exit code only; O1, O2: the last lines, redacted (L5: before they are cut, and without a
+  // first line that the 64 KB tail started inside), escaped, cut, prefixed
+  if (r.code !== 0) {
+    ctx.metrics.tests = "fail";
+    const lines = r.out.split(/\r?\n/);
+    if (r.outCut) lines.shift();
+    const tail = lines.filter((l) => l.trim() !== "").slice(-30).map((l) => redact(l)).map((l) => (l.length > 300 ? `${l.slice(0, 300)} [cut]` : l));
+    passOn(tail.join("\n"));
+    stop(`the tests failed (${cmd.join(" ")} exited ${r.code}); full output in ${log}; nothing was committed`);
+  }
+  ctx.metrics.tests = "pass";
+  say(`run-task: test: PASS (${cmd.join(" ")}, ${Math.round((Date.now() - t0) / 1000)} s)`);
+}
+
 async function run(o, a) {
   if (a.length !== 2) stop("usage: run-task.sh --workspace <dir> --task <id>", 2);
   const [wsArg, id] = a;
@@ -1054,6 +1215,7 @@ async function run(o, a) {
       ctx.minAgeDays = setting("RUNNER_DEP_MIN_AGE_DAYS", 7, 0, 365);
       ctx.maxModulesMb = setting("RUNNER_MODULES_MAX_MB", 1024, 1, 16384);
       ctx.testMaxMb = setting("RUNNER_TEST_MAX_MB", 1024, 1, 16384);
+      ctx.testMaxFiles = setting("RUNNER_TEST_MAX_FILES", 100_000, 10, 999_999);
       // I4, E4: the adapter must run its engine in the runner's container; there is no host mode
       const engine = process.env.RUNNER_ENGINE || "claude";
       if (!/^[a-z][a-z0-9-]{0,30}$/.test(engine) || !fs.existsSync(path.join(ENGINES, `${engine}.mjs`))) stop(`no engine adapter named ${esc(engine)} in scripts/lib/engine/`, 2);
@@ -1196,7 +1358,11 @@ async function run(o, a) {
         const pk = packageProblem(ctx.basePkg);
         if (pk.err) stop(pk.err);
         ctx.basePkgJson = pk;
-        if (ctx.baseLock) { const lk = lockProblem(ctx.baseLock); if (lk.err) stop(lk.err); ctx.baseEntries = lk.entries; }
+        if (ctx.baseLock) { const lk = lockProblem(ctx.baseLock); if (lk.err) stop(lk.err); ctx.baseEntries = lk.entries; } else {
+          // the runner makes the app's lockfile and commits it: refused now, before any container or engine cost
+          const bad = pathProblem("package-lock.json", ctx.allowedRes);
+          if (bad) stop(`${bad} (the app has no package-lock.json, so the runner makes one and commits it: add package-lock.json to the brief's Allowed paths)`);
+        }
         ctx.inst = await npmInstall(ctx, ctx.basePkg, ctx.baseLock, !ctx.baseLock);
         say(`run-task: install: ok (${ctx.inst.entries.size} package(s) from ${ctx.baseLock ? "the app's" : "a runner-made"} package-lock.json, ${ctx.inst.files} file(s); no token, registry only, scripts off)`);
       });
@@ -1256,128 +1422,9 @@ async function run(o, a) {
       say(`run-task: import: ok (${changed.length} changed or new, ${removed.length} removed, all inside Allowed paths)`);
     });
 
-    // 6d (AC1, AC4): the second install when the agent changed package.json, or the first when it made one; the
-    // runner's lockfile joins the commit when it differs from the app's
-    const pkgChange = changed.find((c) => c.p === "package.json");
-    const finalPkg = pkgChange ? pkgChange.buf : (ctx.removed.includes("package.json") ? null : ctx.basePkg);
-    if (!finalPkg && ctx.baseLock) stop("package.json was removed but package-lock.json stays: refused");
-    if (finalPkg) {
-      const again = !ctx.inst || !finalPkg.equals(ctx.basePkg);
-      const body = async () => {
-        if (again) {
-          const pk = packageProblem(finalPkg);
-          if (pk.err) stop(pk.err);
-          const nd = newDirectProblem(ctx.basePkgJson ? ctx.basePkgJson.direct : null, pk.direct, ctx.brief.deps);
-          if (nd) stop(nd);
-          const from = ctx.inst ? ctx.inst.lockBuf : null;
-          if (ctx.inst) { fs.rmSync(ctx.inst.dir, { recursive: true, force: true }); ctx.inst = null; } // Q5: never reused
-          ctx.inst = await npmInstall(ctx, finalPkg, from, true);
-        }
-        const lockNow = ctx.inst.lockBuf;
-        if (!ctx.baseLock || !lockNow.equals(ctx.baseLock)) {
-          const bad = pathProblem("package-lock.json", ctx.allowedRes);
-          if (bad) stop(`${bad} (the runner made package-lock.json for the app: add it to the brief's Allowed paths)`);
-          scanSecret(lockNow, "package-lock.json");
-          changed.push({ p: "package-lock.json", buf: lockNow, mode: "100644" });
-        }
-        const newPkg = packageProblem(finalPkg).pkg;
-        const d = depChanges(ctx.baseEntries || null, ctx.inst.entries, ctx.basePkgJson ? ctx.basePkgJson.pkg : null, newPkg);
-        ctx.deps = d;
-        Object.assign(ctx.metrics, { deps_added: d.counts.added, deps_removed: d.counts.removed, deps_changed: d.counts.changed, install_script_pkgs: d.counts.installScripts });
-        const all = [...d.pkgNotes, ...d.lines];
-        if (all.length) {
-          fs.writeFileSync(path.join(ctx.runDir, "deps.txt"), `${all.join("\n")}\n`, { flag: "wx", mode: 0o600 });
-          say(`run-task: install: dependency change: ${d.counts.added} added, ${d.counts.removed} removed, ${d.counts.changed} changed (${d.counts.direct} direct, ${d.counts.transitive} transitive; ${d.counts.installScripts} with an install script, not run); a risky change: the PR needs your risky-approved label`);
-          for (const l of all.slice(0, 100)) say(`   ${l}`);
-          if (all.length > 100) say(`   ... ${all.length - 100} more in ${path.join(ctx.runDir, "deps.txt")}`);
-        }
-        if (again) say(`run-task: install: ok (${ctx.inst.entries.size} package(s), ${ctx.inst.files} file(s); package-lock.json by the runner)`);
-      };
-      if (again) await step(ctx, "install", body); else { ctx.step = "install"; await body(); }
-    }
-    ctx.metrics.lockfile_sha256 = ctx.inst && finalPkg ? ctx.inst.lockSha : null;
-    if (ctx.deps && (ctx.deps.lines.length || ctx.deps.pkgNotes.length)) {
-      // Z2 (c), D1: the PR body's checks section names the dependency change and the label it needs
-      const list = [...ctx.deps.pkgNotes, ...ctx.deps.lines];
-      ctx.prBody += `\n## Checks\n\nDependency change (a risky change: merge only after you add the risky-approved label):\n\n${list.slice(0, 50).map((l) => `- ${l}`).join("\n")}${list.length > 50 ? `\n- ... ${list.length - 50} more` : ""}\n`;
-      ctx.depsRisky = true;
-      const named = prTextProblem(ctx.prBody, { paths: [wsDir, ctx.wsReal], name: `ws-${ctx.customer}` });
-      if (named) stop(`the PR text names ${named}: nothing was pushed`);
-      fs.writeFileSync(ctx.prText, `${ctx.prTitle}\n\n${ctx.prBody}\n`, { mode: 0o600 });
-      scanSecret(fs.readFileSync(ctx.prText), "the PR text");
-    }
-
-    // X5: the tree the tests run on is the tree that is committed
-    await step(ctx, "test", async () => {
-      if (!changed.length && !ctx.removed.length) ctx.newTree = gitOut(ctx.repo, ["rev-parse", "--verify", "--end-of-options", `${ctx.start}^{tree}`], "the start tree can't be read");
-      else {
-        const idx = path.join(ctx.runDir, "index");
-        const env = { GIT_INDEX_FILE: idx };
-        gitOut(ctx.repo, ["read-tree", "--end-of-options", ctx.start], "could not read the start tree", { env });
-        const recs = [];
-        for (const c of changed) {
-          const oid = gitOut(ctx.repo, ["hash-object", "-w", "--no-filters", "--stdin"], "could not store a file", { input: c.buf });
-          if (!SHA_RE.test(oid)) stop("git gave an unexpected object id");
-          recs.push(`${c.mode} ${oid}\t${c.p}\0`);
-        }
-        for (const p of ctx.removed) recs.push(`0 ${"0".repeat(40)}\t${p}\0`);
-        gitOut(ctx.repo, ["update-index", "-z", "--index-info"], "could not stage the files", { env, input: recs.join("") });
-        ctx.newTree = gitOut(ctx.repo, ["write-tree"], "could not write the tree", { env });
-      }
-      if (!SHA_RE.test(ctx.newTree)) stop("git gave an unexpected tree id");
-      if (!finalPkg) { ctx.metrics.tests = "skipped"; say("run-task: test: SKIPPED (no package.json)"); return; }
-      // N7: the tree holds exactly the package files that were installed
-      const tp = blobIn(ctx.repo, ctx.newTree, "package.json"), tl = blobIn(ctx.repo, ctx.newTree, "package-lock.json");
-      if (!tp || !tp.equals(finalPkg) || !tl || sha256hex(tl) !== ctx.inst.lockSha) stop("the tree to commit doesn't hold the package.json and package-lock.json that were installed");
-      const cmd = testArgv(ctx.brief.test);
-      if (!cmd) stop("the test command is not allowed", 2);
-      const work = path.join(ctx.runDir, "test-work");
-      fs.mkdirSync(work, { mode: 0o700 });
-      exportTree(ctx.repo, ctx.newTree, work);
-      const nmDst = path.join(work, "node_modules");
-      fs.rmSync(nmDst, { recursive: true, force: true });
-      fs.mkdirSync(nmDst, { mode: 0o755 });
-      if (ctx.user === "10001:10001" && typeof process.getuid === "function" && process.getuid() === 0) spawnSync("chown", ["-R", "10001:10001", "--", work]);
-      const log = path.join(ctx.runDir, "test.log");
-      const cap = ctx.testMaxMb << 20;
-      // X4: the writable copy is size-capped while the tests run (node_modules is the install's, read-only)
-      const watch = () => {
-        let total = 0;
-        const stack = [work];
-        while (stack.length) {
-          const d = stack.pop();
-          let names = [];
-          try { names = fs.readdirSync(d); } catch { continue; }
-          for (const nme of names) {
-            const p = path.join(d, nme);
-            if (p === nmDst) continue;
-            let st;
-            try { st = fs.lstatSync(p); } catch { continue; }
-            if (st.isDirectory()) stack.push(p); else total += st.size;
-            if (total > cap) return `the tests wrote more than ${ctx.testMaxMb} MB into their copy of the app`;
-          }
-        }
-        return "";
-      };
-      say(`run-task: test: ${cmd.join(" ")} (no network, no token, limit ${ctx.testTimeout} s)`);
-      const t0 = Date.now();
-      let r;
-      try {
-        r = await toolStep(ctx, "test", "test", [{ src: work, dst: "/work", ro: false }, { src: path.join(ctx.inst.dir, "node_modules"), dst: "/work/node_modules", ro: true }],
-          { HOME: "/home/agent", PATH: TOOL_PATH, CI: "true", NODE_ENV: "test", NPM_CONFIG_OFFLINE: "true", NPM_CONFIG_YES: "false", NPM_CONFIG_UPDATE_NOTIFIER: "false", NPM_CONFIG_FUND: "false", NPM_CONFIG_AUDIT: "false" },
-          cmd, { limit: ctx.testTimeout, log, watch });
-      } catch (e) { ctx.metrics.tests = "fail"; throw e; } finally { fs.rmSync(work, { recursive: true, force: true }); } // X4: never imported or committed
-      ctx.metrics.test_exit = Number.isInteger(r.code) && r.code >= 0 ? r.code : null;
-      // O3: pass or fail by the exit code only; O1, O2: the last lines, redacted, escaped, cut, prefixed
-      if (r.code !== 0) {
-        ctx.metrics.tests = "fail";
-        const tail = r.out.split(/\r?\n/).filter((l) => l.trim() !== "").slice(-30).map((l) => (l.length > 300 ? `${l.slice(0, 300)} [cut]` : l));
-        passOn(tail.join("\n"));
-        stop(`the tests failed (${cmd.join(" ")} exited ${r.code}); full output in ${log}; nothing was committed`);
-      }
-      ctx.metrics.tests = "pass";
-      say(`run-task: test: PASS (${cmd.join(" ")}, ${Math.round((Date.now() - t0) / 1000)} s)`);
-    });
+    // 6d (AC1, AC4): the second install (or the first, when the agent made package.json); then the tests (X5)
+    const finalPkg = await installAfterImport(ctx, changed, wsDir);
+    await step(ctx, "test", () => testStep(ctx, changed, finalPkg));
 
     await step(ctx, "commit", async () => {
       if (!changed.length && !ctx.removed.length) { ctx.head = ctx.start; say("run-task: commit: nothing new (resumed branch kept as it is)"); return; }

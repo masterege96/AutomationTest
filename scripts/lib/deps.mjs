@@ -15,7 +15,13 @@ import path from "node:path";
 export const REGISTRY = "https://registry.npmjs.org/";
 // npm's package name rule (validate-npm-package-name, new packages): lower case, url-safe, at most 214 characters
 const NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
-export const nameOk = (n) => typeof n === "string" && n.length <= 214 && NAME_RE.test(n) && !/(^|\/)\.|node_modules|favicon\.ico/.test(n);
+// the legacy rule: registry packages published before the lower-case rule keep their capitals (JSONStream is a common
+// transitive one); accepted in package.json and the lockfile, never as a new direct name (the brief's Dependencies row
+// takes the new rule only)
+const LEGACY_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[A-Za-z0-9][A-Za-z0-9._~-]*$/;
+const nameRule = (re) => (n) => typeof n === "string" && n.length <= 214 && re.test(n) && !/(^|\/)\.|node_modules|favicon\.ico/i.test(n);
+export const nameOk = nameRule(NAME_RE);
+export const legacyNameOk = nameRule(LEGACY_RE);
 const SEMVER_RE = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-[0-9A-Za-z-]{1,40}(\.[0-9A-Za-z-]{1,40}){0,5})?(\+[0-9A-Za-z-]{1,40}(\.[0-9A-Za-z-]{1,40}){0,5})?$/;
 export const versionOk = (v) => typeof v === "string" && v.length <= 100 && SEMVER_RE.test(v);
 const PART = "(?:0|[1-9][0-9]{0,8}|x|X|\\*)";
@@ -48,7 +54,7 @@ function overridesProblem(o, depth = 0) {
     if (k !== ".") {
       const at = k.lastIndexOf("@");
       const name = at > 0 ? k.slice(0, at) : k, range = at > 0 ? k.slice(at + 1) : "";
-      if (!nameOk(name) || (at > 0 && !rangeOk(range))) return `overrides holds ${show(k)}: not a package name (with an optional @range)`;
+      if (!legacyNameOk(name) || (at > 0 && !rangeOk(range))) return `overrides holds ${show(k)}: not a package name (with an optional @range)`;
     }
     if (typeof v === "string") { if (!rangeOk(v)) return `overrides sets ${show(k)} to ${show(v)}: not a registry version range`; } else {
       const bad = overridesProblem(v, depth + 1);
@@ -68,7 +74,7 @@ export function packageProblem(buf) {
     if (d === undefined) continue;
     if (!d || typeof d !== "object" || Array.isArray(d)) return { err: `package.json's ${sec} is not an object` };
     for (const [name, spec] of Object.entries(d)) {
-      if (!nameOk(name)) return { err: `package.json's ${sec} holds ${show(name)}: not a valid package name` };
+      if (!legacyNameOk(name)) return { err: `package.json's ${sec} holds ${show(name)}: not a valid package name` };
       if (!rangeOk(spec)) return { err: `${name}: not a registry package (package.json gives ${show(spec)}; only a plain version range is allowed, never git, github:, a URL, file:, link:, workspace:, npm: or a dist-tag)` };
       if (!direct.has(name) || sec !== "peerDependencies") direct.set(name, { spec, section: sec });
     }
@@ -81,7 +87,7 @@ export function packageProblem(buf) {
 export function keyName(key) {
   if (typeof key !== "string" || !key.startsWith("node_modules/") || key.includes("\\") || key.length > 1000) return null;
   const parts = key.slice("node_modules/".length).split("/node_modules/");
-  for (const p of parts) if (!nameOk(p) || p.split("/").some((s) => s === "." || s === "..")) return null;
+  for (const p of parts) if (!legacyNameOk(p) || p.split("/").some((s) => s === "." || s === "..")) return null;
   return parts[parts.length - 1];
 }
 export const tarballUrl = (name, version) => `${REGISTRY}${name}/-/${name.replace(/^@[^/]+\//, "")}-${version}.tgz`;
@@ -105,6 +111,8 @@ export function lockProblem(buf) {
     }
     const name = keyName(key);
     if (!name) return { err: `package-lock.json has the entry ${show(key)}: not a node_modules/<name> path` };
+    // L3: a package with its own npm-shrinkwrap.json brings a subtree npm installs from that file, past every check here
+    if (e.hasShrinkwrap === true) return { err: `${name}: has its own npm-shrinkwrap.json (hasShrinkwrap in package-lock.json): refused (its packages would not be checked)` };
     if (e.link === true || e.inBundle === true) return { err: `${name}: not a registry package (a link or a bundled package in package-lock.json)` };
     if (e.name !== undefined && e.name !== name) return { err: `${name}: not a registry package (package-lock.json names it ${show(e.name)}: an alias)` };
     if (!versionOk(e.version)) return { err: `${name}: package-lock.json gives no plain version` };
@@ -132,6 +140,8 @@ export function newDirectProblem(baseDirect, direct, allowed) {
   const fresh = [...direct.keys()].filter((n) => !(baseDirect && baseDirect.has(n)));
   const out = fresh.filter((n) => !(allowed || []).includes(n));
   if (!out.length) return "";
+  const legacy = out.find((n) => !nameOk(n));
+  if (legacy) return `${legacy} is a legacy package name (capital letters): a new direct dependency must have a lower-case name`;
   return `${out.slice(0, 5).join(", ")}${out.length > 5 ? ` and ${out.length - 5} more` : ""} ${out.length === 1 ? "is" : "are"} not in the brief's Dependencies (add a | Dependencies | row naming each new direct dependency)`;
 }
 // depChanges (D1-D3): computed from the two lockfiles (never from the agent's words). Returns
@@ -198,9 +208,38 @@ export function testArgv(cmd) {
   return null;
 }
 // walkModules (Q2, Q3): the tree an install container wrote, read with lstat (a link is never followed). Refused:
-// a symlink whose target is absolute or leads outside the folder, anything but a folder, regular file or symlink,
-// a hard-linked file, a setuid or setgid bit; more than caps.bytes in all or caps.files entries. Returns
-// { files, bytes } or { err }.
+// a symlink whose target is absolute or leads outside the folder (the whole chain resolved on paper: each link
+// relative to its own folder, every hop inside node_modules), anything but a folder, regular file or symlink, a
+// hard-linked file, a setuid or setgid bit, a .bin entry named like a tool of the test image (it would come first on
+// PATH in npm test; npm makes .bin links from the tarball's package.json, which can differ from the lockfile's bin);
+// more than caps.bytes in all or caps.files entries. Returns { files, bytes } or { err }.
+const MAX_HOPS = 40;
+const absTarget = (t) => path.isAbsolute(t) || /^[A-Za-z]:|^[\\/]/.test(t) || t.includes("\\");
+// linkEnd (L1): where a symlink leads, resolved hop by hop without following anything for real. null: a hop leaves
+// root (or a target is absolute); "loop": more than MAX_HOPS links. Otherwise the end path (inside root).
+export function linkEnd(root, link) {
+  const inRoot = (p) => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+  let hops = 0;
+  const follow = (dir, target) => {
+    if (++hops > MAX_HOPS) return "loop";
+    if (absTarget(target)) return null;
+    let cur = dir; // always a path without links in it, inside root
+    for (const part of target.split("/")) {
+      if (part === "" || part === ".") continue;
+      cur = part === ".." ? path.dirname(cur) : path.join(cur, part);
+      if (!inRoot(cur)) return null;
+      let st = null;
+      try { st = fs.lstatSync(cur); } catch { st = null; }
+      if (st && st.isSymbolicLink()) {
+        const end = follow(path.dirname(cur), fs.readlinkSync(cur));
+        if (end === null || end === "loop") return end;
+        cur = end;
+      }
+    }
+    return cur;
+  };
+  return follow(path.dirname(link), fs.readlinkSync(link));
+}
 export function walkModules(root, { bytes: maxBytes = 1 << 30, files: maxFiles = 200_000, win = process.platform === "win32" } = {}) {
   let files = 0, bytes = 0;
   const stack = [root];
@@ -209,16 +248,19 @@ export function walkModules(root, { bytes: maxBytes = 1 << 30, files: maxFiles =
     const dir = stack.pop();
     let names;
     try { names = fs.readdirSync(dir); } catch { return { err: `node_modules/${rel(dir)} can't be read` }; }
+    const isBin = path.basename(dir) === ".bin";
     for (const name of names) {
       const p = path.join(dir, name);
       const st = fs.lstatSync(p);
       if (++files > maxFiles) return { err: `node_modules holds more than ${maxFiles} files` };
+      // L2: a .bin entry by a tool's name (node.cmd and the like too)
+      if (isBin && TOOL_BINS.includes(name.toLowerCase().replace(/\.(cmd|ps1|bat|exe)$/, ""))) return { err: `node_modules/${rel(p)} is a command named like a tool of the test image: refused` };
       if (st.isSymbolicLink()) {
         const t = fs.readlinkSync(p);
-        if (path.isAbsolute(t) || /^[A-Za-z]:|^[\\/]/.test(t) || t.includes("\\")) return { err: `node_modules/${rel(p)} is a symlink to an absolute path: refused` };
-        const to = path.resolve(path.dirname(p), t);
-        const r = path.relative(root, to);
-        if (r === "" || r.startsWith("..") || path.isAbsolute(r)) return { err: `node_modules/${rel(p)} is a symlink leading outside node_modules: refused` };
+        if (absTarget(t)) return { err: `node_modules/${rel(p)} is a symlink to an absolute path: refused` };
+        const end = linkEnd(root, p);
+        if (end === "loop") return { err: `node_modules/${rel(p)} is a chain of more than ${MAX_HOPS} symlinks: refused` };
+        if (end === null || end === root) return { err: `node_modules/${rel(p)} is a symlink leading outside node_modules: refused` };
         continue;
       }
       if (st.isDirectory()) { stack.push(p); continue; }

@@ -11,7 +11,7 @@
 //     fault (down, network-open, proxy-down, extra-mount, swap-mount, inspect-env|user|image|nnp|pid|ipc|userns);
 //   - bin/gitleaks exits GATE_TEST_GITLEAKS (default 0); bin/git logs push/clone/ls-remote/fetch/commit-tree argv
 //     (whether the push token variable and GIT_CONFIG_NOSYSTEM were set; a push with the token sleeps
-//     GATE_TEST_PUSH_SLEEP seconds first), then runs the real git.
+//     GATE_TEST_PUSH_SLEEP seconds first), then runs the real git (GATE_TEST_GIT: drop-pkg or commit-other-tree, X5).
 // GATE_TEST_PLAN (JSON, per step build|security|review) tells the fake engine what to do: write {path: text},
 // symlink {path: target}, fifo [path], hardlink {new: existing}, rm [path], sleep <s>, cost <number or raw JSON text>,
 // result <text>, stdout <raw>, exit <code>, exec [argv] (a host command, to move things under the runner's feet). Marker values stand in for every secret (CLAUDE_TOKEN).
@@ -154,6 +154,10 @@ const I = process.env.INSTALL, argv = JSON.parse(process.env.ARGV), env = JSON.p
 const plan = (JSON.parse(process.env.GATE_TEST_PLAN || "{}").npm) || {};
 let reg = {}; try { reg = JSON.parse(fs.readFileSync(process.env.GATE_TEST_REGISTRY, "utf8")); } catch {}
 const ui = argv.indexOf("--userconfig");
+// as npm 10: the user and global config files must differ (a flag wins over its NPM_CONFIG_ variable)
+const cfg = (flag, name) => { const i = argv.indexOf(flag); if (i >= 0) return argv[i + 1]; const e = env.find((x) => x.startsWith(name + "=")); return e ? e.slice(name.length + 1) : ""; };
+const userCfg = cfg("--userconfig", "NPM_CONFIG_USERCONFIG"), globalCfg = cfg("--globalconfig", "NPM_CONFIG_GLOBALCONFIG");
+if (userCfg && userCfg === globalCfg) { process.stderr.write("Exit prior to config file resolving\ncause\ndouble-loading config \"" + globalCfg + "\" as \"global\", previously loaded as \"user\"\n"); process.exit(1); }
 let rc = ""; try { rc = fs.readFileSync(path.join(I, path.basename(argv[ui + 1])), "utf8"); } catch {}
 const ignore = argv.includes("--ignore-scripts") && env.includes("NPM_CONFIG_IGNORE_SCRIPTS=true") && /^ignore-scripts=true$/m.test(rc);
 fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify({ npm: argv, env, net: process.env.NET, mounts: JSON.parse(process.env.MOUNTS), ignore, files: fs.readdirSync(I).sort() }) + "\n");
@@ -182,7 +186,7 @@ if (argv[1] === "install") {
     let v;
     if (old[k] && sat(old[k].version, r)) v = old[k].version;
     else v = Object.keys(reg[n] || {}).filter((x) => sat(x, r) && (!before || reg[n][x].time <= before)).sort(cmp).pop();
-    if (!v) { process.stderr.write("npm ERR! notarget No matching version found for " + n + "@" + r + "\n"); process.exit(1); }
+    if (!v) { process.stderr.write("npm error code ETARGET\nnpm error notarget No matching version found for " + n + "@" + r + (before ? " with a date before " + new Date(before).toLocaleString() : "") + ".\n"); process.exit(1); }
     const m = reg[n][v];
     const e = { version: v, resolved: "https://registry.npmjs.org/" + n + "/-/" + n.replace(/^@[^/]+\//, "") + "-" + v + ".tgz", integrity: "sha512-" + crypto.createHash("sha512").update(n + v).digest("base64") };
     if (dev) e.dev = true;
@@ -223,7 +227,8 @@ if (argv[1] === "ci") {
 process.stderr.write("fake npm: unknown " + argv.join(" ") + "\n"); process.exit(3);
 `;
 // FAKE_TESTER: the test container. Logs its argv, env, mounts, network and what node_modules holds; then
-// GATE_TEST_PLAN.test: { stdout (text), stdoutFile (raw bytes from a file), exit, sleep, write {path: text}, bigMB }.
+// GATE_TEST_PLAN.test: { stdout (text), stdoutFile (raw bytes from a file), exit, sleep, write {path: text}, bigMB,
+// files (that many empty files in the copy) }.
 export const FAKE_TESTER = String.raw`
 const fs = require("fs"), path = require("path"), cp = require("child_process");
 const W = process.env.WORK, NM = process.env.NM;
@@ -234,6 +239,7 @@ walk(W, "");
 fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify({ test: JSON.parse(process.env.ARGV), env: JSON.parse(process.env.CENV), net: process.env.NET, mounts: JSON.parse(process.env.MOUNTS), nm, tree: tree.sort(), nmSrc: NM }) + "\n");
 for (const [r, t] of Object.entries(plan.write || {})) { fs.mkdirSync(path.dirname(path.join(W, r)), { recursive: true }); fs.writeFileSync(path.join(W, r), t); }
 if (plan.bigMB) fs.writeFileSync(path.join(W, "big.bin"), Buffer.alloc(plan.bigMB << 20));
+if (plan.files) { fs.mkdirSync(path.join(W, "many")); for (let i = 0; i < plan.files; i++) fs.writeFileSync(path.join(W, "many", "f" + i), ""); }
 const outBuf = Buffer.concat([plan.stdoutFile ? fs.readFileSync(plan.stdoutFile) : Buffer.alloc(0), Buffer.from(plan.stdout ?? "Tests: 1 passed\n")]);
 process.stdout.write(outBuf, () => {
   if (plan.sleep) cp.execFileSync("sleep", [String(plan.sleep)]);
@@ -251,6 +257,14 @@ const argv = process.argv.slice(2);
 if (argv.some((a) => ["push", "clone", "ls-remote", "fetch", "commit-tree"].includes(a)) && process.env.GATE_TEST_LOG)
   fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify({ git: argv, tokEnv: !!process.env.GATE_RUNNER_PUSH_TOKEN, nosys: process.env.GIT_CONFIG_NOSYSTEM ?? null }) + "\n");
 if (argv.includes("push") && process.env.GATE_RUNNER_PUSH_TOKEN && process.env.GATE_TEST_PUSH_SLEEP) cp.execFileSync("sleep", [process.env.GATE_TEST_PUSH_SLEEP]);
+// GATE_TEST_GIT moves things under the runner's feet (X5): drop-pkg removes package.json from the index the runner
+// writes its tree from; commit-other-tree commits the parent's tree instead of the one named
+const mode = process.env.GATE_TEST_GIT || "", at = (w) => argv.indexOf(w);
+if (mode === "drop-pkg" && at("write-tree") >= 0) cp.spawnSync(${JSON.stringify(real)}, [...argv.slice(0, at("write-tree")), "update-index", "--force-remove", "--", "package.json"], { stdio: "inherit" });
+if (mode === "commit-other-tree" && at("commit-tree") >= 0) {
+  const pre = argv.slice(0, at("commit-tree")), parent = argv[at("-p") + 1];
+  argv[at("commit-tree") + 1] = cp.spawnSync(${JSON.stringify(real)}, [...pre, "rev-parse", parent + "^{tree}"], { encoding: "utf8" }).stdout.trim();
+}
 const r = cp.spawnSync(${JSON.stringify(real)}, argv, { stdio: "inherit" });
 process.exit(r.status === null ? 1 : r.status);
 `;

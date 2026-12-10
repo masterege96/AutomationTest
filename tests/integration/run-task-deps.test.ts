@@ -15,7 +15,7 @@ import {
   BRANCH, BRIEF, CLAUDE_TOKEN, dockerCalls, INSTALL_IMAGE, lastLine, metrics, npmCalls, pub, RECORD, ready, REGISTRY_DEFAULT, remoteBranch, runTask, rxSetup, scratchDirs, testCalls,
   type Plan, type Rx, type RxOpts,
 } from "./run-task-fixture";
-import { checkMounts, metricsProblem, parseBrief, redact } from "../../scripts/lib/runner.mjs";
+import { checkMounts, hideToken, metricsProblem, parseBrief, redact } from "../../scripts/lib/runner.mjs";
 import {
   binProblem, depChanges, lockProblem, newDirectProblem, packageProblem, rangeOk, tarballUrl, testArgv, walkModules,
 } from "../../scripts/lib/deps.mjs";
@@ -30,7 +30,7 @@ const lockFor = (pkg: Record<string, unknown>, entries: [string, string, Record<
   packages: Object.fromEntries([["", { name: pkg.name, version: pkg.version, dependencies: pkg.dependencies, devDependencies: pkg.devDependencies }],
     ...entries.map(([n, v, x]) => [`node_modules/${n}`, { version: v, resolved: tarballUrl(n, v), integrity: integrity(n + v), license: "MIT", ...(x ?? {}) }])]),
 }, null, 2);
-const PKG = { name: "erp", version: "1.0.0", scripts: { test: "vitest run" }, dependencies: { leftpad: "^1.0.0" } };
+const PKG = { name: "erp", version: "1.0.0", scripts: { test: "vitest run", "test:unit": "vitest run unit" }, dependencies: { leftpad: "^1.0.0" } };
 const APP = { "README.md": "# erp\n", "src/app.ts": "export const app = 1;\n", "package.json": `${JSON.stringify(PKG, null, 2)}\n`, "package-lock.json": `${lockFor(PKG, [["leftpad", "1.0.0"]])}\n` };
 const NEW_PKG = { ...PKG, devDependencies: { vitest: "^2.1.0" } };
 const ADD_VITEST: Plan = { build: { write: { "package.json": `${JSON.stringify(NEW_PKG, null, 2)}\n`, "src/app.test.ts": "test\n" } } };
@@ -54,8 +54,9 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     for (const n of npm) {
       // N1: scripts off three ways; N3: only the two files and the runner's npmrc; Q1, N4: one mount, registry network
       expect(n.ignore).toBe(true);
-      expect(n.npm).toEqual(expect.arrayContaining(["--ignore-scripts", "--no-audit", "--no-fund", "--userconfig", "/install/runner.npmrc", "--globalconfig", "/install/runner.npmrc"]));
-      expect(n.files.filter((f) => f !== "package-lock.json")).toEqual(["package.json", "runner.npmrc"]);
+      expect(n.npm).toEqual(expect.arrayContaining(["--ignore-scripts", "--no-audit", "--no-fund", "--userconfig", "/install/runner.npmrc", "--globalconfig", "/install/global.npmrc"]));
+      expect(n.env).toEqual(expect.arrayContaining(["NPM_CONFIG_USERCONFIG=/install/runner.npmrc", "NPM_CONFIG_GLOBALCONFIG=/install/global.npmrc"]));
+      expect(n.files.filter((f) => f !== "package-lock.json")).toEqual(["global.npmrc", "package.json", "runner.npmrc"]);
       expect(n.mounts).toEqual(["/install:rw"]);
       expect(n.net).toBe("gate-runner-npm-net");
       expect(n.env.map((e) => e.split("=")[0]).sort()).toEqual(["HOME", "HTTPS_PROXY", "HTTP_PROXY", "NPM_CONFIG_AUDIT", "NPM_CONFIG_CACHE", "NPM_CONFIG_FUND", "NPM_CONFIG_GLOBALCONFIG",
@@ -127,7 +128,7 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     expect((r.state.repos[REPO].pulls["1"] as { body: string }).body).not.toContain("## Checks");
   });
 
-  it("AC1, N6: an app with package.json but no lockfile -> the runner resolves one (a version younger than 7 days is not taken) and commits it; without package-lock.json in Allowed paths -> FAIL with the hint", async () => {
+  it("AC1, N6: an app with package.json but no lockfile -> the runner resolves one (a version younger than 7 days is not taken) and commits it; without package-lock.json in Allowed paths -> FAIL with the hint before any container", async () => {
     const reg = { ...REGISTRY_DEFAULT, leftpad: { "1.0.0": pub(400), "1.0.1": pub(2) } };
     const files = { ...APP } as Record<string, string>;
     delete files["package-lock.json"];
@@ -140,7 +141,8 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     const no = rxSetup(ready(), { appFiles: files, registry: reg, brief: DEPS_BRIEF("| Dependencies | vitest |", "src/**\npackage.json") });
     const n = await runTask(no);
     expect(n.code, n.out).toBe(1);
-    expect(lastLine(n)).toBe("run-task: install: package-lock.json: outside the brief's Allowed paths (the runner made package-lock.json for the app: add it to the brief's Allowed paths)");
+    expect(lastLine(n)).toBe("run-task: install: package-lock.json: outside the brief's Allowed paths (the app has no package-lock.json, so the runner makes one and commits it: add package-lock.json to the brief's Allowed paths)");
+    expect(creates(n)).toEqual([]); // before any npm or engine container
     expect(testCalls(n)).toEqual([]);
     expect(pushed(no)).toBe(false);
   });
@@ -159,10 +161,12 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     expect(metrics(rx)[0]).toMatchObject({ result: "fail", failed_step: "test", tests: "fail", test_exit: 1 });
   });
 
-  it("O1, O2: test output with the token (plain, base64, hex), terminal escapes, a forged runner line, bidi, invalid UTF-8 and a 1 MB line -> printed redacted, escaped, prefixed and cut; the raw text only in test.log", async () => {
+  it("O1, O2: test output with the token (plain, base64, hex), terminal escapes, a forged runner line, bidi, invalid UTF-8 and a 1 MB line -> printed redacted, escaped, prefixed and cut (redacted first); the raw text only in test.log", async () => {
     const rx = app();
     const b = Buffer.from(CLAUDE_TOKEN);
-    const out = ["x".repeat(1 << 20), `plain ${CLAUDE_TOKEN}`, `b64 ${b.toString("base64")}`, `hex ${b.toString("hex")}`, "\x1b]52;c;ZXZpbA==\x07clip", "\x1b[2Jclear", "\rrun-task: DONE: fake", "bidi \u202Eevil"].join("\n");
+    const off = (k: number) => Buffer.concat([Buffer.from("xy".slice(0, k)), b]).toString("base64");
+    const out = ["x".repeat(1 << 20), "w".repeat(5000), `plain ${CLAUDE_TOKEN}`, `b64 ${b.toString("base64")}`, `hex ${b.toString("hex")}`, `b64+1 ${off(1)}`, `b64+2 ${off(2)}`,
+      `${"y".repeat(290)}${b.toString("base64")}`, "\x1b]52;c;ZXZpbA==\x07clip", "\x1b[2Jclear", "\rrun-task: DONE: fake", "bidi \u202Eevil"].join("\n");
     const f = join(rx.tmp, "test-out.bin");
     writeFileSync(f, Buffer.concat([Buffer.from(`${out}\n`), Buffer.from([0xff, 0xfe, 0x0a])]));
     const r = await runTask(rx, {}, { test: { stdoutFile: f, stdout: "", exit: 3 } });
@@ -170,13 +174,17 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     expect(r.out).not.toContain(CLAUDE_TOKEN);
     expect(r.out).not.toContain(b.toString("base64"));
     expect(r.out).not.toContain(b.toString("hex"));
+    for (const k of [1, 2]) expect(r.out).not.toContain(off(k).slice(4, 40)); // base64 at every byte offset
+    expect(r.out).not.toContain(`${"y".repeat(290)}${b.toString("base64").slice(0, 10)}`); // L5: redacted before the cut
+    expect(r.out).toContain(`   | ${"y".repeat(290)}<hidden>`);
     expect(r.out).not.toMatch(/[\x1b\x07\u202e]/);
     expect(r.out).not.toMatch(/^run-task: DONE/m);
     expect(r.out).toContain("   | \\u000drun-task: DONE: fake");
     expect(r.out).toContain("   | \\u001b]52;c;ZXZpbA==\\u0007clip");
     expect(r.out).toContain("   | \ufffd\ufffd"); // invalid UTF-8 decoded with replacement
-    expect(r.out).toContain(`   | ${"x".repeat(300)} [cut]`); // the 1 MB line, cut at 300
-    expect(r.out).not.toMatch(/x{301}/);
+    expect(r.out).toContain(`   | ${"w".repeat(300)} [cut]`); // a long line, cut at 300
+    expect(r.out).not.toMatch(/w{301}/);
+    expect(r.out).not.toMatch(/x{20}/); // the 1 MB line: the kept 64 KB tail starts inside it, so it is dropped (L5)
     const log = readFileSync(join(scratchDirs(rx)[0], "test.log"));
     expect(log.includes(Buffer.from(CLAUDE_TOKEN))).toBe(true); // the raw text stays in scratch, owner only
     expect(JSON.stringify(metrics(rx))).not.toContain(CLAUDE_TOKEN);
@@ -193,17 +201,65 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     expect(log).toMatch(/\[output cut at 5242880 bytes\]\n$/);
   });
 
-  it("X3: tests running past RUNNER_TEST_TIMEOUT -> container killed, FAIL; X4: tests writing past RUNNER_TEST_MAX_MB into their copy -> killed, FAIL; nothing pushed", async () => {
+  it("L5, O1: a failing run's output longer than the kept 64 KB tail -> the tail's first, partial line is dropped (a token cut in half there is not printed)", async () => {
+    const rx = app();
+    const hex = Buffer.from(CLAUDE_TOKEN).toString("hex");
+    const first = `${"A".repeat(1000)}${hex}`;
+    const rest = Array.from({ length: 28 }, (_, i) => `${i}${"b".repeat(2000)}`).join("\n");
+    // the kept tail (the last 65536 bytes) starts 20 characters into the hex form of the token; 30 lines in all
+    const pad = 65536 - (hex.length - 20) - 1 - rest.length - 1 - 1;
+    const f = join(rx.tmp, "test-out.txt");
+    writeFileSync(f, `${first}\n${rest}\n${"c".repeat(pad)}\n`);
+    const r = await runTask(rx, {}, { test: { stdoutFile: f, stdout: "", exit: 1 } });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).not.toContain(hex.slice(30, 50));
+    expect(r.out).toContain("   | 27bbbb");
+    expect(r.out).toContain("   | 0bbbb");
+  });
+
+  it("X5, N7: the tree to commit loses the installed package.json (the index moved under the runner) -> FAIL at test, no test container; the commit's tree is not the tested one -> FAIL at commit; nothing pushed", async () => {
     const [a, b] = [app(), app()];
-    const [t, w] = await Promise.all([
+    const [ra, rb] = await Promise.all([runTask(a, { GATE_TEST_GIT: "drop-pkg" }, ADD_VITEST), runTask(b, { GATE_TEST_GIT: "commit-other-tree" }, ADD_VITEST)]);
+    expect(ra.code, ra.out).toBe(1);
+    expect(lastLine(ra)).toBe("run-task: test: the tree to commit doesn't hold the package.json and package-lock.json that were installed");
+    expect(testCalls(ra)).toEqual([]);
+    expect(rb.code, rb.out).toBe(1);
+    expect(lastLine(rb)).toBe("run-task: commit: the commit's tree is not the tested tree");
+    expect(testCalls(rb)).toHaveLength(1); // the tests passed on the tree that was then not the one committed
+    for (const rx of [a, b]) {
+      expect(pushed(rx)).toBe(false);
+      expect(metrics(rx)[0]).toMatchObject({ result: "fail", head: null });
+    }
+  });
+
+  it("V3: npm test (or npm run <script>) with no such script in package.json -> one clear line at test, no test container; Z3: no version old enough -> one clear line at install", async () => {
+    const noScript = { ...PKG, scripts: {} };
+    const files = { ...APP, "package.json": `${JSON.stringify(noScript, null, 2)}\n`, "package-lock.json": `${lockFor(noScript, [["leftpad", "1.0.0"]])}\n` };
+    const [a, b, c] = [app({ appFiles: files }), app({ appFiles: files, brief: DEPS_BRIEF("| Test | npm run test:unit |") }),
+      app({ registry: { ...REGISTRY_DEFAULT, vitest: { "2.1.0": pub(2, { bin: { vitest: "cli.js" } }) } } })];
+    const [ra, rb, rc] = await Promise.all([runTask(a), runTask(b), runTask(c, {}, ADD_VITEST)]);
+    expect(lastLine(ra)).toBe("run-task: test: package.json has no test script: add one, or a | Test | row with another command (npm test would fail); nothing was committed");
+    expect(lastLine(rb)).toBe("run-task: test: package.json has no test:unit script: add one, or a | Test | row with another command (npm run test:unit would fail); nothing was committed");
+    for (const r of [ra, rb]) expect(testCalls(r)).toEqual([]);
+    expect(metrics(a)[0]).toMatchObject({ failed_step: "test", tests: "fail" });
+    expect(lastLine(rc)).toBe("run-task: install: no version of vitest matching ^2.1.0 is older than 7 days (RUNNER_DEP_MIN_AGE_DAYS); nothing was installed");
+    for (const r of [ra, rb, rc]) expect(r.code, r.out).toBe(1);
+  });
+
+  it("X3: tests running past RUNNER_TEST_TIMEOUT -> container killed, FAIL; X4: tests writing past RUNNER_TEST_MAX_MB, or making more than RUNNER_TEST_MAX_FILES files (L6), into their copy -> killed, FAIL; nothing pushed", async () => {
+    const [a, b, c] = [app(), app(), app()];
+    const [t, w, n] = await Promise.all([
       runTask(a, { RUNNER_TEST_TIMEOUT: "2" }, { test: { sleep: 20 } }),
       runTask(b, { RUNNER_TEST_MAX_MB: "1" }, { test: { bigMB: 3, sleep: 20 } }),
+      runTask(c, { RUNNER_TEST_MAX_FILES: "50" }, { test: { files: 200, sleep: 20 } }),
     ]);
+    expect(n.code, n.out).toBe(1);
+    expect(lastLine(n)).toBe("run-task: test: the tests made more than 50 files in their copy of the app: the container was stopped"); // L6
     expect(t.code, t.out).toBe(1);
     expect(lastLine(t)).toBe("run-task: test: the tests ran longer than 2 s: the container was stopped");
     expect(w.code, w.out).toBe(1);
     expect(lastLine(w)).toBe("run-task: test: the tests wrote more than 1 MB into their copy of the app: the container was stopped");
-    for (const [rx, r] of [[a, t], [b, w]] as const) {
+    for (const [rx, r] of [[a, t], [b, w], [c, n]] as const) {
       expect(dockerCalls(r).filter((d) => d[0] === "kill")).toHaveLength(1);
       expect(pushed(rx)).toBe(false);
     }
@@ -266,7 +322,7 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     const rx = app({ appFiles: { ...APP, ".npmrc": "registry=https://evil.test\nscript-shell=/tmp/x\n" } });
     const r = await runTask(rx);
     expect(r.code, r.out).toBe(0);
-    for (const n of npmCalls(r)) expect(n.files).toEqual(["package-lock.json", "package.json", "runner.npmrc"]);
+    for (const n of npmCalls(r)) expect(n.files).toEqual(["global.npmrc", "package-lock.json", "package.json", "runner.npmrc"]);
     const bx = app({ brief: DEPS_BRIEF("| Dependencies | vitest |", `${ALLOWED}\n.npmrc`.replace(".npmrc", "*rc")) });
     const b = await runTask(bx, {}, { build: { write: { ".npmrc": "ignore-scripts=false\n" } } });
     expect(b.code, b.out).toBe(1);
@@ -386,7 +442,11 @@ describe("deps.mjs and the runner's 6d parts: pure", () => {
     expect(lockProblem(ok({ inBundle: true })).err).toContain("a link or a bundled package");
     expect(lockProblem(ok({ version: "latest" })).err).toContain("no plain version");
     expect(lockProblem(ok({ bin: { "a/b": "x" } })).err).toContain("bin name");
-    for (const key of ["../a", "node_modules/../a", "node_modules/a/../../b", "x/a", "node_modules/A"]) {
+    // L3: a package with its own shrinkwrap; nit: legacy names with capitals (JSONStream) are registry packages
+    expect(lockProblem(ok({ hasShrinkwrap: true })).err).toBe("a: has its own npm-shrinkwrap.json (hasShrinkwrap in package-lock.json): refused (its packages would not be checked)");
+    expect(lockProblem(ok({}, "JSONStream")).err).toBeUndefined();
+    expect(lockProblem(ok({ resolved: tarballUrl("jsonstream", "1.0.0") }, "JSONStream")).err).toContain("JSONStream: not a registry package");
+    for (const key of ["../a", "node_modules/../a", "node_modules/a/../../b", "x/a", "node_modules/@S/a", "node_modules/a b", "node_modules/Node_Modules"]) {
       const j = JSON.parse(lockFor(pkg, [])); j.packages[key] = { version: "1.0.0" };
       expect(lockProblem(Buffer.from(JSON.stringify(j))).err, key).toMatch(/not a node_modules\/<name> path/);
     }
@@ -398,7 +458,9 @@ describe("deps.mjs and the runner's 6d parts: pure", () => {
     expect(binProblem(e({ vitest: "x" }))).toBe("");
     const d = (names: string[]) => new Map(names.map((n) => [n, { spec: "1.0.0", section: "dependencies" }]));
     expect(newDirectProblem(d(["a"]), d(["a", "vitest"]), ["vitest"])).toBe("");
-    expect(newDirectProblem(null, d(["Vitest"]), ["vitest"])).toContain("Vitest is not in");
+    expect(newDirectProblem(null, d(["Vitest"]), ["vitest"])).toBe("Vitest is a legacy package name (capital letters): a new direct dependency must have a lower-case name");
+    expect(newDirectProblem(d(["JSONStream"]), d(["JSONStream"]), [])).toBe(""); // an app's existing legacy dependency stays
+    expect(packageProblem(Buffer.from(JSON.stringify({ dependencies: { JSONStream: "^1.3.5" } }))).err).toBeUndefined();
     expect(newDirectProblem(null, d(["@x/vitest"]), ["vitest"])).toContain("@x/vitest is not in");
     expect(newDirectProblem(d(["a"]), d(["a"]), [])).toBe("");
   });
@@ -444,6 +506,26 @@ describe("deps.mjs and the runner's 6d parts: pure", () => {
       expect(walkModules(su, { win: true }).err).toBeUndefined(); // mode bits mean nothing on Windows
       expect(walkModules(mk("big"), { bytes: 0 }).err).toContain("larger than");
       expect(walkModules(mk("many"), { files: 2 }).err).toContain("more than 2 files");
+      // L1: a chain of links that looks inside on paper, link by link, but leads out once the first link is followed
+      const ch = mk("chain"), g = join(ch, "a", "b", "c", "d", "e", "f", "g");
+      mkdirSync(g, { recursive: true });
+      symlinkSync("../../../../../..", join(g, "s")); // = node_modules/a
+      symlinkSync("s/../../../../../../../etc/passwd", join(g, "L"));
+      expect(readFileSync(join(g, "L"), "utf8")).toBe(readFileSync("/etc/passwd", "utf8")); // the kernel's view
+      expect(walkModules(ch).err).toContain("node_modules/a/b/c/d/e/f/g/L is a symlink leading outside node_modules");
+      const ok2 = mk("chain-ok"); symlinkSync("../a", join(ok2, "a", "self")); symlinkSync("../a/self/cli.js", join(ok2, ".bin", "two"));
+      expect(walkModules(ok2).err).toBeUndefined(); // a chain that stays inside passes
+      const loop = mk("loop"); symlinkSync("y", join(loop, "a", "x")); symlinkSync("x", join(loop, "a", "y"));
+      expect(walkModules(loop).err).toContain("a chain of more than 40 symlinks");
+      // L2: a .bin entry by a tool's name (npm links .bin from the tarball's package.json, not the lockfile's bin)
+      for (const tool of ["node", "npm", "npx", "sh", "bash", "env", "git", "NODE", "node.cmd"]) {
+        const b = mk(`bin-${tool.replace(".", "-")}`); symlinkSync("../a/cli.js", join(b, ".bin", tool));
+        expect(walkModules(b).err, tool).toContain(`node_modules/.bin/${tool} is a command named like a tool of the test image`);
+      }
+      const nested = mk("bin-nested"); mkdirSync(join(nested, "a", "node_modules", ".bin"), { recursive: true }); writeFileSync(join(nested, "a", "node_modules", ".bin", "sh"), "x");
+      expect(walkModules(nested).err).toContain("node_modules/a/node_modules/.bin/sh is a command named like a tool");
+      const fine = mk("bin-file"); writeFileSync(join(fine, "a", "node"), "x"); // outside .bin: an ordinary file
+      expect(walkModules(fine).err).toBeUndefined();
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -479,6 +561,16 @@ describe("deps.mjs and the runner's 6d parts: pure", () => {
 
   it("O1: redact hides the token's base64 and hex forms once the token is known; D2: metricsProblem refuses a name where a count goes", () => {
     expect(redact(`x ${Buffer.from("sk-ant-unknown").toString("base64")}`)).toContain(Buffer.from("sk-ant-unknown").toString("base64")); // unknown tokens: only the sk-ant- pattern
+    const tok = "sk-ant-oat01-PureTestToken0123456789abcdef";
+    hideToken(tok);
+    for (const pre of ["", "x", "xy", "xyz", "{\"t\":\""]) for (const post of ["", "!", "!!"]) for (const enc of ["base64", "base64url"] as const) {
+      const e = Buffer.from(`${pre}${tok}${post}`).toString(enc);
+      const shown = redact(`out ${e} end`);
+      expect(shown, `${JSON.stringify(pre)} ${enc}`).toContain("<hidden>");
+      // what stays: the encoded prefix, at most one mixed group on each side and the padding
+      expect(shown.replace("<hidden>", "").length, `${JSON.stringify(pre)} ${enc}`).toBeLessThanOrEqual("out  end".length + Math.ceil(pre.length / 3) * 4 + 12);
+    }
+    expect(redact(`h ${Buffer.from(`x${tok}`).toString("hex")}`)).toContain("<hidden>");
     const m = { schema: 3, task: "3", started: "2026-12-10T00:00:00Z", ended: "2026-12-10T00:00:01Z", result: "fail", failed_step: "test", steps: [], fix_loops: 0, cost_usd: 0, pr: null, head: null,
       merge_gate: null, engine: null, image: null, tests: "fail", test_exit: 1, deps_added: 1, deps_removed: 0, deps_changed: 0, install_script_pkgs: 0, lockfile_sha256: "a".repeat(64) };
     expect(metricsProblem(m)).toBe("");

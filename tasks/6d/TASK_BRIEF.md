@@ -50,7 +50,28 @@ app is built and merged without hand-holding; every rough spot is a lesson with 
   required before commit; output is kept in the scratch folder and its last lines are printed on failure.
 - [ ] AC4: dependency changes are listed (added/removed/changed, name@version) in the step output and the metrics.
 - [ ] AC5: `setup` builds the install image and the registry proxy; preflight checks them.
-- [ ] AC6 (live, the person): a task that adds a dev dependency and a test passes end to end on runner-test.
+- [ ] AC6 (live, the person): a task that adds a dev dependency and a test passes end to end on runner-test. First
+  step (review M-2): in an install container from the install image, with the runner's real argv and env (the
+  `NPM_CONFIG_*` variables, `--userconfig /install/runner.npmrc --globalconfig /install/global.npmrc`), run
+  `npm config ls` and check it exits 0 and shows `ignore-scripts = true`, the runner's registry and proxy and both
+  config paths. The fakes can't stand in for this (M-1 was a real-npm refusal the fake accepted).
+
+## Open items (must not be lost)
+
+- **Z2 (c) merge-gate enforcement of `risky-approved` (security gate M1, review S-3): a named follow-up, slice
+  "6d-1b: risky-approved label check", built and gated before 6d-3 runs its first task.** The merge-gate must not
+  post success on a dependency-changing PR until the person's own `labeled` event (after the last push) adds
+  `risky-approved`, using the L1 reader in `scripts/lib/approval.mjs`. Until then the label is advisory: printed in
+  the PR's Checks, the step line, the DONE line and the report summary. Build D1's registry facts (L4: publish date,
+  package creation date) in the same slice.
+- **Plan B for Windows `.bin` symlinks on a bind mount (review S-2).** If AC6 on the person's PC shows that npm can't
+  create its `.bin` links through the Docker Desktop bind mount (`npm ci` fails), or that they read back on the host
+  as something other than relative symlinks (WSL reparse points that `lstat` reports as regular files, so the Q3 walk
+  passes them unchecked), switch to: `node_modules` in a per-run Docker volume (never a host folder), the Q2/Q3 walk
+  run inside a `--network none`, token-less container from the install image with the volume mounted read-only (the
+  same `walkModules` code), and the test container mounting the same volume read-only at `/work/node_modules`. The
+  host never sees the tree, and large trees stop being slow on a Windows bind mount. The volume is removed with the
+  run's containers.
 
 ## Security rows covered
 
@@ -155,3 +176,62 @@ No. Rollback: revert the PR.
     through the bind mount read back as relative links in the host-side walk. If they don't, Q3 FAILs closed and the
     walk needs a Windows rule.
   - A real task that adds a dev dependency and a test passes end to end (AC6).
+
+### devops-cicd + qa-test (builder), 2026-12-10, review round 1
+
+Fixes for `specs/6d/review.md` (REQUEST_CHANGES) and the Lows of `specs/6d/security-gate.md`. Each fix has a test that
+fails without it (checked by mutation: each fix reverted alone makes a test fail).
+
+- **M-1 (must):** the install container's globalconfig is now a second, empty runner-written file
+  `/install/global.npmrc` (flag and `NPM_CONFIG_GLOBALCONFIG`), added to the files written by `fresh()` and to the
+  allowed-files check after `npm ci`. The userconfig stays `/install/runner.npmrc`. The fake npm now refuses one path
+  for both, with npm 10's "double-loading config" message (flag wins over env, as in npm). The assertion at
+  `run-task-deps.test.ts:57` checks the two paths and the env. **Real npm check (npm 10.9.9, node 22.23.5, outside the
+  repo in `/tmp/b6d`):** the runner's flags and env read from `runner.mjs` and run against a temp folder standing in
+  for `/install`, through this machine's proxy. Results:
+  - The old shared path exits 1 with `double-loading config ... as "global", previously loaded as "user"`.
+  - With the fix, `npm install --package-lock-only --before=<now-7d>`, then `npm ci`, then `npm config ls` all exit
+    0. `config ls` shows `ignore-scripts = true`, the runner's registry, proxy and https-proxy, the cache, and both
+    config paths. The folder then holds only the two package files, the two npmrc files and `node_modules`.
+  - Also checked with real npm: a `--before` miss prints `notarget No matching version found for <name>@<range> with
+    a date before ...` (mapped below), and `npm test` with no test script prints `Missing script: "test"`.
+- **M-2:** `npm config ls` with the runner's real argv and env is now the first step of AC6 (Acceptance criteria).
+- **S-1 (X5):** new end-to-end test with a fake git mode (`GATE_TEST_GIT`):
+  - `drop-pkg` removes package.json from the runner's index before `write-tree`. The test step then FAILs with "the
+    tree to commit doesn't hold the package.json and package-lock.json that were installed", and no test container
+    starts.
+  - `commit-other-tree` makes `commit-tree` commit the parent's tree. The commit step then FAILs with "the commit's
+    tree is not the tested tree" (the former `runner.mjs:1387`).
+  - Both checks now have a test that fails without them.
+- **S-2, S-3:** recorded under Open items: the Windows plan B (a per-run volume, with the walk inside a container)
+  and the named follow-up slice for the Z2 (c) label check, which must be built before 6d-3's first task.
+- **Security Lows:**
+  - L1: `deps.mjs` `linkEnd` resolves the whole symlink chain on paper. Each link resolves against its own folder,
+    and every hop must stay inside `node_modules`. More than 40 hops counts as a loop and is refused. The pure test
+    has the gate's chain case (the kernel reads `/etc/passwd` through it, and the walk refuses it), an inside chain
+    that passes, and a loop.
+  - L2: the walk refuses any `.bin` entry, at any depth, named like a tool of the test image (`TOOL_BINS`, any case,
+    `.cmd`/`.ps1`/`.bat`/`.exe` too).
+  - L3: `lockProblem` refuses `hasShrinkwrap: true`.
+  - L5: the failing-test tail is redacted before the 300-character cut. When the output was longer than the kept
+    64 KB tail, the tail's first (partial) line is dropped.
+  - L6: the test-copy watchdog also caps entries: `RUNNER_TEST_MAX_FILES`, default 100000, allowed by
+    `run-task.sh`.
+  - L7 and L8 were skipped (hardening only).
+- **Nits:**
+  - Legacy registry names with capitals (`JSONStream`) are accepted in `package.json`, overrides and lockfile keys.
+    The brief's Dependencies row and new direct names keep the lower-case rule, and a new legacy name gets its own
+    message.
+  - An app with a `package.json`, no lockfile and no `package-lock.json` in Allowed paths now FAILs at the first
+    install step, before any container.
+  - A `--before` miss reads: "no version of <name> matching <range> is older than N days (RUNNER_DEP_MIN_AGE_DAYS)".
+  - `npm test` or `npm run <s>` with no such script FAILs at test, before the container, with "package.json has no
+    <s> script: add one, or a | Test | row ...".
+  - The token's base64 is hidden at all 3 byte offsets (`hideToken`; plain and URL-safe base64).
+  - The second install and the test step moved out of `run()` into `installAfterImport(ctx, changed, wsDir)` and
+    `testStep(ctx, changed, finalPkg)`. They are still in `runner.mjs`, because they use many of its internals; 6d-2
+    can move them to a module when it adds the loop.
+- **Tests:** run-task-deps 30/30 (was 27; 3 new end-to-end tests; new cases in existing ones), run-task
+  33/33, run-task-isolation 37/37, each file run alone. Lint is clean.
+- **Not done:** L7, L8; D1 registry facts (L4) and the Z2 (c) label check (Open items); `run-task.sh` usage width
+  (cosmetic).
