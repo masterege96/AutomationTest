@@ -682,7 +682,7 @@ describe("deps.mjs and the runner's 6d parts: pure", () => {
     expect(labelLine("  FAIL  dependency change: GitHub's pushes, label events or labels can't be read (approval exit 2)")).toBe(false);
     expect(labelLine("  FAIL  leak check: x")).toBe(false);
     // task 6fix: gate-check's destructive line, for each of its fixed phrases, and nothing else
-    for (const w of ["a deleted file", "a file whose type changed", "a renamed .sql file", "a change git can't classify", "an emptied file", "a changed symlink or submodule", "a .sql path in the repo that is not a regular file", "a .sql statement that deletes or rewrites data"]) {
+    for (const w of ["a deleted file", "a file whose type changed", "a renamed .sql file", "a change git can't classify", "an emptied file", "a changed symlink or submodule", "a changed .gitattributes file", "a .sql file that git converts on checkout", "a .sql path in the repo that is not a regular file", "a .sql statement that deletes or rewrites data"]) {
       expect(labelLine(`    |    |   FAIL  destructive change (${w}) needs the customer's destructive-approved label, added after the last push: x`), w).toBe(true);
       expect(labelLine(`  FAIL  destructive change (${w}) needs the customer's risky-approved label, added after the last push: x`), w).toBe(false);
     }

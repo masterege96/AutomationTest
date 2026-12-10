@@ -718,18 +718,22 @@ describe("AC4: gate-check in workspace mode", () => {
       }
       // a .sql path that is a symlink (git follows nothing: its blob is the link's target path), a renamed .sql file,
       // and a file turned into a symlink (type change) need the label too
-      const odd: [(d: string) => void, string][] = [
+      const odd: [(d: string) => void, string, boolean?][] = [
         [(d) => { writeFileSync(join(d, "notes.txt"), "drop table users;\n"); symlinkSync("../notes.txt", join(d, "db", "005.sql")); }, "a changed symlink or submodule"],
         [(d) => { git(d, ["mv", "db/base.sql", "db/base.sql.bak"]); }, "a renamed .sql file"],
         [(d) => { rmSync(join(d, "src", "cart.ts")); symlinkSync("../README.md", join(d, "src", "cart.ts")); }, "a file whose type changed"],
         // gate round 3: the .sql symlink was already on the base; the PR changes only the file it points to
         [(d) => { writeFileSync(join(d, "db", "target.txt"), "drop table users;\n"); }, "a .sql path in the repo that is not a regular file"],
+        // gate round 6: git attributes that change the checkout (UTF-7), added by the PR or already on the base
+        [(d) => { writeFileSync(join(d, ".gitattributes"), "*.sql working-tree-encoding=UTF-7\n"); }, "a changed .gitattributes file"],
+        [(d) => { writeFileSync(join(d, "db", "base.sql"), "create table t (id int);\ncreate table u (id int);\n"); }, "a .sql file that git converts on checkout", true],
         // gate round 4: a symlink that is not .sql (a migrations folder) pointed elsewhere
         [(d) => { unlinkSync(join(d, "migrations")); symlinkSync("src", join(d, "migrations")); }, "a changed symlink or submodule"],
       ];
-      for (const [change, why] of odd) {
+      for (const [change, why, attrOnBase] of odd) {
         const ws = makeWorkspace();
         const a = makeApp();
+        if (attrOnBase) writeFileSync(join(a.dir, ".gitattributes"), "*.sql ident\n");
         commit(a.dir, { "db/base.sql": "create table t (id int);\n", "db/target.txt": "select 1;\n" }, "base sql");
         symlinkSync("target.txt", join(a.dir, "db", "006.sql"));
         symlinkSync("db", join(a.dir, "migrations"));
@@ -1273,7 +1277,11 @@ describe("W1.9: the customer's git config never runs", () => {
     () => {
       const ws = makeWorkspace();
       const a = makeApp();
-      commit(a.dir, { ".gitattributes": "* filter=pwn diff=pwn\n", "src/b.ts": "export const b = 1;\n" }, "attributes");
+      // the attributes are already on the base (a PR that adds or changes .gitattributes needs the customer's
+      // destructive-approved label, task 6fix)
+      commit(a.dir, { ".gitattributes": "* filter=pwn diff=pwn\n" }, "attributes");
+      a.base = head(a);
+      commit(a.dir, { "src/b.ts": "export const b = 1;\n" }, "b");
       gates(ws, a);
       const mark = join(tmp("ws-mark-"), "pwned");
       const hooks = join(tmp("ws-hooks-"), "hooks");

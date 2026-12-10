@@ -11,7 +11,8 @@
 # A statement is destructive when it has the word DROP or TRUNCATE; DELETE FROM; MERGE INTO; UPDATE and later SET
 # (INSERT ... ON CONFLICT DO UPDATE SET too; a foreign key's ON UPDATE/ON DELETE action in a plain CREATE or ALTER
 # TABLE doesn't count); ALTER and later
-# RENAME; ALTER and later TYPE (not the name of an ALTER TYPE statement); LO_UNLINK, LO_TRUNCATE, LO_PUT or LOWRITE.
+# RENAME; ALTER and later TYPE (not the name of an ALTER TYPE statement); LO_UNLINK, LO_TRUNCATE, LO_PUT, LOWRITE,
+# LO_EXPORT, PG_FILE_*, PG_DROP_REPLICATION_SLOT; SET SCHEMA, DETACH PARTITION, CREATE RULE or TO PROGRAM.
 # A file with a backslash or a U& string or name anywhere is "yes" without a scan: escapes can spell any word in a
 # string that DO, a function body or EXECUTE runs, or in a name. A "..." identifier counts as a word of its own ("c"type). GRANT,
 # REVOKE and ALTER DEFAULT PRIVILEGES statements with no ' and no $ are skipped (a privilege named TRUNCATE).
@@ -24,7 +25,8 @@ function semi(ch)       { return ch == ";" ? " " : ch }
 function destructive(t,   B, E) {
   B = "(^|[^a-z0-9_$])"; E = "([^a-z0-9_$]|$)"
   if (index(t, "\047") == 0 && index(t, "$") == 0 && t ~ /^ ?(grant|revoke|alter default privileges)([^a-z0-9_$]|$)/) return 0
-  if (t ~ (B "(drop|truncate|lo_unlink|lo_truncate|lo_truncate64|lo_put|lowrite)" E)) return 1
+  if (t ~ (B "(drop|truncate|lo_unlink|lo_truncate|lo_truncate64|lo_put|lowrite|lo_export|pg_file_write|pg_file_unlink|pg_file_rename|pg_drop_replication_slot)" E)) return 1
+  if (t ~ (B "(set schema|detach partition|create( or replace)? rule|to program)" E)) return 1
   if (t ~ (B "delete from" E)) return 1
   if (t ~ (B "merge into" E)) return 1
   # a foreign key's ON UPDATE / ON DELETE action is not a data change, but only in a plain CREATE TABLE or ALTER TABLE

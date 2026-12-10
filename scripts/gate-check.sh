@@ -375,7 +375,8 @@ ws_gate() {
 #   - a dependency change (risky-approved): the net change touches a package manifest, lockfile or config file (the
 #     list below, at any depth, any case) or a file under a node_modules folder;
 #   - a destructive change (destructive-approved, task 6fix): the PR deletes a file, empties one, changes a file's type
-#     (a file to a symlink, say), adds or changes a symlink or submodule (it can point a migrations folder elsewhere),
+#     (a file to a symlink, say), adds or changes a symlink or submodule (it can point a migrations folder elsewhere) or
+#     a .gitattributes file, changes a .sql file that git converts on checkout (working-tree-encoding, filter, ident),
 #     or renames a .sql file or renames a file to a .sql name (any other rename is not a deletion); a .sql path anywhere
 #     in the head's tree is not a regular file (its real content isn't in the blob); or a .sql file it adds or changes
 #     holds a statement that deletes or rewrites data (scripts/lib/destructive-sql.awk: DROP,
@@ -419,9 +420,19 @@ ws_risky() {
     esac
     # a symlink or submodule the PR adds or changes can point a path (a migrations folder, say) at other content
     case "$mode" in 100644|100755) ;; 120000|160000) del="a changed symlink or submodule"; break ;; *) del="a change git can't classify"; break ;; esac
+    # git attributes can make the checked-out file differ from the blob scanned here (working-tree-encoding, filter,
+    # ident): a PR that adds or changes a .gitattributes file counts
+    case "/${f,,}" in */.gitattributes) del="a changed .gitattributes file"; break ;; esac
     # a file emptied by the PR is a deleted file
     if [ "$st" = M ] && [ "$(wsg -C "$WS_APP" cat-file -s "$PR_HEAD:$f" 2>/dev/null)" = 0 ]; then del="an emptied file"; break; fi
     case "${f,,}" in *.sql) ;; *) continue ;; esac
+    # the same attributes already on the base: the scan reads the blob, the customer's tools read the checkout
+    if ! wsg -C "$WS_APP" check-attr -z --source="$PR_HEAD" working-tree-encoding filter ident -- "$f" > "$WS_T/attr" 2>/dev/null; then
+      ws_bad "destructive change: a changed .sql file's git attributes can't be read"; return
+    fi
+    if tr '\0' '\n' < "$WS_T/attr" | awk 'NR % 3 == 0' | grep -qvx unspecified; then
+      del="a .sql file that git converts on checkout"; break
+    fi
     if ! wsg -C "$WS_APP" cat-file blob "$PR_HEAD:$f" > "$WS_T/sql" 2>/dev/null; then
       ws_bad "destructive change: a changed .sql file can't be read"; return
     fi

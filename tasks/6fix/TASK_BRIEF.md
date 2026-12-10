@@ -31,7 +31,7 @@ spec for this task. He asked for ONE PR that fixes everything, at the lowest cos
   repo). gate-check gets the operator's login from report (`GATE_OPERATOR`) and FAILs without it. PR 62's dependency
   risk list and package dates are kept, with the customer as the approver.
 - [x] AC3b (answer 4, review rounds 1 and 2): a PR that deletes, empties or retypes a file, renames a .sql file (or
-  renames a file to a .sql name), adds or changes a symlink or submodule, has a .sql path anywhere that is not a regular file, or adds or changes a .sql file with a
+  renames a file to a .sql name), adds or changes a symlink, submodule or .gitattributes file, changes a .sql file git converts on checkout, has a .sql path anywhere that is not a regular file, or adds or changes a .sql file with a
   statement that deletes or rewrites data (DROP, TRUNCATE, DELETE FROM, MERGE, UPDATE ... SET incl. upserts, ALTER ...
   RENAME or TYPE, LO_UNLINK and other large-object writes; any file with a backslash or U& escape; scripts/lib/destructive-sql.awk reads strings and comments as Postgres does, the whole file at once,
   and counts a file it can't read one way) needs the customer's `destructive-approved` label, with the same rules as
