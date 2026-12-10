@@ -1463,6 +1463,16 @@ async function run(o, a, carry = { round: 0, spent: 0, findings: "" }) {
         const h = taskHistory(ctx.wsReal || wsDir, id);
         carry.round = h.rounds; carry.spent = h.spent; carry.fresh = false;
         ctx.metrics.fix_loops = h.rounds;
+        // a rerun after a rejection is a fix round: it gets the findings of the gate files the last run committed to
+        // the workspace's main (gate round 2, R2-5), the same as a round inside one run
+        if (h.rounds > 0) {
+          carry.findings = ["security-gate.md", "review.md"].map((g) => {
+            const b = blobOf(ctx.ws, "refs/heads/main", `specs/${id}/${g}`);
+            const t = b.buf ? b.buf.toString("utf8") : "";
+            const r = (/^Result: ([A-Z_]+)/.exec(t) || [])[1];
+            return t && r !== "PASS" && r !== "APPROVE" ? t.slice(0, 20_000) : "";
+          }).filter(Boolean).join("\n");
+        }
         if (!reportOnly && h.rounds > brief.rounds) stop(`no fix rounds left: earlier runs of task ${id} were rejected ${h.rounds} time(s) and the brief's Fix rounds is ${brief.rounds} (the customer raises it to go on)`);
       }
       // the customer's Spend cap covers the whole task (every round); the plan's RUNNER_MAX_COST is its upper bound.
@@ -1962,8 +1972,8 @@ async function report(ctx, pass) {
 }
 
 // labelLine (6d-1b; 6fix): gate-check's FAIL line for a dependency change that only lacks the customer's risky-approved
-// label, or for a destructive change (a deleted file, destructive SQL) that only lacks their destructive-approved label
-export const labelLine = (l) => /^[\s|]*FAIL {2}(dependency change \([a-z._-]+ and maybe more\) needs the customer's risky-approved label|destructive change \((a deleted file|DROP, TRUNCATE, DELETE or ALTER \.\.\. DROP in a \.sql file)\) needs the customer's destructive-approved label)/.test(l);
+// label, or for a destructive change (gate-check's fixed phrases: a deleted file, destructive SQL, ...) that only lacks their destructive-approved label
+export const labelLine = (l) => /^[\s|]*FAIL {2}(dependency change \([a-z._-]+ and maybe more\) needs the customer's risky-approved label|destructive change \((a deleted file|a file whose type changed|a renamed \.sql file|a change git can't classify|an emptied file|a \.sql path that is not a regular file|a \.sql statement that deletes or rewrites data)\) needs the customer's destructive-approved label)/.test(l);
 // finish: the run's end once merge-gate is posted. Success: DONE. Only the customer's risky-approved label missing
 // (6d-1b): WAITING, exit 0, and the one command that re-checks after the label. Anything else: a failure at report.
 function finish(ctx, wsArg, id) {

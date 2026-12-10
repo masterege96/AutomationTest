@@ -650,21 +650,28 @@ async function pinProblem(auth, repo, branch, appId) {
   if (r.status !== 404 && rulesPin(r.json, appId)) return "";
   return `the default branch '${branch}' doesn't require the merge-gate check from this App (branch protection or a ruleset)`;
 }
-// bypassProblems (task 6fix): an active branch ruleset on the default branch that THIS App may bypass would let the
-// agents' push token, or an automatic merge, skip merge-gate and the customer's other rules. GitHub tells any reader
-// whether the caller (here the App's token) can bypass a ruleset (current_user_can_bypass); anything but "never",
-// a missing answer included, is a problem (fail closed).
-async function bypassProblems(auth, repo, branch) {
-  const out = [];
+// rulesetDetails: every ruleset that applies to the repo (its own and the organization's), each read in full
+async function rulesetDetails(auth, repo) {
   const sets = await allPages((q) => api("GET", q, { auth }), `/repos/${repo}/rulesets?includes_parents=true`, (j) => j);
+  const out = [];
   for (const s of sets) {
     if (!s || !isId(s.id)) stop("a ruleset entry is malformed");
     const { json: d } = await api("GET", `/repos/${repo}/rulesets/${s.id}`, { auth });
-    const inc = (d.conditions && d.conditions.ref_name && Array.isArray(d.conditions.ref_name.include)) ? d.conditions.ref_name.include : [];
-    const onDefault = d.target === "branch" && inc.some((x) => x === "~DEFAULT_BRANCH" || x === "~ALL" || x === `refs/heads/${branch}`);
-    if (!onDefault || d.enforcement !== "active") continue;
+    out.push(d || {});
+  }
+  return out;
+}
+// bypassProblems (task 6fix): an active branch ruleset that THIS App may bypass would let the agents' push token, or
+// an automatic merge, skip merge-gate and the customer's other rules. GitHub tells any reader whether the caller (here
+// the App's token) can bypass a ruleset (current_user_can_bypass); anything but "never", a missing answer included, is
+// a problem (fail closed). Every active branch ruleset counts, whatever its include and exclude lists say: a pattern
+// such as refs/heads/* can cover the default branch (gate round 2, M2), so the lists are not read at all.
+async function bypassProblems(auth, repo, branch, details) {
+  const out = [];
+  for (const d of details || await rulesetDetails(auth, repo)) {
+    if (d.target !== "branch" || d.enforcement !== "active") continue;
     const can = d.current_user_can_bypass;
-    if (can !== "never") out.push(`Take this App off the bypass list of the ruleset '${esc(d.name)}' on '${branch}' (GitHub says the App ${typeof can === "string" ? `can bypass it: ${esc(can)}` : "may bypass it: the answer can't be read"}), so nothing skips merge-gate (Settings > Rules > Rulesets)`);
+    if (can !== "never") out.push(`Take this App off the bypass list of the branch ruleset '${esc(d.name)}' (GitHub says the App ${typeof can === "string" ? `can bypass it: ${esc(can)}` : "may bypass it: the answer can't be read"}), so nothing skips merge-gate on '${branch}' (Settings > Rules > Rulesets)`);
   }
   return out;
 }
@@ -909,12 +916,10 @@ async function onboard(o, a) {
     else advice.push(`Restrict deletion of '${branch}'${classic ? " (a branch protection rule blocks it unless you allowed it)" : ""}`);
     advice.push(`Require branches to be up to date before merging into '${branch}' (most important with automatic merging)`);
     // a ruleset whose bypass list lets an app or a role skip the pull request rule on the default branch
-    for (const b of await bypassProblems(auth, repo, branch)) need.push(b);
-    const sets = await allPages((q) => api("GET", q, { auth }), `/repos/${repo}/rulesets?includes_parents=true`, (j) => j);
+    const details = await rulesetDetails(auth, repo);
+    for (const b of await bypassProblems(auth, repo, branch, details)) need.push(b);
     let tagRule = false;
-    for (const s of sets) {
-      if (!s || !isId(s.id)) stop("a ruleset entry is malformed");
-      const { json: d } = await api("GET", `/repos/${repo}/rulesets/${s.id}`, { auth });
+    for (const d of details) {
       // bypass_actors is shown only to a caller who may edit the ruleset (never this App): a list read here is a
       // bonus check; current_user_can_bypass (bypassProblems) is the one that always applies
       const by = (Array.isArray(d.bypass_actors) ? d.bypass_actors : []).filter((b) => b && (b.actor_type === "Integration" || b.actor_type === "RepositoryRole"));

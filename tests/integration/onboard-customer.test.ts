@@ -185,8 +185,26 @@ describe.concurrent("onboard-customer.sh", { timeout: TIMEOUT }, () => {
       const fx = fresh(s);
       const r = await onboard(fx);
       expect(r.code, r.out).toBe(1);
-      expect(r.out).toContain(`[REQUIRED] Take this App off the bypass list of the ruleset 'main rules' on 'main' (GitHub says the App ${want})`);
+      expect(r.out).toContain(`[REQUIRED] Take this App off the bypass list of the branch ruleset 'main rules' (GitHub says the App ${want}), so nothing skips merge-gate on 'main'`);
       expect(recorded(fx)).toBeNull();
+    }
+    // gate round 2, M2: a pattern (or any include list) can cover the default branch, so every active branch ruleset counts
+    for (const include of [["refs/heads/*"], ["refs/heads/ma*"], ["refs/heads/dev"]]) {
+      const s = ready();
+      s.repos[REPO].rulesets = [mgRuleset(APP_ID), mgRuleset(APP_ID, { id: 83, name: "pattern", rules: [], conditions: { ref_name: { include, exclude: [] } }, current_user_can_bypass: "always", bypass_actors: undefined })];
+      const fx = fresh(s);
+      const r = await onboard(fx);
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain("[REQUIRED] Take this App off the bypass list of the branch ruleset 'pattern' (GitHub says the App can bypass it: always)");
+      expect(recorded(fx)).toBeNull();
+    }
+    // a disabled or a tag ruleset does not count
+    {
+      const s = ready();
+      s.repos[REPO].rulesets = [mgRuleset(APP_ID), mgRuleset(APP_ID, { id: 84, name: "off", enforcement: "disabled", current_user_can_bypass: "always" }),
+        mgRuleset(APP_ID, { id: 85, name: "tags", target: "tag", rules: [], current_user_can_bypass: "always" })];
+      const r = await onboard(fresh(s));
+      expect(r.out).not.toContain("Take this App off the bypass list");
     }
     const s = ready(); s.repos[REPO].protection = null;
     s.repos[REPO].rulesets = [mgRuleset(APP_ID, { rules: (mgRuleset(APP_ID).rules as { type: string }[]).filter((x) => x.type !== "non_fast_forward") })];

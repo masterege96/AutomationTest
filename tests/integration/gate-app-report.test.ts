@@ -82,8 +82,16 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
     })));
     expect(r.code, r.out).toBe(0);
     expect(merges(r)).toEqual([]);
-    expect(r.out).toContain("automatic merge not done (Take this App off the bypass list of the ruleset 'main rules'");
+    expect(r.out).toContain("automatic merge not done (Take this App off the bypass list of the branch ruleset 'main rules'");
     expect(Object.values(r.state.tokens).every((t) => t.revoked)).toBe(true);
+    // gate round 2, M2: a ruleset that names the default branch only by a pattern counts too
+    const p = await report(auto(ready((s) => {
+      s.repos[REPO].rulesets = [{ id: 81, name: "all heads", target: "branch", enforcement: "active", current_user_can_bypass: "pull_requests_only", conditions: { ref_name: { include: ["refs/heads/*"], exclude: [] } }, rules: [] }];
+    })));
+    expect(p.code, p.out).toBe(0);
+    expect(merges(p)).toEqual([]);
+    expect(p.out).toContain("automatic merge not done (Take this App off the bypass list of the branch ruleset 'all heads' (GitHub says the App can bypass it: pull_requests_only)");
+    expect(p.state.repos[REPO].pulls["7"].state).toBe("open");
   });
 
   it("6fix: manual merging (the default), or a merge-gate failure -> no merge call ever", async () => {

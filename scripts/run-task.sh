@@ -2,7 +2,8 @@
 # run-task.sh: the runner (task 6c, phase 6c of the new model). Runs one customer task from its brief to a PR with a
 # merge-gate result, on the person's own computer. The work is done by scripts/lib/runner.mjs (node); every agent
 # step runs in a fresh Docker container that sees only a scratch copy of the app and the step's prompt (threat model
-# specs/6c). It never merges: the person reads the PR and merges.
+# specs/6c). The runner never merges: the customer merges the PR in their own repo, or the App merges it when the
+# customer chose automatic merging for that repo (task 6fix); the operator never merges customer work.
 #
 #   bash scripts/run-task.sh setup
 #       checks Docker and the Claude token file, builds the engine image and the egress proxy, the install image and
@@ -33,7 +34,7 @@
 case $- in *x*) echo "run-task: refusing to run with xtrace (bash -x / set -x): it could print a secret" >&2; exit 2 ;; esac
 set -uo pipefail
 
-usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )) \
   || { echo "run-task: needs bash 4.3 or newer" >&2; exit 2; }
 case "${1-}" in

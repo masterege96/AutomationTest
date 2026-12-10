@@ -374,17 +374,20 @@ ws_gate() {
 # check FAILs (it can't tell the operator's label from the customer's). Two kinds, each with its label:
 #   - a dependency change (risky-approved): the net change touches a package manifest, lockfile or config file (the
 #     list below, at any depth, any case) or a file under a node_modules folder;
-#   - a destructive change (destructive-approved, task 6fix): the PR deletes a file (a rename is not a deletion), or a
-#     .sql file it adds or changes holds DROP, TRUNCATE, DELETE FROM or ALTER TABLE ... DROP/RENAME (outside -- comments).
+#   - a destructive change (destructive-approved, task 6fix): the PR deletes a file, empties one, changes a file's type
+#     (a file to a symlink, say), or renames a .sql file or renames a file to a .sql name (any other rename is not a
+#     deletion); or a .sql file it adds or changes is not a regular file (a symlink or submodule: its real content
+#     isn't in the blob), or holds a statement that deletes or rewrites data (scripts/lib/destructive-sql.awk: DROP,
+#     TRUNCATE, DELETE FROM, UPDATE ... SET, ALTER ... RENAME, ALTER COLUMN ... TYPE; strings and comments read as
+#     Postgres reads them, the whole file at once).
 ws_risky() {
-  local mb dep="" del="" f b gt rc owner op head_q lab what
+  local mb dep="" del="" f b gt rc owner op head_q lab what st old mode
   # Names come NUL-separated and unquoted (-z, core.quotePath=false), so a folder with non-ASCII or control characters
   # can't hide a file; names match without case (Windows and macOS checkouts ignore it, and npm reads them there);
   # npm's, yarn's, pnpm's and bun's manifests, lockfiles and config, and any file under a node_modules folder, count.
   if ! mb=$(wsg -C "$WS_APP" merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null) || [ -z "$mb" ] \
      || ! wsg -C "$WS_APP" -c core.quotePath=false diff -z --no-renames --name-only "$mb" "$PR_HEAD" -- > "$WS_T/names" 2>/dev/null \
-     || ! wsg -C "$WS_APP" -c core.quotePath=false diff -z --find-renames --diff-filter=D --name-only "$mb" "$PR_HEAD" -- > "$WS_T/deleted" 2>/dev/null \
-     || ! wsg -C "$WS_APP" -c core.quotePath=false diff -z --find-renames --diff-filter=AMR --name-only "$mb" "$PR_HEAD" -- > "$WS_T/written" 2>/dev/null; then
+     || ! wsg -C "$WS_APP" -c core.quotePath=false diff -z --find-renames --name-status "$mb" "$PR_HEAD" -- > "$WS_T/status" 2>/dev/null; then
     ws_bad "dependency or destructive change: the PR's changed files can't be listed"; return
   fi
   while IFS= read -r -d '' f; do
@@ -398,21 +401,39 @@ ws_risky() {
     case "/$f" in */node_modules/*|*/node_modules) dep=node_modules; break ;; esac
     case "/$f" in */.yarn/*) dep=.yarn; break ;; esac
   done < "$WS_T/names"
-  # only fixed words are printed for a destructive change, never the PR's paths or SQL
-  [ -s "$WS_T/deleted" ] && del="a deleted file"
-  if [ -z "$del" ]; then
-    while IFS= read -r -d '' f; do
-      case "${f,,}" in *.sql) ;; *) continue ;; esac
-      if ! wsg -C "$WS_APP" cat-file blob "$PR_HEAD:$f" > "$WS_T/sql" 2>/dev/null; then
-        ws_bad "destructive change: a changed .sql file can't be read"; return
-      fi
-      if sed 's/--.*$//' "$WS_T/sql" | grep -Eiq '(^|[^a-z0-9_])(drop|truncate)([^a-z0-9_]|$)|(^|[^a-z0-9_])delete[[:space:]]+from([^a-z0-9_]|$)|(^|[^a-z0-9_])alter[[:space:]]+table([^;]*[^a-z0-9_])?(drop|rename)([^a-z0-9_]|$)'; then
-        del="DROP, TRUNCATE, DELETE or ALTER ... DROP in a .sql file"; break
-      fi
-    done < "$WS_T/written"
-  fi
+  # only fixed words are printed for a destructive change, never the PR's paths or SQL. --name-status -z gives
+  # "<status>\0<path>\0", or "R<score>\0<old>\0<new>\0" (C copies likewise).
+  while [ -z "$del" ] && IFS= read -r -d '' st; do
+    old=""
+    case "$st" in R*|C*) IFS= read -r -d '' old || { ws_bad "destructive change: the PR's changed files can't be listed"; return; } ;; esac
+    IFS= read -r -d '' f || { ws_bad "destructive change: the PR's changed files can't be listed"; return; }
+    case "$st" in
+      D) del="a deleted file"; break ;;
+      T) del="a file whose type changed"; break ;;
+      R*) case "${old,,}" in *.sql) del="a renamed .sql file"; break ;; esac
+          case "${f,,}" in *.sql) del="a renamed .sql file"; break ;; esac ;;
+      A|M|C*) ;;
+      *) del="a change git can't classify"; break ;;
+    esac
+    # a file emptied by the PR is a deleted file
+    if [ "$st" = M ] && [ "$(wsg -C "$WS_APP" cat-file -s "$PR_HEAD:$f" 2>/dev/null)" = 0 ]; then del="an emptied file"; break; fi
+    case "${f,,}" in *.sql) ;; *) continue ;; esac
+    mode=$(wsg -C "$WS_APP" ls-tree -z "$PR_HEAD" -- "$f" 2>/dev/null | cut -d' ' -f1)
+    case "$mode" in
+      100644|100755) ;;
+      *) del="a .sql path that is not a regular file"; break ;;
+    esac
+    if ! wsg -C "$WS_APP" cat-file blob "$PR_HEAD:$f" > "$WS_T/sql" 2>/dev/null; then
+      ws_bad "destructive change: a changed .sql file can't be read"; return
+    fi
+    case "$(LC_ALL=C awk -f "$WS_FW/scripts/lib/destructive-sql.awk" "$WS_T/sql" 2>/dev/null)" in
+      no) ;;
+      yes) del="a .sql statement that deletes or rewrites data"; break ;;
+      *) ws_bad "destructive change: a changed .sql file can't be scanned"; return ;;
+    esac
+  done < "$WS_T/status"
   if [ -z "$dep" ]; then echo "  PASS  dependency change: none (no npm, yarn, pnpm or bun manifest, lockfile or config file, nothing under node_modules)"; fi
-  if [ -z "$del" ]; then echo "  PASS  destructive change: none (no file deleted; no DROP, TRUNCATE, DELETE or ALTER ... DROP in a changed .sql file)"; fi
+  if [ -z "$del" ]; then echo "  PASS  destructive change: none (no file deleted, emptied or retyped; no DROP, TRUNCATE, DELETE, UPDATE or ALTER ... RENAME/TYPE in a changed .sql file)"; fi
   [ -n "$dep$del" ] || return
   what=dependency; [ -z "$dep" ] && what=destructive
   if ! gt=$(ws_secs "${GH_API_TIMEOUT:-60}"); then ws_bad "GH_API_TIMEOUT is not a number of seconds from 1 to 3600"; return; fi

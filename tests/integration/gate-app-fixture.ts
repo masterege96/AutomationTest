@@ -412,7 +412,7 @@ export interface Fx { tmp: string; home: string; keyDir: string; key: string; bi
 export function fakeFramework(tmp: string, gateCheck = FAKE_GATE_CHECK): string {
   const fw = join(tmp, "fw");
   mkdirSync(join(fw, "scripts", "lib"), { recursive: true });
-  for (const f of ["gate-app.sh", "onboard-customer.sh", "lib/gate-app.mjs", "lib/approval.mjs", "lib/scan.mjs", "lib/workspace.sh"]) {
+  for (const f of ["gate-app.sh", "onboard-customer.sh", "lib/gate-app.mjs", "lib/approval.mjs", "lib/destructive-sql.awk", "lib/scan.mjs", "lib/workspace.sh"]) {
     copyFileSync(join(ROOT, "scripts", f), join(fw, "scripts", f));
   }
   exe(join(fw, "scripts", "gate-check.sh"), gateCheck);

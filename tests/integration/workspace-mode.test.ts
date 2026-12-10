@@ -588,7 +588,7 @@ describe("AC4: gate-check in workspace mode", () => {
         "  PASS  specs/1a/review.md: APPROVE (bound to this app repo, PR, head commit and workspace)",
         "  PASS  leak check: the PR's commits, branch, title and body hold nothing of the person's side",
         "  PASS  dependency change: none (no npm, yarn, pnpm or bun manifest, lockfile or config file, nothing under node_modules)",
-        "  PASS  destructive change: none (no file deleted; no DROP, TRUNCATE, DELETE or ALTER ... DROP in a changed .sql file)",
+        "  PASS  destructive change: none (no file deleted, emptied or retyped; no DROP, TRUNCATE, DELETE, UPDATE or ALTER ... RENAME/TYPE in a changed .sql file)",
         "  PASS  merge-gate spoofing: no workflow at the head can report merge-gate",
         "  PASS  the PR's head, title and body are unchanged since the check started",
       ]);
@@ -659,14 +659,24 @@ describe("AC4: gate-check in workspace mode", () => {
       const owner = APP_REPO.split("/")[0];
       const lab = (login: string, at: string, name = "destructive-approved") => JSON.stringify({ event: "labeled", label: { name }, actor: { login, type: "User" }, created_at: at });
       const pushes = (h: string) => JSON.stringify([{ after: h, timestamp: "2026-12-07T10:00:00Z" }]);
-      const NONE = "  PASS  destructive change: none (no file deleted; no DROP, TRUNCATE, DELETE or ALTER ... DROP in a changed .sql file)";
+      const NONE = "  PASS  destructive change: none (no file deleted, emptied or retyped; no DROP, TRUNCATE, DELETE, UPDATE or ALTER ... RENAME/TYPE in a changed .sql file)";
       const cases: [Record<string, string | null>, string, string, string][] = [
         [{ "README.md": null }, lab("acme-dev", "2026-12-07T10:05:00Z"), "destructive-approved\n", "PASS  destructive change (a deleted file): destructive-approved by the customer after the last push"],
         [{ "README.md": null }, lab(OPERATOR, "2026-12-07T10:05:00Z"), "destructive-approved\n", "FAIL  destructive change (a deleted file) needs the customer's destructive-approved label, added after the last push: destructive-approved was added by the operator, which never counts"],
         [{ "README.md": null }, lab(owner, "2026-12-07T10:05:00Z", "risky-approved"), "risky-approved\n", "FAIL  destructive change (a deleted file) needs the customer's destructive-approved label, added after the last push: destructive-approved is not on the PR now"],
-        [{ "db/m1.sql": "alter table todos drop column title;\n" }, lab(owner, "2026-12-07T09:00:00Z"), "destructive-approved\n", "FAIL  destructive change (DROP, TRUNCATE, DELETE or ALTER ... DROP in a .sql file) needs the customer's destructive-approved label, added after the last push: destructive-approved was added before the last push"],
-        [{ "db/M2.SQL": "Delete  From todos;\n" }, "", "", "FAIL  destructive change (DROP, TRUNCATE, DELETE or ALTER ... DROP in a .sql file) needs the customer's"],
-        [{ "db/m3.sql": "TRUNCATE todos;\n" }, "", "", "FAIL  destructive change (DROP, TRUNCATE"],
+        [{ "db/m1.sql": "alter table todos drop column title;\n" }, lab(owner, "2026-12-07T09:00:00Z"), "destructive-approved\n", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label, added after the last push: destructive-approved was added before the last push"],
+        [{ "db/M2.SQL": "Delete  From todos;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's"],
+        [{ "db/m3.sql": "TRUNCATE todos;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs"],
+        // gate round 2 (security M1, review R2-1): forms a line-by-line scan missed
+        [{ "db/m4.sql": "DELETE\nFROM todos;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m5.sql": "DELETE/**/FROM todos;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m6.sql": "select '--'; delete from todos;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m7.sql": "insert into t values ('--'); drop table users;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m8.sql": "ALTER TABLE todos\nRENAME TO old_todos;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m9.sql": "UPDATE users SET email = NULL;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m10.sql": "alter table t alter column c type int;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m11.sql": "select '/*'; delete /* x */ from users; -- */\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "README.md": "" }, "", "", "FAIL  destructive change (an emptied file) needs the customer's destructive-approved label"],
       ];
       for (const [files, events, labels, want] of cases) {
         const ws = makeWorkspace();
@@ -680,7 +690,8 @@ describe("AC4: gate-check in workspace mode", () => {
         else expect(r.code, r.out).toBe(1);
         expect(r.out).toContain("PASS  dependency change: none");
       }
-      for (const files of [{ "README.md": null, "docs/README.md": "# Shop\n" }, { "db/ok.sql": "create table t (id int); -- drop it later\ninsert into t values (1);\n" }, { "src/dropdown.ts": "export const dropdown = 1;\n" }] as Record<string, string | null>[]) {
+      for (const files of [{ "README.md": null, "docs/README.md": "# Shop\n" }, { "db/ok.sql": "create table t (id int); -- drop it later\ninsert into t values (1);\n" }, { "src/dropdown.ts": "export const dropdown = 1;\n" },
+        { "db/fk.sql": "/* drop table x */ create table t (a int references u(id) on update set null on delete cascade);\ngrant select, update, delete on t to authenticated;\ncreate policy p on t for update using (true);\n" }] as Record<string, string | null>[]) {
         const ws = makeWorkspace();
         const a = makeApp();
         commit(a.dir, files, "safe");
@@ -688,6 +699,25 @@ describe("AC4: gate-check in workspace mode", () => {
         const r = gate(ws, a, ghDir(prJson(a), prJson(a)));
         expectGatePass(r);
         expect(passLines(r)).toContain(NONE);
+      }
+      // a .sql path that is a symlink (git follows nothing: its blob is the link's target path), a renamed .sql file,
+      // and a file turned into a symlink (type change) need the label too
+      const odd: [(d: string) => void, string][] = [
+        [(d) => { writeFileSync(join(d, "notes.txt"), "drop table users;\n"); symlinkSync("../notes.txt", join(d, "db", "005.sql")); }, "a .sql path that is not a regular file"],
+        [(d) => { git(d, ["mv", "db/base.sql", "db/base.sql.bak"]); }, "a renamed .sql file"],
+        [(d) => { rmSync(join(d, "src", "cart.ts")); symlinkSync("../README.md", join(d, "src", "cart.ts")); }, "a file whose type changed"],
+      ];
+      for (const [change, why] of odd) {
+        const ws = makeWorkspace();
+        const a = makeApp();
+        commit(a.dir, { "db/base.sql": "create table t (id int);\n" }, "base sql");
+        a.base = head(a);
+        change(a.dir);
+        commit(a.dir, {}, "odd");
+        gates(ws, a);
+        const r = gate(ws, a, ghDir(prJson(a), pushes(head(a)), "\n", "", prJson(a)));
+        expect(r.code, r.out).toBe(1);
+        expect(r.out).toContain(`FAIL  destructive change (${why}) needs the customer's destructive-approved label`);
       }
     },
     TIMEOUT,

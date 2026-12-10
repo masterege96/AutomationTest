@@ -30,9 +30,12 @@ spec for this task. He asked for ONE PR that fixes everything, at the lowest cos
   the last push, never from a bot and never from the operator (unless the operator owns the app repo, their own test
   repo). gate-check gets the operator's login from report (`GATE_OPERATOR`) and FAILs without it. PR 62's dependency
   risk list and package dates are kept, with the customer as the approver.
-- [x] AC3b (answer 4, review round 1): a PR that deletes a file (a rename is not a deletion) or adds or changes a .sql
-  file with DROP, TRUNCATE, DELETE FROM or ALTER TABLE ... DROP/RENAME needs the customer's `destructive-approved`
-  label, with the same rules as risky-approved; merge-gate stays red without it and an automatic merge never happens.
+- [x] AC3b (answer 4, review rounds 1 and 2): a PR that deletes, empties or retypes a file, renames a .sql file (or
+  renames a file to a .sql name), adds a .sql path that is not a regular file, or adds or changes a .sql file with a
+  statement that deletes or rewrites data (DROP, TRUNCATE, DELETE FROM, UPDATE ... SET, ALTER ... RENAME, ALTER
+  COLUMN ... TYPE; scripts/lib/destructive-sql.awk reads strings and comments as Postgres does, the whole file at once,
+  and counts a file it can't read one way) needs the customer's `destructive-approved` label, with the same rules as
+  risky-approved; merge-gate stays red without it and an automatic merge never happens.
 - [x] AC4: the runner clones, fetches and reads the customer's repo with a read token of the App (`gate-app.sh token
   read`), so a private customer repo needs no login of the operator's; gate-check reads the PR with an App read token.
 - [x] AC5 (answer 9): a security FAIL or review CHANGES goes back to the build step with the findings, as a new round on
@@ -63,6 +66,9 @@ spec for this task. He asked for ONE PR that fixes everything, at the lowest cos
   the apps take it from the customer directly.
 - The customer can remove an approval label in the seconds between gate-check and an automatic merge; the merge still
   happens. Closing that window needs a label read with the merge token right before the merge (6g).
+- The destructive check is a heuristic over .sql files: SQL built from pieces at run time, data changes in JS or TS
+  migrations, seed scripts or app code, and a rename of a non-.sql file to a near copy are not flagged. The security
+  and code review steps read the whole diff.
 
 ## Scope
 

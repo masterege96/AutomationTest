@@ -229,6 +229,62 @@ describe.concurrent("run-task.sh: brief to PR", { timeout: TIMEOUT }, () => {
     expect(taskHistory(rx.ws, "3")).toEqual({ rounds: 1, spent: 0.75 });
   });
 
+  it("6fix (gate round 2, R2-5): a rerun after a rejection gets the findings the last run committed to the workspace's main; it is a fix round", async () => {
+    const rx = rxSetup(ready(), { brief: BRIEF({ rounds: "0" }) });
+    const r1 = await runTask(rx, {}, { review: { result: "Result: CHANGES\nRename the helper (finding 5150)." } });
+    expect(r1.code, r1.out).toBe(1);
+    expect(lastLine(r1)).toContain("; no fix rounds left (the brief's Fix rounds: 0)");
+    // the customer raises the Fix rounds to 1 on the workspace's main
+    const edit = join(rx.tmp, "ws-edit");
+    git(rx.tmp, "clone", "-q", rx.wsBare, edit);
+    writeFileSync(join(edit, "tasks", "3", "TASK_BRIEF.md"), BRIEF({ rounds: "1" }));
+    git(edit, "-c", "user.name=c", "-c", "user.email=c@example.com", "commit", "-q", "-am", "one more round");
+    git(edit, "push", "-q", "origin", "HEAD:main");
+    const prompts = join(rx.tmp, "build-prompts.txt");
+    const r2 = await runTask(rx, {}, {
+      build: { write: { "src/feature.ts": "export const feature = 2;\n" }, exec: ["sh", "-c", `cat "$IN/prompt.md" >> '${prompts}'`] },
+      review: { result: "Result: CHANGES\nstill no" },
+    });
+    expect(r2.code, r2.out).toBe(1);
+    const p = readFileSync(prompts, "utf8");
+    expect(p).toContain("--- Findings to fix (fix round 1 of 1:");
+    expect(p).toContain("finding 5150");
+    expect(lastLine(r2)).toContain("; no fix rounds left (the brief's Fix rounds: 1)");
+    expect(metrics(rx).map((m) => m.fix_loops)).toEqual([0, 1]);
+  });
+
+  it("6fix (gate round 2, R2-9): a rerun after earlier runs used up the Spend cap is refused; a pass resets the count", async () => {
+    const rx = rxSetup(ready(), { brief: BRIEF({ rounds: "3", spend: "0.75" }) });
+    const r1 = await runTask(rx, {}, { review: { result: "Result: CHANGES\nno" } });
+    expect(lastLine(r1)).toContain("; the Spend cap (0.75 USD) is used up");
+    const r2 = await runTask(rx);
+    expect(r2.code, r2.out).toBe(1);
+    expect(lastLine(r2)).toBe("run-task: workspace: the task's Spend cap (0.75 USD) is used up by its earlier rounds (0.7500 USD)");
+    expect(engineCalls(r2)).toEqual([]);
+    // a later passed run of the task: nothing before it counts
+    const pass = { ...metrics(rx)[0], result: "pass", failed_step: null, merge_gate: "success" };
+    writeFileSync(join(rx.ws, "runs", "3", "29991231T235959Z.json"), JSON.stringify(pass));
+    expect(metricsProblem(pass)).toBe("");
+    expect(taskHistory(rx.ws, "3")).toEqual({ rounds: 0, spent: 0 });
+  });
+
+  it("6fix (gate round 2, R2-3): no Fix rounds row -> 2 rounds; the app repo is cloned with a one-repo read token of the App through the credential helper, revoked after", async () => {
+    const rx = rxSetup(ready(), { brief: BRIEF({ rounds: "" }) });
+    const r = await runTask(rx, {}, { review: { result: "Result: CHANGES\nno" } });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("fix round 2 of 2 starts");
+    expect(lastLine(r)).toContain("; no fix rounds left (the brief's Fix rounds: 2)");
+    const clones = gitCalls(r).filter((c) => c.git.includes("clone") && c.git.includes("https://github.com/owner/erp.git"));
+    expect(clones.length).toBeGreaterThan(0);
+    for (const c of clones) {
+      expect(c.tokEnv).toBe(true);
+      expect(c.git.some((a) => a.startsWith("credential.helper=!"))).toBe(true);
+    }
+    const reads = tokenPosts(r).filter((c) => JSON.stringify(c.body) === JSON.stringify({ repository_ids: [(c.body as { repository_ids: number[] }).repository_ids?.[0]], permissions: { contents: "read", pull_requests: "read" } }));
+    expect(reads.length).toBeGreaterThanOrEqual(clones.length);
+    expect(Object.values(r.state.tokens).every((t) => t.revoked)).toBe(true);
+  });
+
   it("AC7: a rerun with new work adds one commit on top of the branch on GitHub (no force push)", async () => {
     // the first run fails after its push (GitHub refuses the check run), not by a rejection: a rejection is a fix
     // round, and with the brief's Fix rounds 0 a rerun after one is refused (6fix, next test)

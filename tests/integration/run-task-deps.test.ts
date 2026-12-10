@@ -137,6 +137,18 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     expect(m).toMatchObject({ result: "fail", failed_step: "report", merge_gate: "failure" });
   });
 
+  it("6fix (gate round 2, R2-2): a PR that deletes a file ends WAITING for the customer's destructive-approved label; one that also changes dependencies waits for both labels", async () => {
+    let rx = app({ brief: DEPS_BRIEF("| Dependencies | vitest |", `${ALLOWED}\nREADME.md`) });
+    let r = await runTask(rx, {}, { build: { rm: ["README.md"], write: { "src/feature.ts": "export const f = 1;\n" } } });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("FAIL  destructive change (a deleted file) needs the customer's destructive-approved label, added after the last push");
+    expect(lastLine(r)).toBe(`run-task: WAITING: https://github.com/${REPO}/pull/1 is ready except the customer's destructive-approved label (it deletes files or data). The customer reads the PR and, if it is fine, adds the label on GitHub; then run: bash scripts/run-task.sh --workspace ${rx.ws} --task 3 --report`);
+    rx = app({ brief: DEPS_BRIEF("| Dependencies | vitest |", `${ALLOWED}\nREADME.md`) });
+    r = await runTask(rx, {}, { build: { ...ADD_VITEST.build, rm: ["README.md"] } });
+    expect(r.code, r.out).toBe(0);
+    expect(lastLine(r)).toBe(`run-task: WAITING: https://github.com/${REPO}/pull/1 is ready except the customer's risky-approved and destructive-approved labels (it changes dependencies and deletes files or data). The customer reads the PR and, if it is fine, adds the labels on GitHub; then run: bash scripts/run-task.sh --workspace ${rx.ws} --task 3 --report`);
+  });
+
   // task 6fix: here the operator ("owner", the App's owner) also owns the app repo (their own test repo), so they are
   // the customer and their label counts; the operator's label on a customer's repo never counts (workspace-mode tests)
   it("Z2 (c), 6d-1b, 6fix: --report after the customer's label (added after the push) -> merge-gate success, no build, nothing pushed; a Bot's label, one before the push, removed, or a newer push -> still WAITING or FAIL", async () => {
@@ -669,6 +681,14 @@ describe("deps.mjs and the runner's 6d parts: pure", () => {
     expect(labelLine("    |    |   FAIL  dependency change (package.json and maybe more) needs owner's risky-approved label, added after the last push: x")).toBe(false); // the old wording
     expect(labelLine("  FAIL  dependency change: GitHub's pushes, label events or labels can't be read (approval exit 2)")).toBe(false);
     expect(labelLine("  FAIL  leak check: x")).toBe(false);
+    // task 6fix: gate-check's destructive line, for each of its fixed phrases, and nothing else
+    for (const w of ["a deleted file", "a file whose type changed", "a renamed .sql file", "a change git can't classify", "an emptied file", "a .sql path that is not a regular file", "a .sql statement that deletes or rewrites data"]) {
+      expect(labelLine(`    |    |   FAIL  destructive change (${w}) needs the customer's destructive-approved label, added after the last push: x`), w).toBe(true);
+      expect(labelLine(`  FAIL  destructive change (${w}) needs the customer's risky-approved label, added after the last push: x`), w).toBe(false);
+    }
+    expect(labelLine("  FAIL  destructive change (db/x.sql) needs the customer's destructive-approved label, added after the last push: x")).toBe(false);
+    expect(labelLine("  FAIL  destructive change: GitHub's pushes, label events or labels can't be read (approval exit 2)")).toBe(false);
+    expect(labelLine("  FAIL  destructive change: a changed .sql file can't be read")).toBe(false);
   });
 
   it("V1: testArgv maps the allowed forms to fixed argv and nothing else", () => {
