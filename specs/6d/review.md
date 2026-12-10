@@ -1,5 +1,40 @@
 Result: APPROVE
 
+## Round 5 (db78cac): Round 4 lows fixed
+
+Scope: `git diff 30b9a34..db78cac`. Every Round 4 finding is fixed or carried over as Low. Details, mutations and the real-Docker check are in security-gate.md Round 5.
+
+1. Docs out of date: **fixed.** Q1-Q3 and the runner header now describe the volume and the walk container.
+2. Walk timeout message: **fixed** (runner.mjs:657), but no test covers it (Low; mutation E1 is not caught).
+3. Error path: **fixed.** npmInstall removes `install-<n>` when newVolume stops, and the `volume-fail`/`volume-exists` cases assert it (mutation D1 caught). The volume name goes into `ctx.volumes` before the create, but no test covers the create-then-fail path (Low; mutation N4 is not caught. Fix: a fake create that makes the volume and then exits 1).
+4. `<< 20` overflow: **fixed** (`* 1048576`), but no test covers it (Low).
+5. Test quality: `volume-rw`, `volume-type`, `walk-exit`, the non-gate dead-PID volume and `volume-exists` each catch their mutation. M14 (empty mount point), M17 (onSignal) and M18 (Q5 drop) are still untested. Other checks back each of them up. Low, carried over.
+6. Windows: the TASK_BRIEF now says "AC6 re-run on the person's PC pending". The new nonce check needs only the pid and nonce labels on a fresh volume. Real Docker confirms that, and Docker Desktop runs the same engine. Still open until AC6 is re-run.
+
+Tests: run-task-deps 31/31, run-task 33/33, run-task-isolation 37/37. eslint is clean.
+
+## Round 4 (30b9a34): node_modules in a Docker volume (Q6)
+
+Scope: `git diff 30b9a34^..30b9a34`. The design is right for the AC6 EPERM: npm's `.bin` links now live in a Linux volume, never on a Windows-drive share. The walk moved into a sealed container with the same `walkModules`, and the volume follows the container lifecycle (create, rw in install, ro in walk and test, removed everywhere). The code is careful and the main paths are tested. Everything below is Low. None of it blocks.
+
+### Findings
+1. **Low (docs out of date)**: specs/6d/threat-model.md:51-53. Q1 still says "**one** bind ... `node_modules` written there", Q2 says "the runner walks `<run>/install/node_modules`", and Q3 says "The host-side walk" and "`readonly` (bind)". scripts/lib/runner.mjs:19 (header) still says "the installed node_modules is walked on this side". **Fix:** Q1 becomes "two mounts: `<run>/install` bind and the run's node_modules volume (Q6)", Q2/Q3 become "the walk (in the walk container, Q6)" and "read-only volume", and the header becomes "walked in a sealed container from the install image (Q6)".
+2. **Low (wrong message)**: runner.mjs:656. A walk that times out says "npm ran longer than N s". **Fix:** use `kind === "test" ? "the tests" : kind === "walk" ? "the check of node_modules" : "npm"`.
+3. **Low (error path)**: runner.mjs:764. When `newVolume` stops (`volume-fail`), the `install-<n>` folder just made by `fresh` is not removed. Every other early stop in npmInstall removes it, and the Q2/Q3 test asserts that for them. Also runner.mjs:679: a create that succeeds with an unexpected echo leaves the volume out of `ctx.volumes`, so only the next preflight removes it. **Fix:** make the volume before `fresh(...)`, or wrap it in `try { newVolume } catch { rm dir; throw }`. Add the name to `ctx.volumes` before checking the echo. Add `install-` to the `volume-fail` assertions.
+4. **Low (pre-existing, now passed through argv)**: runner.mjs:701. `ctx.maxModulesMb << 20` overflows 32 bits. RUNNER_MODULES_MAX_MB is allowed up to 16384, so 2048 gives -2147483648 and 4096 gives 0, and every install then FAILs "larger than". **Fix:** `ctx.maxModulesMb * 1048576`, or cap the setting at 2047.
+5. **Low (test quality)**: mutation testing (see security-gate.md Round 4) left these with no failing test: the Docker-reported volume RW and Type checks (runner.mjs:514), walk output accepted only on exit 0 (runner.mjs:704), the sweep's VOL_RE filter (runner.mjs:392), the empty-mount-point check (runner.mjs:779), the volume drop on a signal (runner.mjs:1760), and the Q5 drop before re-install (runner.mjs:1143). The Dockerfile `chmod 0777` copy-up is checked only by the real-Docker run, which can't be in CI. **Fix:** add fixture modes `volume-rw` and `volume-type`, a host-mount-point-written npm mode, a non-gate labelled volume in the sweep test, and `volsLeft` checks in a SIGTERM-during-install case and mid-run after the second install. Note in Q6 that the copy-up is verified only on real Docker.
+6. **Low (Windows, unverified)**: nothing here has run on Docker Desktop for Windows yet. That covers the nested volume under a Windows-drive bind at /install, `fs.readdirSync(nm)` on the host mount point, and `--user 10001` with the 0777 copy-up. The Linux real-Docker run passes. **Fix:** re-run AC6 on the person's PC before closing 6d. The TASK_BRIEF "DONE (Q6)" line should say "built; AC6 re-run pending" until then.
+
+### Checked and fine
+- The `lock` kind split (the `npm install --package-lock-only` container has no volume and is on the registry network) is consistent in MOUNT_LISTS, toolStep and inspectProblem.
+- `volume-nocopy` is set on walk and test only. The install container must copy the 0777 mount point, and real Docker confirms that.
+- Run end calls `dropVolumes` before `releaseLock`, and onSignal does it after removing the running container. The preflight sweep runs after the container sweep.
+- The test-work `node_modules` is rm'd and recreated as a real folder before the nested volume mount, so an agent-committed `node_modules` symlink can't redirect the mount.
+- The fixture's fake walk runs the runner's real WALKER and deps.mjs on the host, so the Q2/Q3 cases still exercise the real walker.
+- Docs: the workspace README line is accurate, and so is the Q6 row (except as noted in finding 1).
+- Tests: run-task-deps 31/31, run-task 33/33, run-task-isolation 37/37, export-template 253/253, real-Docker task 1c 1/1 (copy deleted). eslint is clean.
+
+
 ## Round 3 (bfe8a10): manifest one-liner
 
 `git diff bfe8a10^..bfe8a10`: the only change is one added line, `P tests/integration/run-task-deps.test.ts`, in scripts/template/manifest.txt. No code, test or config changed. `P` (pilot-only, never exported) is correct: the file tests the pilot runner, and the lines around it (scripts/run-task.sh, run-task-fixture.ts, run-task.test.ts, run-task-isolation.test.ts) are all `P`. The file exists. This fixes CI's "unlisted" template-export failure and exports nothing new. Ran `bash scripts/db-lock.sh run -- npx vitest run tests/integration/export-template.test.ts`: 1 file, 253/253 passed. Round-2 verdict stands.
