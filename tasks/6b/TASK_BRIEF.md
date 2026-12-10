@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | DONE |
 | Owner role | devops-cicd (onboarding script, App manifest); qa-test (tests); security (threat model first) |
 | Branch | `feat/6b-gate-app` |
 | Worktree | `/home/claude/wt-6b` (agent machine) |
@@ -345,3 +345,11 @@ delete the `gate-test` repo, `~/gate-test`, `~/ws-gatetest` and `~/summary.md` i
 - The same run's gate-check failed the leak check on the test commit's author and committer: the person made it with
   their own git identity, which the deny list holds. That is the leak check working; the live-check steps now commit
   with a neutral identity.
+
+### orchestrator, 2026-12-09 (live check passed)
+
+- AC6 passed end to end on the person's Windows PC: onboarding (second run no changes), push token refused on screen,
+  workflow push refused by GitHub, check-run POST with the push token 403, a fake green `merge-gate` status didn't
+  unlock the merge, then `report` ran gate-check (PASS, leak check included, neutral-identity commit), posted
+  `merge-gate success`, and the merge went through. Fixes found on the way: PR 54 (OS env), PR 55 (token shape),
+  PR 56 (new-workspace on Windows), PR 57 (check-run list lag). Departure 3 did not happen. 6b is DONE.

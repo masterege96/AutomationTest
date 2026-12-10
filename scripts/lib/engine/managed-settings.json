@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "deny": ["Read(/run/secrets/**)", "Edit(/in/**)", "Write(/in/**)"]
+  },
+  "disableAllHooks": true,
+  "enableAllProjectMcpServers": false
+}
