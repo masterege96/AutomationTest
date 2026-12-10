@@ -6,13 +6,19 @@
 //   isolated   must be "docker": the runner refuses any other value (I4, E4); there is no host mode
 //   env()      the container's extra environment: fixed names and plain values only, never a secret (I3). The runner
 //              refuses a name holding TOKEN, KEY or SECRET and any value outside [A-Za-z0-9/:._,-]
-//   args(o)    the arguments after the image name; the image's entrypoint (entrypoint.sh) reads the token from the
-//              read-only file /run/secrets/claude into the engine's own environment and the prompt from /in/prompt.md
+//   models     the engine's model for each tier the runner picks: { small, default, strong }, each a plain name
+//              ([a-z0-9][a-z0-9.-]*). The runner's dispatcher rules (runner.mjs modelFor) choose a tier per step; a
+//              brief's Model row may name a tier or one of these names (the allow-list), nothing else
+//   args(o)    the arguments after the image name; o is { budget, model } (model: one of models' values). The
+//              image's entrypoint (entrypoint.sh) reads the token from the read-only file /run/secrets/claude into the
+//              engine's own environment and the prompt from /in/prompt.md
 //   parse(out, exit)  the engine's stdout and exit code -> { code: 0 | 1, cost: <finite number >= 0>, text: <string> }.
 //              Engine output is untrusted: only these three values leave the adapter (P2), and text is read only by
 //              the gate steps' fixed verdict pattern.
 export const name = "claude";
 export const isolated = "docker";
+// Claude Code CLI aliases (`--model <alias>`), never dated model ids: the CLI maps each alias to its current model
+export const models = Object.freeze({ small: "haiku", default: "sonnet", strong: "opus" });
 
 export function env(o) {
   return {
@@ -26,11 +32,14 @@ export function env(o) {
   };
 }
 
-// o: { budget } (US dollars this step may spend; the runner's cap per run is checked again after each step, E3)
+// o: { budget, model } (budget: US dollars this step may spend; the runner's cap per run is checked again after each
+// step, E3. model: one of `models`' values, chosen by the runner)
 export function args(o) {
+  if (!Object.values(models).includes(o.model)) throw new Error("claude adapter: the model is not one of its aliases");
   return [
     "-p", "--output-format", "json",
     "--max-budget-usd", String(o.budget),
+    "--model", o.model,
     "--setting-sources", "user", // never the app repo's .claude/settings.json (hooks, permissions); the image's managed settings always apply
     "--no-session-persistence",
     "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', // E1: no MCP server, whatever the repo's .mcp.json says

@@ -94,7 +94,22 @@ Every agent step runs in a fresh Docker container that sees only a scratch copy 
 GitHub token, App key or file of this repo. The runner commits as `Task Runner <runner@noreply.invalid>`, writes
 `specs/<id>/security-gate.md` and `review.md` here (pushed to `main`) and runs `gate-app.sh report`. It never merges.
 
-- **Once:** Docker Desktop 4.28 or newer (Windows; WSL2 on) or Docker Engine 26.0.0 or newer (Linux; 25.0.4+ and
+**Which model each step uses** (fixed rules, no AI; each step line prints the model and its cost, and the metrics
+file records the model per step). The runner picks a tier (small, default, strong) and the engine maps it to its own
+model; for Claude Code that is `haiku`, `sonnet`, `opus` (the CLI's aliases, so always its current models):
+
+| Step | Default | Small | Strong |
+|------|---------|-------|--------|
+| build | `sonnet` | `haiku` when the brief has `\| Size \| small \|` | `opus` when the brief has `\| Size \| large \|` |
+| security, review | `sonnet` | `haiku` when the PR's diff is small: at most 3 files and 60 changed lines, no binary file | only through the Model row |
+
+A brief row `| Model | sonnet |` sets the model of every engine step; `| Model | build=opus, review=haiku |` sets the
+named steps only (the others follow the rules). Each value is one of the engine's names (`haiku`, `sonnet`, `opus`)
+or a tier (`small`, `default`, `strong`); anything else (a dated model id, another engine's model, a misspelled step,
+a second Model or Size row) stops the run at `workspace`, before anything is cloned. `Size` is `small`, `normal`
+(the default) or `large`. Use `large` or `build=opus` for a hard change, `small` for a one-file fix.
+
+- **Once:** Docker Desktop 4.28 or newer (Windows; WSL2 on) or Docker Engine 26.0.0 or newer (Linux; 25.0.5+ and
   23.0.11+ on those lines); older ones let a container on the runner's internal network send DNS queries out, and the
   runner refuses them. In Docker Desktop's settings keep "Expose daemon on tcp://localhost:2375" off. Make a separate
   token for the runner with `claude setup-token` (not your own login), save it as `~/.gate-runner/claude-token` (or `RUNNER_CLAUDE_TOKEN_FILE`, an absolute path outside every git
@@ -103,8 +118,10 @@ GitHub token, App key or file of this repo. The runner commits as `Task Runner <
 - **A failed run** prints one last line, `run-task: <step>: <why>`, leaves the PR open and keeps its scratch folder
   (customer code) for you to look at: `bash scripts/run-task.sh --list-scratch` lists them; delete each when done. Run
   the same command again to resume from the task branch on GitHub. Ctrl+C (or closing the window) stops a run the
-  same way: the runner removes its container, revokes its push token, writes the metrics file and releases the lock.
-  If the window was closed so fast that it couldn't, the next run removes the dead run's lock and container itself.
+  same way: the runner removes its container, revokes its push token (waiting for a revoke already on its way),
+  writes the metrics file and releases the lock. A second Ctrl+C while it does that exits at once and still releases
+  the lock; a push token not yet revoked then expires within the hour. If the window was closed so fast that it
+  couldn't, the next run removes the dead run's lock and container itself.
 - **If the runner's Claude token is exposed** (a run stops with "holds the Claude token", or the PC is lost): revoke it
   in your Claude account settings, make a new one with `claude setup-token`, replace the token file, and run `setup`
   again. The token reaches only Anthropic; usage per run is capped by `RUNNER_MAX_COST` (US dollars, default 20) and

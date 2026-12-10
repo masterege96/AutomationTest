@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| State | IN_REVIEW |
+| State | DONE |
 | Owner role | devops-cicd (runner); qa-test (tests); security (threat model first) |
 | Branch | `feat/6c-runner` |
 | Worktree | `/home/claude/wt-6b` (agent machine) |
@@ -53,7 +53,7 @@ on a test repo with nothing of the framework in it.
 - [x] AC7: every failure stops with one line saying which step and why, leaves the PR (if any) open, and leaves the
   scratch folder for inspection; a rerun of the same task resumes from the branch on GitHub.
 - [x] AC8: metrics file written for every run, pass or fail; it holds no token, key or customer secret.
-- [ ] AC9 (live, the person): on a fresh public test repo, one brief (a small change) goes to a PR with a green
+- [x] AC9 (live, the person): on a fresh public test repo, one brief (a small change) goes to a PR with a green
   merge-gate, and the person merges it.
 
 ## Security rows covered
@@ -172,7 +172,7 @@ No. New scripts only. Rollback: revert the PR.
     (another live run's are kept). README failed-run bullet says so.
   - Should 6 / U2: `author.*` and `committer.*` are set with `-c` on both commits (`IDENTITY`).
   - Should 7: `gate-app.sh report` gets `fwd()` paths.
-  - M-1: `setup` and preflight refuse Docker Engine < 26.0.0 (25.0.4+, 23.0.11+ on those lines) and Docker Desktop
+  - M-1: `setup` and preflight refuse Docker Engine < 26.0.0 (25.0.4+ [25.0.5+ since the follow-up, M-1b], 23.0.11+ on those lines) and Docker Desktop
     < 4.28 (`dockerVersionProblem()`, from `docker version` server version and platform name).
   - L-1: the inspect read-back also checks `Config.User`, `Image` (= the recorded id), `no-new-privileges`, and refuses
     `host`/`container:` pid, ipc and userns modes.
@@ -205,3 +205,58 @@ No. New scripts only. Rollback: revert the PR.
   (Ctrl+C can exit while a push-token revoke is in flight; the token expires within the hour), L-6/N-3 (stale-lock
   race), L-7/N-4 (SIGHUP, second Ctrl+C), L-8 (backslash paths in prTextProblem), N-1/N-2 (prTextProblem false
   positives), L-2, L-5, N-5.
+
+### orchestrator, 2026-12-10 (live check passed)
+
+- AC9 passed on the person's PC: Windows, Docker Desktop 4.101.0 (Engine 29.10.1), Claude Code 2.1.337.
+  `bash scripts/run-task.sh setup` was OK.
+- Isolation probes from the engine image on `gate-runner-net`: DNS lookup blocked; `host.docker.internal:80`, the
+  network's gateway `172.19.0.1:80` and `:2375`, and `1.1.1.1:443` all blocked; only `gate-runner-egress:8888`
+  reachable (I5, M-1, M-3).
+- Task 1a on the public test repo `masterege96/runner-test` went preflight to report in one run with merge-gate
+  success. Engine cost: build 0.0416 USD, security 0.0392, review 0.0300 (about 0.11 USD in all). The person merged
+  PR 1.
+- The person found about 0.11 USD too much for a tiny task and asked for a dispatcher that picks the model per step.
+  That and the round-2 carried items are the follow-up below (branch `fix/6c-followup`). State DONE.
+
+### devops-cicd + qa-test (builder), 2026-12-10, follow-up (model per step, round-2 carried items)
+
+- **Model per step (dispatcher rules, no AI):** `modelFor()` in `scripts/lib/runner.mjs` picks a tier per engine step
+  (small, default, strong). Build: default; small for a brief with a `Size` row of `small`; strong for `large`.
+  Security and review: default; small when the PR's diff is small (`SMALL_DIFF`: at most 3 files and 60 changed
+  lines by `git diff --numstat`, no binary file). A brief `Model` row overrides: one value for every engine step, or
+  `build=opus, review=haiku` pairs. Each value must be a tier or one of the adapter's names (the allow-list);
+  anything else, and a bad `Size` value, a second row, an unknown or repeated step, stops the run at `workspace`,
+  before any clone. The adapter contract gains `models` (tier -> name; the runner refuses an adapter without a
+  complete, plain map). `claude.mjs` maps small/default/strong to the CLI aliases `haiku`/`sonnet`/`opus` (never
+  dated ids), passes `--model <alias>` and throws on any other value. 6f adapters map the same tiers to their own
+  models. The container line prints the model and why (`model haiku: small diff: 1 file(s), 1 line(s)`). Each step
+  line prints model and cost to 4 decimals. Metrics schema 2: each step has `model` (null for non-engine steps),
+  and costs keep full precision (the total is no longer rounded).
+- **Carried items:**
+  - M-1b: the 25.x floor is now 25.0.5, and `26.0.0-rc*`/beta/alpha are refused. Test and README updated.
+  - S-1: `revokeAll` chains on any revoke already in flight (`ctx.revoking`), so the signal handler waits for it
+    before it exits.
+  - N-5: after a signal the `pr` step opens no new PR (a `ctx.stopping` guard before the POST).
+  - L-6/N-3: a stale lock is renamed aside and removed only if it still holds what was read. A fresh lock moved
+    by mistake is linked back, never over a newer one. The lock is released only while it holds this run's line.
+  - L-7/N-4: SIGHUP is handled like SIGINT (exit 129). `ACTIVE` stays set until the final revoke is done, so a
+    signal during `finally` is handled. A second signal exits at once and still releases the lock.
+  - L-8: `prTextProblem` turns `\` into `/` first.
+  - N-1: a workspace path counts only at the start of the text or after a space, quote or bracket (optionally
+    `./`), and needs a `/` after the id. So `/api/tasks/42`, URLs, `runs/2 page`, `deny.txt-like` pass.
+  - N-2: the name check uses `ws-<customer>` only.
+  - Not taken: L-2, L-5 (not trivial).
+- **Tests (each file run alone, all passing):** `run-task.test.ts` 33 (was 26). New tests: dispatcher end to end
+  (`--model` per step, step lines, full-precision metrics), Size/Model briefs incl. a big diff, refused Model/Size
+  rows, S-1 group SIGINT with a slow DELETE, L-7 second Ctrl+C, SIGHUP, N-2 local origin. The SIGTERM push-token
+  test now has a slow DELETE and asserts no PR POST and no gate container (N-5). L-8/N-1 cases were added to the U5
+  test. `run-task-isolation.test.ts` 37 (was 34). New tests: parseBrief Size/Model, modelFor/diffSize rules, L-6
+  `removeIfSame`. M-1b cases, adapter `models` contract and alias checks were added to existing tests.
+  `gate-app-token` 25 and `gate-app-report` 19 were re-run after the fake API change. Fixtures:
+  `gate-app-fixture.ts` gained `state.delays` (a request handled late, dropped if the client left);
+  `run-task-fixture.ts` `killWhen` gained `group` and `again`. Mutations, each restored: revoke not chained (S-1
+  and L-7 fail), `ctx.stopping = true` removed (N-5 and L-7 fail), no lock release on the second signal (L-7
+  fails). Lint clean.
+- **Live, next run on the PC:** the step lines should show `model sonnet` for build and `model haiku` for small
+  gates; compare the cost with AC9's 0.11 USD.

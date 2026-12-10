@@ -13,7 +13,7 @@ import {
   CLAUDE_TOKEN, dockerCalls, engineCalls, gitCalls, IMAGE, lastLine, metrics, remoteBranch, ready, runTask, rxSetup, scratchDirs, type Rx,
 } from "./run-task-fixture";
 import {
-  checkMounts, dockerVersionProblem, globRe, HELPER, parseBrief, pathProblem, redact, sameHost, unsafeName,
+  checkMounts, diffSize, dockerVersionProblem, globRe, HELPER, modelFor, modelRowProblem, parseBrief, pathProblem, redact, removeIfSame, sameHost, SMALL_DIFF, unsafeName,
 } from "../../scripts/lib/runner.mjs";
 import * as claude from "../../scripts/lib/engine/claude.mjs";
 
@@ -73,7 +73,9 @@ describe.concurrent("run-task.sh: the container (I1-I6, E1-E4)", { timeout: TIME
       // E1, E2: the image by id, then the adapter's arguments; never a bare claude on this computer
       const img = c.indexOf(IMAGE);
       expect(img).toBeGreaterThan(0);
-      expect(c.slice(img + 1)).toEqual(claude.args({ budget: c[img + 5] }));
+      expect(c[img + 6]).toBe("--model");
+      expect(Object.values(claude.models)).toContain(c[img + 7]);
+      expect(c.slice(img + 1)).toEqual(claude.args({ budget: c[img + 5], model: c[img + 7] }));
     }
     for (const e of engineCalls(r)) expect(e.env.join(" ")).not.toMatch(/ghs_|sk-ant-|GH_TOKEN|SSH_AUTH_SOCK/);
     // the container is inspected before it starts, and removed after
@@ -128,13 +130,15 @@ describe.concurrent("run-task.sh: the container (I1-I6, E1-E4)", { timeout: TIME
       const rx = rxSetup();
       const r = await runTask(rx, { GATE_TEST_DOCKER_VERSION: "25.0.3|Docker Engine - Community" }, {}, args);
       expect(r.code, r.out).toBe(1);
-      expect(lastLine(r)).toBe(`run-task: ${args ? "setup" : "preflight"}: Docker Engine 25.0.3 is older than 26.0.0 (or 25.0.4, 23.0.11): update Docker (an older one lets a container on an --internal network send DNS queries out, CVE-2024-29018)`);
+      expect(lastLine(r)).toBe(`run-task: ${args ? "setup" : "preflight"}: Docker Engine 25.0.3 is older than 26.0.0 (or 25.0.5, 23.0.11): update Docker (an older one lets a container on an --internal network send DNS queries out, CVE-2024-29018)`);
       expect(creates(r)).toEqual([]);
       expect(dockerCalls(r).filter((d) => d[0] === "build")).toEqual([]);
     }
-    const ok = ["26.0.0", "27.3.1", "25.0.4", "25.0.10", "23.0.11", "26.1.4-ce", "28.0.0+dfsg1"];
+    // M-1b: the fix is in 25.0.5 on the 25.x line (25.0.4 is affected); 26.0.0's release candidates are refused
+    const ok = ["26.0.0", "27.3.1", "25.0.5", "25.0.10", "23.0.11", "26.1.4-ce", "28.0.0+dfsg1"];
     for (const v of ok) expect(dockerVersionProblem(v, "Docker Engine - Community"), v).toBe("");
-    for (const v of ["25.0.3", "24.0.9", "23.0.10", "20.10.24", "x"]) expect(dockerVersionProblem(v, ""), v).not.toBe("");
+    for (const v of ["25.0.4", "25.0.3", "24.0.9", "23.0.10", "20.10.24", "26.0.0-rc1", "26.0.0-rc2", "x"]) expect(dockerVersionProblem(v, ""), v).not.toBe("");
+    expect(dockerVersionProblem("25.0.4", "")).toBe("Docker Engine 25.0.4 is older than 26.0.0 (or 25.0.5, 23.0.11)");
     expect(dockerVersionProblem("25.0.3", "Docker Desktop 4.28.0 (139021)")).toBe("");
     expect(dockerVersionProblem("26.1.1", "Docker Desktop 4.27.2 (137060)")).toBe("Docker Desktop 4.27.2 is older than 4.28");
     expect(dockerVersionProblem("27.0.3", "Docker Desktop 4.32.0 (157355)")).toBe("");
@@ -195,6 +199,14 @@ describe.concurrent("run-task.sh: the container (I1-I6, E1-E4)", { timeout: TIME
     const r2 = await runTask(rxSetup(), { RUNNER_ENGINE: "../x" });
     expect(r2.code, r2.out).toBe(2);
     expect(lastLine(r2)).toContain("no engine adapter named");
+    // the tier map is part of the contract: none, or a tier mapped to something that is not a plain name -> exit 2
+    for (const [n, models, want] of [["nomodels", "", "it has no models map"], ["badmodels", 'export const models = { small: "haiku", default: "x y", strong: "opus" };', "its model for the default tier is not a plain name"]]) {
+      writeFileSync(join(rx.fw, "scripts", "lib", "engine", `${n}.mjs`), `export const name = "${n}"; export const isolated = "docker"; ${models} export const env = () => ({}); export const args = () => []; export const parse = () => ({ code: 0, cost: 0, text: "" });\n`);
+      const m = await runTask(rx, { RUNNER_ENGINE: n });
+      expect(m.code, m.out).toBe(2);
+      expect(lastLine(m)).toBe(`run-task: preflight: the engine adapter ${n} doesn't follow the adapter contract: ${want}`);
+      expect(dockerCalls(m)).toEqual([]);
+    }
   });
 
   it("I5: the network is not internal, or the egress proxy is down -> FAIL at preflight, no container", async () => {
@@ -231,7 +243,7 @@ describe.concurrent("run-task.sh: the container (I1-I6, E1-E4)", { timeout: TIME
     const rx = rxSetup();
     const r = await runTask(rx, { RUNNER_MAX_COST: "0.2" });
     expect(r.code, r.out).toBe(1);
-    expect(lastLine(r)).toBe("run-task: build: the engine has cost 0.25 USD in this run, over RUNNER_MAX_COST 0.2");
+    expect(lastLine(r)).toBe("run-task: build: the engine has cost 0.2500 USD in this run, over RUNNER_MAX_COST 0.2");
     expect(engineCalls(r).map((e) => e.engine)).toEqual(["build"]);
     expect(metrics(rx)[0]).toMatchObject({ failed_step: "build", cost_usd: 0.25 });
   });
@@ -416,6 +428,24 @@ describe.concurrent("run-task.sh: scratch folders and locks (S1-S4)", { timeout:
     expect(readdirSync(join(rx.runnerDir, "locks"))).toEqual([]);
   });
 
+  it("S3, L-6: a stale lock is removed only if it still holds what was read; another run's fresh lock in its place is kept", () => {
+    const d = mkdtempSync(join(tmpdir(), "rt-lock-"));
+    try {
+      const lock = join(d, "acme.lock");
+      writeFileSync(lock, "999999 2026-12-09T10:00:00Z\n");
+      expect(removeIfSame(lock, "999999 2026-12-09T10:00:00Z\n")).toBe(true);
+      expect(readdirSync(d)).toEqual([]);
+      // run A read the dead PID, run B removed it and took the lock: A must not remove B's lock
+      writeFileSync(lock, "4242 2026-12-10T10:00:01Z\n");
+      expect(removeIfSame(lock, "999999 2026-12-09T10:00:00Z\n")).toBe(false);
+      expect(readdirSync(d)).toEqual(["acme.lock"]);
+      expect(readFileSync(lock, "utf8")).toBe("4242 2026-12-10T10:00:01Z\n");
+      rmSync(lock);
+      expect(removeIfSame(lock, "999999 2026-12-09T10:00:00Z\n")).toBe(false); // gone already
+      expect(readdirSync(d)).toEqual([]);
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  });
+
   it("S4: a gate-run container left by a killed run (its runner PID gone) is removed at preflight; one of a live runner is kept; every container carries the runner's PID", async () => {
     const rx = rxSetup();
     const dead = "a".repeat(64), live = "b".repeat(64);
@@ -464,6 +494,48 @@ describe("runner.mjs and the claude adapter: pure parts", () => {
     expect(parseBrief("# t\n", "3").err).toContain("no **Allowed paths**");
   });
 
+  it("parseBrief: Size and Model rows for the dispatcher; strict (a typo, a second row, an unknown step or a repeated one is refused)", () => {
+    const brief = (rows: string) => `# Task 3: x\n\n| Field | Value |\n|---|---|\n${rows}\n**Allowed paths**\n\n\`\`\`\nsrc/**\n\`\`\`\n`;
+    expect(parseBrief(brief(""), "3")).toMatchObject({ size: "normal", model: {} });
+    expect(parseBrief(brief("| Size | `small` |"), "3")).toMatchObject({ size: "small" });
+    expect(parseBrief(brief("| Model | opus |"), "3").model).toEqual({ build: "opus", security: "opus", review: "opus" });
+    expect(parseBrief(brief("| Model | build=opus, review=haiku |"), "3").model).toEqual({ build: "opus", review: "haiku" });
+    expect(parseBrief(brief("| Model | build = strong |"), "3").model).toEqual({ build: "strong" });
+    for (const rows of ["| Size | tiny |", "| Size | small |\n| Size | large |"]) expect(parseBrief(brief(rows), "3").err, rows).toContain("Size row");
+    for (const rows of ["| Model | Opus |", "| Model | build=opus, build=haiku |", "| Model | deploy=opus |", "| Model | build=opus review=haiku |", "| Model | $(x) |", "| Model | a |\n| Model | b |"]) {
+      expect(parseBrief(brief(rows), "3").err, rows).toMatch(/Model row/);
+    }
+    const models = { small: "haiku", default: "sonnet", strong: "opus" };
+    expect(modelRowProblem({ build: "opus", review: "small" }, models)).toBe("");
+    expect(modelRowProblem({ security: "claude-3-opus-20240229" }, models)).toBe("the brief's Model row names claude-3-opus-20240229 for security: allowed are haiku, sonnet, opus (or the tiers small, default, strong)");
+    expect(modelRowProblem({ build: "gpt-4" }, models)).toContain("allowed are haiku, sonnet, opus");
+  });
+
+  it("modelFor and diffSize: the dispatcher rules (build by the brief's Size, the gates by the diff's size; the Model row wins)", () => {
+    const models = { small: "haiku", default: "sonnet", strong: "opus" };
+    const b = (o: Record<string, unknown> = {}) => ({ size: "normal", model: {}, ...o });
+    const small = { files: 1, lines: 3, binary: false };
+    const big = { files: SMALL_DIFF.files + 1, lines: 10, binary: false };
+    expect(modelFor("build", b(), models)).toMatchObject({ tier: "default", model: "sonnet" });
+    expect(modelFor("build", b({ size: "small" }), models)).toMatchObject({ tier: "small", model: "haiku" });
+    expect(modelFor("build", b({ size: "large" }), models)).toMatchObject({ tier: "strong", model: "opus" });
+    for (const st of ["security", "review"]) {
+      expect(modelFor(st, b(), models, small)).toMatchObject({ tier: "small", model: "haiku", why: "small diff: 1 file(s), 3 line(s)" });
+      expect(modelFor(st, b(), models, big)).toMatchObject({ tier: "default", model: "sonnet" });
+      expect(modelFor(st, b(), models, { files: 1, lines: SMALL_DIFF.lines + 1, binary: false })).toMatchObject({ model: "sonnet" });
+      expect(modelFor(st, b(), models, { files: 1, lines: 0, binary: true })).toMatchObject({ model: "sonnet" });
+      expect(modelFor(st, b({ size: "large" }), models, small)).toMatchObject({ model: "haiku" }); // Size is for the build only
+    }
+    expect(modelFor("review", b({ model: { review: "opus" } }), models, small)).toMatchObject({ tier: "strong", model: "opus", why: "the brief's Model row" });
+    expect(modelFor("build", b({ size: "small", model: { build: "strong" } }), models)).toMatchObject({ tier: "strong", model: "opus" });
+    expect(modelFor("security", b({ model: { review: "opus" } }), models, small)).toMatchObject({ model: "haiku" });
+    // a 6f adapter maps the same tiers to its own names
+    expect(modelFor("build", b({ size: "large" }), { small: "s1", default: "d1", strong: "x1" })).toMatchObject({ tier: "strong", model: "x1" });
+    expect(diffSize("1\t2\tsrc/a.ts\n10\t0\tsrc/b.ts\n")).toEqual({ files: 2, lines: 13, binary: false });
+    expect(diffSize("-\t-\tlogo.png\n")).toEqual({ files: 1, lines: 0, binary: true });
+    expect(diffSize("")).toEqual({ files: 0, lines: 0, binary: false });
+  });
+
   it("globRe and pathProblem: * stays in a folder, ** crosses folders, .github and .gitmodules always refused", () => {
     const res = ["src/**", "docs/*.md", "a.txt", "lib/"].map(globRe);
     const ok = (p: string) => pathProblem(p, res) === "";
@@ -506,8 +578,12 @@ describe("runner.mjs and the claude adapter: pure parts", () => {
   it("claude adapter: isolated=docker, no secret in env, arguments without MCP or project settings, parse returns code/cost/text only", () => {
     expect(claude.isolated).toBe("docker");
     expect(Object.keys(claude.env({ proxy: "http://p:8888" })).join(" ")).not.toMatch(/TOKEN|KEY|SECRET/);
-    const a = claude.args({ budget: "5.00" });
+    const a = claude.args({ budget: "5.00", model: "haiku" });
     expect(a).toEqual(expect.arrayContaining(["-p", "--output-format", "json", "--strict-mcp-config", "--setting-sources", "user", "--max-budget-usd", "5.00"]));
+    expect(a.slice(a.indexOf("--model"), a.indexOf("--model") + 2)).toEqual(["--model", "haiku"]);
+    // tiers map to CLI aliases, never dated model ids; anything else is refused by the adapter itself
+    expect(claude.models).toEqual({ small: "haiku", default: "sonnet", strong: "opus" });
+    for (const bad of ["claude-3-opus-20240229", "gpt-4", "", undefined]) expect(() => claude.args({ budget: "1.00", model: bad as string })).toThrow("not one of its aliases");
     expect(a.join(" ")).not.toMatch(/--add-dir|--settings /);
     expect(claude.parse('{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.5,"result":"hi","x":{"y":1}}', 0)).toEqual({ code: 0, cost: 0.5, text: "hi" });
     expect(claude.parse('{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":5}', 1)).toMatchObject({ code: 1, cost: 5 });
