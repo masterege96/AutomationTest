@@ -231,7 +231,7 @@ case $WS_ANY in
       esac; shift 2
     done ;;
 esac
-# ---------- Workspace mode (task 6a-2, AC4; threat model specs/6a W2.1-W2.9, W4, W5) ----------
+# ---------- Workspace mode (task 6a-2, AC4; threat model specs/6a W2.1-W2.9, W4, W5; W2.10 from 6d-1b) ----------
 # Every git call goes to the app clone with the safe options of scripts/lib/workspace.sh (W1.9, W4.5); no env input
 # (FRAMEWORK_*, PR_*, GITHUB_*) is read. The PR comes from `gh api repos/<app: line>/pulls/<n>`, never from the gate
 # file or the environment.
@@ -363,6 +363,56 @@ ws_gate() {
       124) ws_bad "leak check: no result within $tmo s" ;;
       *) ws_bad "leak check failed (exit $rc):"; sed 's/^/          /' "$WS_T/leak.out" ;;
     esac
+  fi
+  ws_risky
+}
+# W2.10 (task 6d-1b; who approves changed by task 6fix, tasks/decisions/2026-12-10-6fix-customer-in-charge.md): a PR
+# whose net change touches a package manifest, lockfile or config file (the list in ws_risky, at any depth, any case) or
+# a file under a node_modules folder is a dependency change: it passes only with the CUSTOMER's risky-approved label,
+# added by a person (never a bot, never the operator named in GATE_OPERATOR unless they own the app repo) strictly
+# after GitHub recorded the push of the PR's head, and not removed since (scripts/lib/approval.mjs gh mode; push times
+# from the repo's activity list, never commit dates). gate-app.sh report sets GATE_OPERATOR to the App's owner; without
+# it the check FAILs (it can't tell the operator's label from the customer's).
+ws_risky() {
+  local mb dep="" f b gt rc owner op head_q
+  # Names come NUL-separated and unquoted (-z, core.quotePath=false), so a folder with non-ASCII or control characters
+  # can't hide a file; names match without case (Windows and macOS checkouts ignore it, and npm reads them there);
+  # npm's, yarn's, pnpm's and bun's manifests, lockfiles and config, and any file under a node_modules folder, count.
+  if ! mb=$(wsg -C "$WS_APP" merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null) || [ -z "$mb" ] \
+     || ! wsg -C "$WS_APP" -c core.quotePath=false diff -z --no-renames --name-only "$mb" "$PR_HEAD" -- > "$WS_T/names" 2>/dev/null; then
+    ws_bad "dependency change: the PR's changed files can't be listed"; return
+  fi
+  while IFS= read -r -d '' f; do
+    b=${f##*/}; b=${b,,}
+    case "$b" in
+      package.json|package-lock.json|npm-shrinkwrap.json|.npmrc|yarn.lock|.yarnrc|.yarnrc.yml|.pnpmfile.cjs|.pnp.cjs|.pnp.loader.mjs|pnpm-lock.yaml|pnpm-workspace.yaml|bun.lock|bun.lockb|bunfig.toml)
+        dep=$b; break ;;
+    esac
+    f=${f,,}
+    # a node_modules folder or a node_modules entry itself (a symlink to a committed folder), and yarn's .yarn/ folder
+    case "/$f" in */node_modules/*|*/node_modules) dep=node_modules; break ;; esac
+    case "/$f" in */.yarn/*) dep=.yarn; break ;; esac
+  done < "$WS_T/names"
+  # only the file's own name (one of the list above, lower-cased), "node_modules" or ".yarn" is printed, never the PR's path
+  if [ -z "$dep" ]; then echo "  PASS  dependency change: none (no npm, yarn, pnpm or bun manifest, lockfile or config file, nothing under node_modules)"; return; fi
+  if ! gt=$(ws_secs "${GH_API_TIMEOUT:-60}"); then ws_bad "GH_API_TIMEOUT is not a number of seconds from 1 to 3600"; return; fi
+  if ! [[ $PR_REF =~ ^[a-z]+/[0-9a-z]+(-[a-z0-9]+)+$ ]]; then ws_bad "dependency change: the PR's branch name can't be used in a query"; return; fi
+  owner=${WS_APP_REPO%%/*}; op=${GATE_OPERATOR:-}
+  if ! [[ $op =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$ ]]; then ws_bad "dependency change: GATE_OPERATOR (the operator's GitHub login) is not set, so the customer's approval can't be told apart (run it through gate-app.sh report)"; return; fi
+  (unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
+    ws_timeout "$gt" "$WS_T/gha.err" ws_to_file "$WS_T/activity.json" gh api "repos/$WS_APP_REPO/activity?ref=refs/heads/$PR_REF&per_page=100" \
+    && ws_timeout "$gt" "$WS_T/ghe.err" ws_to_file "$WS_T/events.jsonl" gh api --paginate "repos/$WS_APP_REPO/issues/$PR_ARG/events?per_page=100" --jq '.[]' \
+    && ws_timeout "$gt" "$WS_T/ghl.err" ws_to_file "$WS_T/labels.txt" gh api --paginate "repos/$WS_APP_REPO/issues/$PR_ARG/labels?per_page=100" --jq '.[].name'); rc=$?
+  if [ $rc = 124 ]; then ws_bad "dependency change: no answer from GitHub within $gt s"; return; fi
+  if [ $rc != 0 ]; then ws_bad "dependency change: could not read the PR's labels, label events or pushes from GitHub (gh exit $rc)"; return; fi
+  head_q=$(node "$WS_FW/scripts/lib/approval.mjs" gh risky-approved "$op" "$owner" "$PR_HEAD" "$WS_T/activity.json" "$WS_T/events.jsonl" "$WS_T/labels.txt" 2>&1); rc=$?
+  if [ $rc = 0 ] && [ "$head_q" = approved ]; then
+    echo "  PASS  dependency change ($dep and maybe more): risky-approved by the customer after the last push"
+  elif [ $rc != 1 ]; then
+    # not a missing label: GitHub's answer can't be read (a label would not help, so this is not the label line)
+    ws_bad "dependency change: GitHub's pushes, label events or labels can't be read (approval exit $rc)"
+  else
+    ws_bad "dependency change ($dep and maybe more) needs the customer's risky-approved label, added after the last push: ${head_q#not approved: }"
   fi
 }
 # W2.2: the head GitHub reports now must be the head that was checked.

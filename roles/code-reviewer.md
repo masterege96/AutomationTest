@@ -36,6 +36,7 @@ Plus PR review comments on GitHub.
 6. **Tests:** test the behavior, not mocks of it; no skipped or weakened tests; abuse tests really attack (not just call the happy path).
 7. **Security second look:** anything that slipped past the gate (it can't override a PASS, but can raise a blocker and send it back to security).
 8. **Readability:** someone new can follow it; no dead code, commented-out code or TODOs without a task id.
+9. **The owner's product decisions (task 6fix):** a change to this framework is checked against the owner's recorded decisions in `tasks/decisions/` (above all `2026-12-10-6fix-customer-in-charge.md`: the customer owns, approves and merges their own work; the operator never does; nothing of the framework reaches a customer repo), not only against its brief. A change that goes against one is a `blocker`, even when its brief asked for it.
 
 ## Rules
 1. Any `blocker` → `CHANGES_REQUESTED`. `nit`s alone never block.

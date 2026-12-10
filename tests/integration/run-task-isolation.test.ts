@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { tokenPosts } from "./gate-app-fixture";
+import { writeTokenPosts } from "./gate-app-fixture";
 import {
   CLAUDE_TOKEN, dockerCalls, engineCalls, gitCalls, IMAGE, lastLine, RECORD, metrics, remoteBranch, ready, runTask, rxSetup, scratchDirs, type Rx,
 } from "./run-task-fixture";
@@ -352,7 +352,7 @@ describe.concurrent("run-task.sh: the Claude token (C1-C4)", { timeout: TIMEOUT 
     expect(lastLine(r)).toContain("run-task: import: the engine's file src/x.ts holds the Claude token");
     expect(lastLine(r)).toContain("Revoke the runner's token");
     expect(r.out).not.toContain(CLAUDE_TOKEN);
-    expect(tokenPosts(r)).toEqual([]);
+    expect(writeTokenPosts(r)).toEqual([]);
     expect(remoteBranch(rx)).toBe("");
     const gx = rxSetup();
     const g = await runTask(gx, {}, { security: { result: `Result: PASS\n${CLAUDE_TOKEN}` } });
@@ -381,7 +381,7 @@ describe.concurrent("run-task.sh: prompt injection (P1-P4)", { timeout: TIMEOUT 
       const r = await runTask(rx, {}, { build: plan as Record<string, unknown> });
       expect(r.code, r.out).toBe(1);
       expect(lastLine(r)).toContain(want);
-      expect(tokenPosts(r)).toEqual([]);
+      expect(writeTokenPosts(r)).toEqual([]);
     }
     const rx = rxSetup();
     const marker = join(rx.tmp, "hook-ran");
@@ -550,7 +550,7 @@ describe("runner.mjs and the claude adapter: pure parts", () => {
     const ok = (p: string) => pathProblem(p, res) === "";
     expect(["src/a.ts", "src/x/y/z.ts", "docs/a.md", "a.txt", "lib/x/y"].every(ok)).toBe(true);
     expect(["docs/x/a.md", "a.txtx", "srcx/a", "b.txt"].some(ok)).toBe(false);
-    expect(pathProblem(".github/workflows/x.yml", [globRe("**")])).toContain("a .github change needs the person");
+    expect(pathProblem(".github/workflows/x.yml", [globRe("**")])).toContain("a .github change is the customer's own to make");
     expect(pathProblem(".GitHub/x", [globRe("**")])).toContain(".github");
     expect(pathProblem("src/.gitmodules", [globRe("**")])).toContain("submodules are refused");
   });

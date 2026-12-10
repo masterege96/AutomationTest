@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, mkdirSync, symlinkSync, writeFileSync } fro
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  APP_ID, deletes, freshState, git, goodProtection, HEAD, pull, REPO, run, SECRET_MARKS, setup, type Fx, type Run, type State,
+  APP_ID, deletes, freshState, git, goodProtection, HEAD, pull, REPO, REPO_ID, run, SECRET_MARKS, setup, type Fx, type Run, type State,
 } from "./gate-app-fixture";
 
 const TIMEOUT = 90_000;
@@ -44,6 +44,45 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
     expect(Object.values(r.state.tokens).every((t) => t.revoked)).toBe(true);
     expect(SECRET_MARKS(r)).toEqual([]);
     expect(r.stdout).toBe("");
+  });
+
+  it("6fix: gate-check reads the customer's PR with a read token of the App (GH_TOKEN), learns the operator's login, and never gets GITHUB_TOKEN", async () => {
+    const r = await report(setup(ready()), {}, { GITHUB_TOKEN: "marker-github-token", GH_TOKEN: "marker-gh-token" });
+    expect(r.code, r.out).toBe(0);
+    expect(r.calls.filter((c) => c.gateEnv).map((c) => c.gateEnv)).toEqual([{ operator: "owner", ghToken: "ghs_", githubToken: "" }]);
+  });
+
+  const auto = (s: State) => { const fx = setup(s); writeFileSync(join(fx.keyDir, "repos.json"), JSON.stringify({ repos: { [REPO]: { id: REPO_ID, merge: "auto" } } })); return fx; };
+  const merges = (r: Run) => r.calls.filter((c) => c.method === "PUT" && /\/pulls\/7\/merge$/.test(c.url ?? ""));
+  it("6fix: the customer chose automatic merging -> after merge-gate success the App merges the PR into the customer's repo at that head; the token revoked", async () => {
+    const r = await report(auto(ready()));
+    expect(r.code, r.out).toBe(0);
+    expect(merges(r).map((c) => c.body)).toEqual([{ sha: HEAD, merge_method: "merge" }]);
+    expect(r.state.repos[REPO].pulls["7"]).toMatchObject({ state: "closed", merged: true });
+    expect(r.out).toContain("PR 7 merged automatically (merge), as the customer chose for owner/erp");
+    expect(Object.values(r.state.tokens).every((t) => t.revoked)).toBe(true);
+  });
+
+  it("6fix: automatic merging falls back to squash or rebase when the repo allows only those; a refusal by the customer's rules leaves the PR open, exit 0", async () => {
+    const notAllowed = { status: 405, body: { message: "Merge commits are not allowed on this repository." } };
+    let r = await report(auto(ready((s) => { s.mergeAnswer = { merge: notAllowed }; })));
+    expect(r.code, r.out).toBe(0);
+    expect(merges(r).map((c) => (c.body as { merge_method: string }).merge_method)).toEqual(["merge", "squash"]);
+    expect(r.out).toContain("merged automatically (squash)");
+    r = await report(auto(ready((s) => { s.mergeAnswer = { merge: { status: 405, body: { message: "At least 1 approving review is required by reviewers with write access." } } }; })));
+    expect(r.code, r.out).toBe(0);
+    expect(merges(r)).toHaveLength(1);
+    expect(r.out).toContain("automatic merge not done (GitHub answered HTTP 405); the PR stays open for the customer");
+    expect(r.state.repos[REPO].pulls["7"].state).toBe("open");
+  });
+
+  it("6fix: manual merging (the default), or a merge-gate failure -> no merge call ever", async () => {
+    let r = await report(setup(ready()));
+    expect(r.code, r.out).toBe(0);
+    expect(merges(r)).toEqual([]);
+    r = await report(auto(ready()), { verdict: "fail" });
+    expect(r.code, r.out).toBe(1);
+    expect(merges(r)).toEqual([]);
   });
 
   it("AC4: fail is taken as given: failure is posted even when gate-check PASSes", async () => {

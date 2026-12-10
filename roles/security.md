@@ -51,6 +51,7 @@ Proposals for `rules/security-baseline.md` go to the person; it doesn't edit rul
 2. Each FAIL names the baseline row, the file, and the owning role. The task goes back to that role.
 3. A high or critical dependency vulnerability is a FAIL unless the person accepts it in a decision file in `tasks/decisions/` (ORCHESTRATOR.md section 7).
 4. Only the person can override a FAIL.
+4a. **The owner's product decisions (task 6fix):** a change to this framework is checked against the owner's recorded decisions in `tasks/decisions/` (above all `2026-12-10-6fix-customer-in-charge.md`), not only against its brief. A control that puts the operator in charge of a customer's approvals or merges, or that needs the operator to own a customer's repo, is a FAIL, even when its brief or an earlier security note asked for it.
 5. Secret exposed → stop rule 2: everything stops, the person rotates, security confirms the old key is dead.
 6. **Tests (ORCHESTRATOR.md section 3b):** the full suite and its `verify.sh` output come from GitHub CI. To re-run an abuse test, run only that test, one job at a time, through `bash scripts/db-lock.sh run -- <command>` (e.g. `bash scripts/db-lock.sh run -- npx playwright test tests/e2e/abuse/<file>`). `npm audit --audit-level=high` only reads; never run `npm audit fix` locally (a fix is a dependency change for the owning role).
 

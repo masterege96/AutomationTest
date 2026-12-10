@@ -1,38 +1,36 @@
 #!/usr/bin/env bash
-# onboard-customer.sh: puts one customer app repo under the one GitHub App (task 6b, AC2; threat model specs/6b P1-P7).
-# Run on the person's own computer with the person's own `gh` login, never by an agent.
+# onboard-customer.sh: checks one CUSTOMER app repo and records it for the one GitHub App (task 6b; reworked in task
+# 6fix, tasks/decisions/2026-12-10-6fix-customer-in-charge.md). The customer owns the repo (their own account or their
+# organization), installs the App on it with "Only select repositories" and sets up its safety rules themselves. This
+# only READS the repo, through short-lived App tokens: no gh login, no admin rights, nothing in the repo changes.
 #
-#   bash scripts/onboard-customer.sh <owner>/<repo> [--dry-run]
+#   bash scripts/onboard-customer.sh <owner>/<repo> [--merge manual|auto] [--dry-run]
 #
-# Checks first (and stops, changing nothing, on any doubt): the repo is yours, not a fork, archived, renamed, a
-# workspace or the framework; the App (scripts/gate-app.sh create) is installed on it with "Only select repositories",
-# and no workspace or the framework is among those repos. Then sets only what is missing:
-#   - Actions: workflow token read-only, Actions can't approve pull requests
-#   - labels destructive-approved and risky-approved (they count only from your own label event: scripts/lib/approval.mjs)
-#   - branch protection on the default branch: PR required, branch up to date, merge-gate required from this App only,
-#     admins included, no force push, no deletion (other required checks are kept)
-#   - a tag ruleset where the plan allows it; a WARN for workflows that a push token could start (tags, releases,
-#     create, repository_dispatch)
-#   - the repo's id in repos.json next to the key, so a renamed or re-created repo is noticed later
-# --dry-run reads and reports, changes nothing. A second run changes nothing.
-# Key: GATE_APP_KEY_FILE (default ~/.gate-app/key.pem). Exit codes: 0 done, 1 a check or call failed, 2 usage.
+# Stops on any doubt: the repo is not a fork, archived, renamed, a workspace or the framework; the App is installed on
+# the account that owns it, on selected repos only, with no workspace or the framework among them. Then reads the
+# customer's safety rules and prints what is missing as the customer's checklist. REQUIRED (not recorded without):
+#   - the default branch requires the merge-gate check from this App (branch protection or a ruleset)
+#   - no ruleset lets an app or a role bypass the pull request rule on the default branch
+#   - the labels destructive-approved and risky-approved exist (the customer adds them; scripts/lib/approval.mjs)
+# Advice (printed, not required): pull request rule, no force push or deletion, a tag ruleset, Actions' workflow token
+# read-only; a WARN for workflows a push token could start (tags, releases, create, repository_dispatch).
+# --merge: the customer's choice, manual (the customer merges each PR; the default) or auto (the App merges once
+# merge-gate passes and the customer's own rules allow it). Recorded with the repo's id in repos.json next to the key.
+# --dry-run checks and reports, records nothing. Key: GATE_APP_KEY_FILE (default ~/.gate-app/key.pem).
+# Exit codes: 0 done, 1 a check or call failed or a required item is missing, 2 usage.
 case $- in *x*) echo "onboard-customer: refusing to run with xtrace (bash -x / set -x)" >&2; exit 2 ;; esac
 set -uo pipefail
 
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )) \
   || { echo "onboard-customer: needs bash 4.3 or newer" >&2; exit 2; }
 REPO_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}$' # = WS_APP_RE in scripts/lib/workspace.sh
-case $# in
-  1) [[ $1 =~ $REPO_RE ]] || usage ;;
-  2) [[ $1 =~ $REPO_RE ]] && [ "$2" = --dry-run ] || usage ;;
-  *) usage ;;
-esac
+[ $# -ge 1 ] && [ $# -le 4 ] && [[ $1 =~ $REPO_RE ]] || usage
+for a in "${@:2}"; do case $a in --dry-run|--merge|manual|auto) ;; *) usage ;; esac; done
 if [ -n "${GATE_GITHUB_API+x}" ] && ! [[ $GATE_GITHUB_API =~ ^http://127\.0\.0\.1:[1-9][0-9]{0,4}$ ]]; then
   echo "onboard-customer: GATE_GITHUB_API may only be http://127.0.0.1:<port> (a test override)" >&2; exit 2
 fi
 command -v node >/dev/null 2>&1 || { echo "onboard-customer: node is not installed (install Node at the version in .nvmrc)" >&2; exit 1; }
-command -v gh >/dev/null 2>&1 || { echo "onboard-customer: the GitHub CLI gh is not installed (https://cli.github.com, then: gh auth login)" >&2; exit 1; }
 HERE=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
 if [ -n "${GATE_APP_KEY_FILE+x}" ]; then KEY_SET=1; KEY=$GATE_APP_KEY_FILE
 else KEY_SET=0; KEY="${HOME:?HOME is not set}/.gate-app/key.pem"; fi

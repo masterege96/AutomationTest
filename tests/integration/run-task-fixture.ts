@@ -314,12 +314,15 @@ const r = cp.spawnSync(${JSON.stringify(real)}, argv, { stdio: "inherit" });
 process.exit(r.status === null ? 1 : r.status);
 `;
 
-export const BRIEF = (o: { allowed?: string; branch?: string; title?: string; why?: string; summary?: string } = {}) => `# ${o.title ?? "Task 3: add a feature"}
+// rounds (task 6fix): the brief's Fix rounds row, "0" by default here so a rejection ends the run as before; "" leaves
+// the row out (the runner's default, 2); spend: a Spend cap row
+export const BRIEF = (o: { allowed?: string; branch?: string; title?: string; why?: string; summary?: string; rounds?: string; spend?: string } = {}) => `# ${o.title ?? "Task 3: add a feature"}
 
 | Field | Value |
 |-------|-------|
 | State | READY |
 ${o.branch === "" ? "" : `| Branch | \`${o.branch ?? BRANCH}\` |\n`}| Owner role | backend-dev |
+${(o.rounds ?? "0") === "" ? "" : `| Fix rounds | ${o.rounds ?? "0"} |\n`}${o.spend === undefined ? "" : `| Spend cap | ${o.spend} |\n`}
 
 ## Why
 

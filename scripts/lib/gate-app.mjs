@@ -12,12 +12,20 @@
 // Files on the person's side, all in the key's folder (dirname of GATE_APP_KEY_FILE, default ~/.gate-app/):
 //   key.pem (or the file named)  the App private key, written once by `create` (mode 600 / owner-only ACL)
 //   app.json                     the App record (B5): {"id", "slug", "owner"}, written once by `create`
-//   repos.json                   onboarded repos (U2): {"repos": {"<owner>/<repo>": {"id": <repo id>}}}
+//   repos.json                   onboarded repos (U2): {"repos": {"<owner>/<repo>": {"id": <repo id>, "merge": "manual"|"auto"}}}
+//                                ("merge" is the customer's choice, task 6fix; a missing value means manual)
+//
+// Who is in charge (task 6fix, tasks/decisions/2026-12-10-6fix-customer-in-charge.md): the CUSTOMER owns their app
+// repo (their own account or their company's organization), installs this App on the repos they choose, sets up the
+// repo's safety rules themselves from a guided checklist, approves risky changes with their own label and merges their
+// own PRs (or lets them merge automatically). The operator (the App's owner) never owns, approves or merges customer
+// work: onboarding only READS the customer's repo through the App and records it.
 //   locks/                       one lock file per repo and PR while `report` runs (R4)
 //
 // Environment read: GATE_GITHUB_API (test override, only http://127.0.0.1:<port>, U4), GATE_API_TIMEOUT (seconds per
 // call, 1-3600, default 60), GATE_CHECK_TIMEOUT (gate-check, 1-7200, default 1800), GATE_CREATE_WAIT (the browser
-// step, 1-900, default 900), USERNAME (Windows ACL check). Never GH_TOKEN or GITHUB_TOKEN (T8).
+// step, 1-900, default 900), USERNAME (Windows ACL check). Never reads GH_TOKEN or GITHUB_TOKEN (T8); gate-check, its
+// child, gets a short-lived App read token of the one customer repo as GH_TOKEN (task 6fix).
 // Exit codes: 0 done, 1 a check or call failed, 2 usage or unsafe environment.
 import { spawn, spawnSync } from "node:child_process";
 import { createPrivateKey, randomBytes, sign } from "node:crypto";
@@ -61,8 +69,10 @@ export const APP_PERMISSIONS = { checks: "write", contents: "write", metadata: "
 export const TOKEN_KINDS = {
   push: { contents: "write", pull_requests: "write" }, // handed to the agents of one customer (B4)
   gate: { checks: "write" }, // only inside `report`, never printed (B3, T5)
-  read: { contents: "read", pull_requests: "read" }, // `report`'s reads of the PR and the default branch
+  read: { contents: "read", pull_requests: "read" }, // `report`'s and onboarding's reads of the repo, PR and rules
+  merge: { contents: "write", pull_requests: "write" }, // `report` only, when the customer chose automatic merging
   list: { metadata: "read" }, // onboarding's look at the installation's repo list (P2)
+  scan: { contents: "read" }, // onboarding's look at the root of the installation's OTHER repos (no workspace or framework)
 };
 
 // ---------------------------------------------------------------- output and errors
@@ -85,7 +95,6 @@ function secs(name, def, max) {
 // ---------------------------------------------------------------- the GitHub API (U3, U4)
 let API = "https://api.github.com";
 let TIMEOUT = 60;
-let DRY = false;
 function apiBase() {
   const o = process.env.GATE_GITHUB_API;
   if (o !== undefined) {
@@ -114,11 +123,10 @@ function send(method, url, headers, body) {
     req.end();
   });
 }
-// api(method, path, {auth, body, ok, allow404, codes}): one HTTPS call, the answer parsed and checked. auth is the
+// api(method, path, {auth, body, ok, allow404, codes, soft}): one HTTPS call, the answer parsed and checked. auth is the
 // whole Authorization value (in memory only). Any status not in ok (or an allowed 404), a timeout, a redirect,
 // non-JSON or X-RateLimit-Remaining: 0 stops the run; the message never holds the answer's body.
-async function api(method, p, { auth, body, ok: okCodes = [200], allow404 = false, codes = {} } = {}) {
-  if (DRY && method !== "GET") stop(`internal: --dry-run tried ${method} ${shownPath(p)}`, 1);
+async function api(method, p, { auth, body, ok: okCodes = [200], allow404 = false, codes = {}, soft = false } = {}) {
   const headers = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "gate-app" };
   if (auth) headers.authorization = auth;
   if (body !== undefined) headers["content-type"] = "application/json";
@@ -131,7 +139,11 @@ async function api(method, p, { auth, body, ok: okCodes = [200], allow404 = fals
   if (res.headers["x-ratelimit-remaining"] === "0") stop(`${method} ${shownPath(p)}: GitHub's rate limit is used up; try again later`);
   if (codes[res.status]) stop(codes[res.status]);
   if (allow404 && res.status === 404) return { status: 404, json: null, headers: res.headers };
-  if (!okCodes.includes(res.status)) stop(`${method} ${shownPath(p)}: GitHub answered HTTP ${res.status}`);
+  if (!okCodes.includes(res.status)) {
+    // soft (task 6fix, the automatic merge): any answer comes back for the caller to judge; the body is parsed, never printed
+    if (soft) { let j = null; try { j = JSON.parse(text); } catch { j = null; } return { status: res.status, json: j, headers: res.headers }; }
+    stop(`${method} ${shownPath(p)}: GitHub answered HTTP ${res.status}`);
+  }
   if (res.status === 204) return { status: 204, json: null, headers: res.headers };
   let json;
   try { json = JSON.parse(text); } catch { stop(`${method} ${shownPath(p)}: the answer is not JSON`); }
@@ -148,7 +160,6 @@ function ghEnv() {
   return env;
 }
 function gh(method, p, { input, allow404 = false, soft = false } = {}) {
-  if (DRY && method !== "GET") stop(`internal: --dry-run tried ${method} ${shownPath(p)}`, 1);
   const args = ["api", "-i", "--method", method, "-H", "Accept: application/vnd.github+json", "-H", "X-GitHub-Api-Version: 2022-11-28", p.replace(/^\//, "")];
   if (input !== undefined) args.push("--input", "-");
   const r = spawnSync("gh", args, {
@@ -328,7 +339,7 @@ function reposRecord(dir) {
   const j = readJsonFile(path.join(dir, "repos.json"), "the onboarded-repos record");
   if (j === null) return {};
   if (!j || typeof j.repos !== "object" || j.repos === null || Array.isArray(j.repos)) stop("repos.json is malformed");
-  for (const [k, v] of Object.entries(j.repos)) if (!repoOk(k) || !v || !isId(v.id)) stop("repos.json is malformed");
+  for (const [k, v] of Object.entries(j.repos)) if (!repoOk(k) || !v || !isId(v.id) || (v.merge !== undefined && !MERGE_MODES.includes(v.merge))) stop("repos.json is malformed");
   return j.repos;
 }
 function onboarded(dir, repo) {
@@ -336,6 +347,8 @@ function onboarded(dir, repo) {
   if (!r) stop(`${repo} is not onboarded (no entry in repos.json)`, 1, `run: bash scripts/onboard-customer.sh ${repo}`);
   return r.id;
 }
+const MERGE_MODES = ["manual", "auto"];
+const mergeMode = (dir, repo) => (reposRecord(dir)[repo] || {}).merge || "manual";
 function writeFileOnce(file, text) { // exclusive create, owner-only (K2: refuses an existing file or symlink)
   const fd = fs.openSync(file, "wx", 0o600);
   try { fs.writeFileSync(fd, text); } finally { fs.closeSync(fd); }
@@ -364,16 +377,17 @@ async function checkApp(jwt, rec) {
   if (!isId(j.id) || j.id !== rec.id) stop("the key belongs to another App than the one recorded in app.json");
   if (!j.owner || j.owner.login !== rec.owner || j.owner.type !== "User") stop(`the App is not owned by the user ${rec.owner}`);
 }
-// P2: the installation on <repo> is this App's, on the person's account, selected repos only
+// P2: the installation on <repo> is this App's, on the account that owns <repo> (the customer's user or organization;
+// task 6fix), selected repos only
 async function installationOf(jwt, rec, repo) {
   const r = await api("GET", `/repos/${repo}/installation`, { auth: `Bearer ${jwt}`, allow404: true });
   if (r.status === 404) stop(`the App is not installed on ${repo}`, 1, `install it: https://github.com/apps/${rec.slug}/installations/new  ('Only select repositories')`);
   const j = r.json;
   if (!isId(j.id)) stop("the installation answer has no valid id");
   if (j.app_id !== rec.id) stop(`${repo} has an installation of another App`);
-  if (!j.account || j.account.login !== rec.owner) stop(`the installation on ${repo} is not on ${rec.owner}'s account`);
-  if (j.repository_selection !== "selected") stop("the App is installed on ALL repositories: its tokens could reach your workspaces and the framework", 1,
-    `Settings > Applications > ${rec.slug} > Configure: Repository access 'Only select repositories', customer app repos only`);
+  if (!j.account || typeof j.account.login !== "string" || j.account.login.toLowerCase() !== repo.split("/")[0].toLowerCase()) stop(`the installation on ${repo} is not on the account that owns it`);
+  if (j.repository_selection !== "selected") stop(`the App is installed on ALL repositories of ${repo.split("/")[0]}: the customer picks 'Only select repositories'`, 1,
+    `the customer: Settings > Applications (or the organization's Settings > GitHub Apps) > ${rec.slug} > Configure: Repository access 'Only select repositories', the app repos for this service only`);
   return j.id;
 }
 // tokenProblem: GitHub's answer to an access_tokens request is exactly what was asked (T2, T3)
@@ -388,7 +402,7 @@ export function tokenProblem(j, kind, repoId, repoName, now = Date.now()) {
   const keys = Object.keys(perms).filter((k) => !(k === "metadata" && perms[k] === "read" && !want.metadata));
   if (keys.length !== Object.keys(want).length || keys.some((k) => want[k] !== perms[k])) return "the permissions differ from the ones asked for";
   if (j.repository_selection !== "selected") return "the token is not limited to selected repositories";
-  if (kind === "list") return "";
+  if (kind === "list" || kind === "scan") return "";
   if (!Array.isArray(j.repositories) || j.repositories.length !== 1) return "the token reaches more or fewer repos than the one asked for";
   const r = j.repositories[0];
   if (!r || r.id !== repoId || r.full_name !== repoName) return "the token's repo is not the one asked for";
@@ -401,7 +415,7 @@ async function revoke(tok) {
 // mint(jwt, installation id, kind, repo id, repo name): explicit repository_ids and permissions (T1), the answer
 // checked and the token revoked on any mismatch (T2, T3).
 async function mint(jwt, inst, kind, repoId, repoName) {
-  const body = kind === "list" ? { permissions: TOKEN_KINDS.list } : { repository_ids: [repoId], permissions: TOKEN_KINDS[kind] };
+  const body = kind === "list" || kind === "scan" ? { permissions: TOKEN_KINDS[kind] } : { repository_ids: [repoId], permissions: TOKEN_KINDS[kind] };
   const { json: j } = await api("POST", `/app/installations/${inst}/access_tokens`, { auth: `Bearer ${jwt}`, body, ok: [201] });
   const bad = tokenProblem(j, kind, repoId, repoName);
   if (bad) {
@@ -531,10 +545,10 @@ async function create(o) {
 }
 
 // ---------------------------------------------------------------- token push (AC3; T1-T8, V1, V2)
-async function tokenPush(o, repo) {
+async function tokenPush(o, repo, kind = "push") {
   apiBase();
   if (process.stdout.isTTY) stop("stdout is a terminal: capture the token (TOKEN=$(...)); it is never shown on screen", 2);
-  if (!repoOk(repo)) stop("usage: gate-app.sh token push <owner>/<repo>", 2);
+  if (!repoOk(repo) || !["push", "read"].includes(kind)) stop("usage: gate-app.sh token push|read <owner>/<repo>", 2);
   const place = keyPlace(o.key, o.keySet, false);
   keyFile(place, o.os);
   const rec = appRecord(place.dir, true);
@@ -542,9 +556,9 @@ async function tokenPush(o, repo) {
   const jwt = makeJwt(rec.id, place.key);
   await checkApp(jwt, rec);
   const inst = await installationOf(jwt, rec, repo);
-  const tok = await mint(jwt, inst, "push", repoId, repo);
+  const tok = await mint(jwt, inst, kind, repoId, repo);
   process.stdout.write(`${tok}\n`);
-  say(`gate-app: push token for ${repo} (contents and pull requests write, 1 hour) written to stdout`);
+  say(`gate-app: ${kind} token for ${repo} (contents and pull requests ${kind === "push" ? "write" : "read"}, 1 hour) written to stdout`);
   return 0;
 }
 
@@ -573,13 +587,17 @@ function workspaceLines(ws) { // the WORKSPACE file of the workspace's main, a r
 }
 // runGate: the 6a gate-check in workspace mode, as a child of this process, in time. PASS only when it exits 0, its
 // last line is exactly "gate-check: PASS" and the head it read is <head>, all 40 characters (R1, R2, threat model 13).
-function runGate(o, ws, app, pr, head) {
+// runGate: gate-check in workspace mode. It reads the customer's PR through the App (GH_TOKEN = a short-lived read
+// token of this one repo, so a private customer repo works without the operator's own access to it), and learns the
+// operator's login (GATE_OPERATOR) so an approval label by the operator never counts (task 6fix).
+function runGate(o, ws, app, pr, head, readTok, operator) {
   const limit = secs("GATE_CHECK_TIMEOUT", 1800, 7200);
   const script = path.join(FW, "scripts", "gate-check.sh").split(path.sep).join("/");
   return new Promise((resolve) => {
     let out = "", timedOut = false;
-    const env = { ...process.env };
+    const env = { ...process.env, GH_TOKEN: readTok, GATE_OPERATOR: operator };
     delete env.GATE_APP_KEY_FILE;
+    delete env.GITHUB_TOKEN; delete env.GH_ENTERPRISE_TOKEN; delete env.GITHUB_ENTERPRISE_TOKEN;
     const c = spawn(o.bash, [script, "--workspace", ws, "--app", app, "--pr", pr], { cwd: FW, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true });
     const add = (d) => { if (out.length < 1_000_000) out += d; };
     c.stdout.setEncoding("utf8").on("data", add);
@@ -611,6 +629,26 @@ function protectionPins(prot, appId) { // the default branch requires merge-gate
   if (!checks) return false;
   const mg = checks.filter((c) => c && c.context === "merge-gate");
   return mg.length === 1 && mg[0].app_id === appId;
+}
+// rulesPin (task 6fix): the same pin set by a ruleset instead (GET repos/<r>/rules/branches/<b>, readable with the
+// App's read token; companies often use rulesets): an active required_status_checks rule naming merge-gate from this
+// App only, and no rule naming merge-gate from anyone else
+export function rulesPin(rules, appId) {
+  if (!Array.isArray(rules)) return false;
+  const mg = [];
+  for (const r of rules) {
+    const list = r && r.type === "required_status_checks" && r.parameters && Array.isArray(r.parameters.required_status_checks) ? r.parameters.required_status_checks : [];
+    for (const c of list) if (c && c.context === "merge-gate") mg.push(c);
+  }
+  return mg.length > 0 && mg.every((c) => c.integration_id === appId);
+}
+// pinProblem: "" when the default branch requires merge-gate from this App (branch protection or a ruleset)
+async function pinProblem(auth, repo, branch, appId) {
+  const { json: b } = await api("GET", `/repos/${repo}/branches/${encodeURIComponent(branch)}`, { auth });
+  if (b && b.protected === true && protectionPins(b.protection, appId)) return "";
+  const r = await api("GET", `/repos/${repo}/rules/branches/${encodeURIComponent(branch)}`, { auth, allow404: true });
+  if (r.status !== 404 && rulesPin(r.json, appId)) return "";
+  return `the default branch '${branch}' doesn't require the merge-gate check from this App (branch protection or a ruleset)`;
 }
 async function report(o, a) {
   apiBase();
@@ -654,13 +692,13 @@ async function report(o, a) {
     const jwt = makeJwt(rec.id, place.key);
     await checkApp(jwt, rec);
     const inst = await installationOf(jwt, rec, repo);
-    say(`gate-app: running gate-check for ${repo} PR ${fl["--pr"]} (head ${head.slice(0, 12)})`);
-    const g = await runGate(o, fl["--workspace"], fl["--app"], fl["--pr"], head);
-    process.stderr.write(g.out.split(/\r?\n/).map((l) => `   | ${esc(l)}`).join("\n") + "\n");
-    // R2, R3: right before posting, the PR still has this head, is open, not from a fork, aimed at the default branch
     const readTok = await mint(jwt, inst, "read", repoId, repo);
     tokens.push(readTok);
     const auth = `token ${readTok}`;
+    say(`gate-app: running gate-check for ${repo} PR ${fl["--pr"]} (head ${head.slice(0, 12)})`);
+    const g = await runGate(o, fl["--workspace"], fl["--app"], fl["--pr"], head, readTok, rec.owner);
+    process.stderr.write(g.out.split(/\r?\n/).map((l) => `   | ${esc(l)}`).join("\n") + "\n");
+    // R2, R3: right before posting, the PR still has this head, is open, not from a fork, aimed at the default branch
     const { json: r } = await api("GET", `/repos/${repo}`, { auth });
     if (r.id !== repoId || r.full_name !== repo) stop(`${repo} is not the repo that was onboarded (its id or name changed): not reported`);
     if (!isRef(r.default_branch)) stop("the repo's default branch can't be read");
@@ -670,10 +708,7 @@ async function report(o, a) {
       stop("the PR is not open with this head in this repo any more (a new push, closed, or from a fork): nothing posted; run the gate again");
     let r3 = "";
     if (!p.base || p.base.ref !== r.default_branch) r3 = `the PR is aimed at '${esc(p.base && p.base.ref)}', not the default branch`;
-    else {
-      const { json: b } = await api("GET", `/repos/${repo}/branches/${encodeURIComponent(r.default_branch)}`, { auth });
-      if (b.protected !== true || !protectionPins(b.protection, rec.id)) r3 = "the default branch's protection doesn't require merge-gate from this App";
-    }
+    else r3 = await pinProblem(auth, repo, r.default_branch, rec.id);
     await revoke(tokens.pop());
     const why = verdict !== "pass" ? "the caller reported fail" : (g.why || fwBad || r3);
     const conclusion = why ? "failure" : "success";
@@ -701,7 +736,22 @@ async function report(o, a) {
     if (newest > posted.id) stop(`a newer merge-gate check run (id ${newest}) is on this head: run the gate again`);
     if (newest !== posted.id) stop(`GitHub doesn't list the merge-gate check run it accepted (id ${posted.id}) after 6.5 s: look at the PR's checks, and run the gate again if it isn't there`);
     say(`gate-app: merge-gate ${conclusion} posted on ${head.slice(0, 12)}${why ? ` (${why})` : ""}`);
-    return conclusion === "success" ? 0 : 1;
+    if (conclusion !== "success") return 1;
+    // task 6fix: the customer chose automatic merging for this repo. GitHub still enforces the customer's own rules
+    // (their required checks and reviews); a refusal leaves the PR open for the customer, it is not a failure.
+    if (mergeMode(place.dir, repo) === "auto") {
+      await revoke(tokens.pop());
+      const mergeTok = await mint(jwt, inst, "merge", repoId, repo);
+      tokens.push(mergeTok);
+      let merged = "";
+      for (const method of ["merge", "squash", "rebase"]) {
+        const m = await api("PUT", `/repos/${repo}/pulls/${fl["--pr"]}/merge`, { auth: `token ${mergeTok}`, body: { sha: head, merge_method: method }, ok: [200], codes: {}, allow404: true, soft: true });
+        if (m.status === 200 && m.json && m.json.merged === true) { merged = method; break; }
+        if (m.status !== 405 || !/merge method|not allowed/i.test(String(m.json && m.json.message))) { say(`gate-app: automatic merge not done (GitHub answered HTTP ${m.status}); the PR stays open for the customer`); break; }
+      }
+      if (merged) say(`gate-app: PR ${fl["--pr"]} merged automatically (${merged}), as the customer chose for ${repo}`);
+    }
+    return 0;
   } finally {
     for (const t of tokens) await revoke(t); // T5: the gate token never outlives report
     try { fs.unlinkSync(lock); } catch { /* gone */ }
@@ -714,10 +764,11 @@ function frameworkRepo() {
   const m = /github\.com[:/]([^/]+\/[^/]+?)(\.git)?\/?$/.exec(r.status === 0 ? r.stdout.trim() : "");
   return m ? m[1].toLowerCase() : "";
 }
-// rootProblem: a workspace or the framework, judged from the default branch's root listing (P1)
-function rootProblem(name, fwName) {
+// rootProblem: a workspace or the framework, judged from the default branch's root listing (P1), read with an App
+// token that can read the repo's contents
+async function rootProblem(auth, name, fwName) {
   if (name.toLowerCase() === fwName) return `${name} is the framework repo`;
-  const r = gh("GET", `/repos/${name}/contents/`, { allow404: true });
+  const r = await api("GET", `/repos/${name}/contents/`, { auth, allow404: true });
   if (r.status === 404) return "";
   if (!Array.isArray(r.json)) return `${name}: the contents answer can't be read`;
   const has = (n, t) => r.json.some((e) => e && e.name === n && e.type === t);
@@ -725,179 +776,165 @@ function rootProblem(name, fwName) {
   if (has("ORCHESTRATOR.md", "file") && has("roles", "dir")) return `${name} looks like the framework (ORCHESTRATOR.md and roles/)`;
   return "";
 }
+// the two approval labels the CUSTOMER adds on their own PRs (scripts/lib/approval.mjs); never added by the operator
 const LABELS = ["destructive-approved", "risky-approved"];
-// the wanted protection, keeping what is there that doesn't weaken it (other required checks, review count)
-export function wantedProtection(cur, appId) {
-  const en = (k) => !!(cur && cur[k] && cur[k].enabled);
-  const rsc = cur && cur.required_status_checks;
-  const others = (rsc && Array.isArray(rsc.checks) ? rsc.checks : []).filter((c) => c && c.context !== "merge-gate")
-    .map((c) => (Number.isInteger(c.app_id) ? { context: c.context, app_id: c.app_id } : { context: c.context }));
-  const rv = cur && cur.required_pull_request_reviews;
-  return {
-    required_status_checks: { strict: true, checks: [...others, { context: "merge-gate", app_id: appId }] },
-    enforce_admins: true,
-    required_pull_request_reviews: {
-      required_approving_review_count: rv && Number.isInteger(rv.required_approving_review_count) ? rv.required_approving_review_count : 0,
-      dismiss_stale_reviews: !!(rv && rv.dismiss_stale_reviews), require_code_owner_reviews: !!(rv && rv.require_code_owner_reviews),
-      require_last_push_approval: !!(rv && rv.require_last_push_approval),
-    }, // no bypass_pull_request_allowances (nor dismissal_restrictions, organization repos only): the PUT replaces the whole protection, so any bypass list is dropped
-    restrictions: null,
-    required_linear_history: en("required_linear_history"),
-    allow_force_pushes: false, allow_deletions: false,
-    required_conversation_resolution: en("required_conversation_resolution"),
-    lock_branch: en("lock_branch"), block_creations: en("block_creations"), allow_fork_syncing: en("allow_fork_syncing"),
-  };
-}
-export function protectionProblem(cur, appId) {
-  if (!cur) return "no branch protection";
-  const rsc = cur.required_status_checks;
-  if (!rsc || rsc.strict !== true) return "branch not required to be up to date (strict)";
-  if (!protectionPins(cur, appId)) return "merge-gate not required from this App only";
-  if (!cur.enforce_admins || cur.enforce_admins.enabled !== true) return "admins not included";
-  const rv = cur.required_pull_request_reviews;
-  if (!rv) return "no pull request required";
-  const by = rv.bypass_pull_request_allowances;
-  if (by && ["users", "teams", "apps"].some((k) => Array.isArray(by[k]) && by[k].length)) return "someone may bypass the pull request rule";
-  if (!cur.allow_force_pushes || cur.allow_force_pushes.enabled !== false) return "force pushes allowed";
-  if (!cur.allow_deletions || cur.allow_deletions.enabled !== false) return "deletion allowed";
-  return "";
+// rulesOn: the active rule types GitHub applies to the branch (rulesets; classic protection is not in this list)
+function rulesOn(rules) {
+  return new Set((Array.isArray(rules) ? rules : []).filter((x) => x && typeof x.type === "string").map((x) => x.type));
 }
 const TRIGGER_RE = /(^|[\s[{,'"-])(repository_dispatch|release|create)(?=$|[\s\]},:'"])|^\s*tags(-ignore)?\s*:/m;
+// onboard (task 6fix): checks a CUSTOMER's app repo and records it. The customer owns the repo (their own account or
+// their organization), installed the App on it and set up its safety rules themselves; this only READS, through
+// short-lived App tokens (no operator login, no admin rights, no change to the customer's repo). What is missing is
+// printed as the customer's checklist, and the repo is not recorded until every required item is there.
 async function onboard(o, a) {
   PREFIX = "onboard-customer";
   apiBase();
+  const usage = "usage: onboard-customer.sh <owner>/<repo> [--merge manual|auto] [--dry-run]";
   const repo = a[0];
-  DRY = a.includes("--dry-run");
-  if (!repoOk(repo) || a.length > 2 || (a.length === 2 && a[1] !== "--dry-run")) stop("usage: onboard-customer.sh <owner>/<repo> [--dry-run]", 2);
+  let merge = "", dry = false;
+  for (let i = 1; i < a.length; i++) {
+    if (a[i] === "--dry-run" && !dry) dry = true;
+    else if (a[i] === "--merge" && !merge && MERGE_MODES.includes(a[i + 1])) merge = a[++i];
+    else stop(usage, 2);
+  }
+  if (!repoOk(repo)) stop(usage, 2);
+  // onboarding never writes to GitHub: --dry-run only leaves repos.json alone (the read tokens are still minted and
+  // revoked)
   const place = keyPlace(o.key, o.keySet, false);
   keyFile(place, o.os);
   const rec = appRecord(place.dir, true);
   const jwt = makeJwt(rec.id, place.key);
   await checkApp(jwt, rec);
-  say(`== ${DRY ? "Checking (dry run, nothing changes)" : "Onboarding"} ${repo}`);
-  // P1: the right repo
-  const me = ghLogin();
-  if (me.login !== rec.owner) stop(`gh is signed in as ${me.login}, but the App belongs to ${rec.owner}`, 1, `run: gh auth login   (as ${rec.owner})`);
-  const got = gh("GET", `/repos/${repo}`, { soft: true });
-  if (got.status === 301 || got.status === 302 || got.status === 307) stop(`${repo} was renamed or moved (GitHub answers with a redirect)`, 1, "use the repo's current name");
-  if (got.status < 200 || got.status > 299 || !got.json) stop(`gh api GET /repos/${repo}: GitHub answered HTTP ${got.status}`);
-  const r = got.json;
-  if (typeof r.full_name !== "string" || r.full_name !== repo) stop(`GitHub answers for ${repo} with another name ('${esc(r.full_name)}'): renamed or moved`, 1, "use the repo's current name");
-  if (!isId(r.id)) stop("the repo answer has no valid id");
-  if (!r.owner || r.owner.type !== "User") stop(`${repo} is owned by an organization; only repos under your own account are onboarded`);
-  if (r.owner.login !== me.login) stop(`${repo} belongs to ${esc(r.owner.login)}, not to you (${me.login})`);
-  if (r.fork !== false) stop(`${repo} is a fork`);
-  if (r.archived !== false) stop(`${repo} is archived`);
-  if (!r.permissions || r.permissions.admin !== true) stop(`your gh login has no admin rights on ${repo}`);
-  if (!isRef(r.default_branch)) stop("the repo's default branch can't be read");
-  // a private repo is refused only when the plan says free (as setup-repo.sh). A plan gh can't see is no reason to stop:
-  // then the protection PUT itself fails on a Free plan, and that answer names GitHub Pro (below).
-  if (r.private === true && me.plan && me.plan.name === "free")
-    stop(`${repo} is private and your GitHub plan is Free: branch protection needs GitHub Pro for private repos`, 1, "make the repo public or upgrade to Pro, then run this again");
+  say(`== ${dry ? "Checking (dry run, nothing recorded)" : "Onboarding"} ${repo} (read only: nothing in the customer's repo changes)`);
   const fwName = frameworkRepo();
-  const rp = rootProblem(repo, fwName);
-  if (rp) stop(`${rp}: never onboarded (the App must never reach it)`);
-  const recorded = reposRecord(place.dir)[repo];
-  if (recorded && recorded.id !== r.id) stop(`${repo} has id ${r.id} now, but id ${recorded.id} was recorded when it was onboarded: renamed or re-created`, 1, "check the repo; if it is right, remove its line from repos.json and run this again");
-  ok(`${repo}: yours, not a fork, not a workspace or the framework (default branch ${r.default_branch})`);
-  // P2: this App, on your account, selected repos only; no workspace or framework among them
+  if (repo.toLowerCase() === fwName) stop(`${repo} is the framework repo: never onboarded (the App must never reach it)`);
+  // P2: this App, on the account that owns the repo (the customer's user or organization), selected repos only
   const inst = await installationOf(jwt, rec, repo);
-  if (DRY) say("   would: check every repo of the installation (needs a short-lived read-only token)");
-  else {
-    const tok = await mint(jwt, inst, "list", 0, "");
-    try {
-      const list = await allPages((q) => api("GET", q, { auth: `token ${tok}` }), "/installation/repositories", (j) => j.repositories);
-      let mine = false;
-      for (const x of list) {
-        if (!x || !isId(x.id) || !repoOk(x.full_name)) stop("the installation's repo list holds a malformed entry");
-        if (x.id === r.id) { mine = true; continue; }
-        const bad = rootProblem(x.full_name, fwName);
-        if (bad) stop(`the App's installation also reaches ${bad}`, 1, `Settings > Applications > ${rec.slug} > Configure: remove it from 'Only select repositories'`);
+  const tokens = [];
+  try {
+    const listTok = await mint(jwt, inst, "list", 0, "");
+    tokens.push(listTok);
+    const list = await allPages((q) => api("GET", q, { auth: `token ${listTok}` }), "/installation/repositories", (j) => j.repositories);
+    let mine = null;
+    for (const x of list) {
+      if (!x || !isId(x.id) || !repoOk(x.full_name)) stop("the installation's repo list holds a malformed entry");
+      if (x.full_name === repo) mine = x;
+    }
+    if (!mine) {
+      const near = list.find((x) => x.full_name.toLowerCase() === repo.toLowerCase());
+      if (near) stop(`GitHub names this repo '${esc(near.full_name)}': use its exact current name`, 1, "use the repo's current name");
+      stop(`the App's installation doesn't include ${repo}`, 1, `the customer adds it: the account's Settings > Applications (or the organization's Settings > GitHub Apps) > ${rec.slug} > Configure > Only select repositories`);
+    }
+    // P1: the right repo, read through a token for this one repo
+    const readTok = await mint(jwt, inst, "read", mine.id, repo);
+    tokens.push(readTok);
+    const auth = `token ${readTok}`;
+    const got = await api("GET", `/repos/${repo}`, { auth, soft: true });
+    if (got.status === 301 || got.status === 302 || got.status === 307) stop(`${repo} was renamed or moved (GitHub answers with a redirect)`, 1, "use the repo's current name");
+    if (got.status !== 200 || !got.json) stop(`GET /repos/${repo}: GitHub answered HTTP ${got.status}`);
+    const r = got.json;
+    if (typeof r.full_name !== "string" || r.full_name !== repo) stop(`GitHub answers for ${repo} with another name ('${esc(r.full_name)}'): renamed or moved`, 1, "use the repo's current name");
+    if (!isId(r.id) || r.id !== mine.id) stop("the repo answer has no valid id, or not the one the installation lists");
+    if (!r.owner || !["User", "Organization"].includes(r.owner.type) || typeof r.owner.login !== "string" || r.owner.login.toLowerCase() !== repo.split("/")[0].toLowerCase())
+      stop(`${repo}: its owner can't be read as the customer's own account or organization`);
+    if (r.fork !== false) stop(`${repo} is a fork`);
+    if (r.archived !== false) stop(`${repo} is archived`);
+    if (!isRef(r.default_branch)) stop("the repo's default branch can't be read");
+    const rp = await rootProblem(auth, repo, fwName);
+    if (rp) stop(`${rp}: never onboarded (the App must never reach it)`);
+    const recorded = reposRecord(place.dir)[repo];
+    if (recorded && recorded.id !== r.id) stop(`${repo} has id ${r.id} now, but id ${recorded.id} was recorded when it was onboarded: renamed or re-created`, 1, "check the repo; if it is right, remove its line from repos.json and run this again");
+    ok(`${repo}: owned by the customer's ${r.owner.type === "User" ? "own account" : "organization"} ${r.owner.login}, not a fork or archived, not a workspace or the framework (default branch ${r.default_branch})`);
+    // P2: no workspace or the framework among the other repos the installation reaches (one read-only token for them)
+    const others = list.filter((x) => x.id !== r.id);
+    if (others.some((x) => x.full_name.toLowerCase() === fwName)) stop("the App's installation also reaches the framework repo", 1, `the customer removes it: Configure > Only select repositories`);
+    if (others.length) {
+      const scanTok = await mint(jwt, inst, "scan", 0, "");
+      tokens.push(scanTok);
+      for (const x of others) {
+        const bad = await rootProblem(`token ${scanTok}`, x.full_name, fwName);
+        if (bad) stop(`the App's installation also reaches ${bad}`, 1, `the customer removes it: Configure > Only select repositories`);
       }
-      if (!mine) stop(`the App's installation doesn't include ${repo}`, 1, `add it: Settings > Applications > ${rec.slug} > Configure`);
-    } finally { await revoke(tok); }
+      await revoke(tokens.pop());
+    }
     ok(`the App (id ${rec.id}) is installed on selected repos only, ${repo} among them, no workspace or framework`);
-  }
-  // reads before any change: rulesets (bypass) and the default branch's workflows (T7)
-  const sets = await allPages(async (q) => gh("GET", q), `/repos/${repo}/rulesets?includes_parents=true`, (j) => j);
-  let tagRule = false;
-  for (const s of sets) {
-    if (!s || !isId(s.id)) stop("a ruleset entry is malformed");
-    const { json: d } = gh("GET", `/repos/${repo}/rulesets/${s.id}`);
-    const by = (Array.isArray(d.bypass_actors) ? d.bypass_actors : []).filter((b) => b && (b.actor_type === "Integration" || b.actor_type === "RepositoryRole"));
-    const inc = (d.conditions && d.conditions.ref_name && Array.isArray(d.conditions.ref_name.include)) ? d.conditions.ref_name.include : [];
-    const onDefault = d.target === "branch" && inc.some((x) => x === "~DEFAULT_BRANCH" || x === "~ALL" || x === `refs/heads/${r.default_branch}`);
-    const prRule = Array.isArray(d.rules) && d.rules.some((x) => x && x.type === "pull_request");
-    if (by.length && onDefault && prRule && d.enforcement === "active") stop(`ruleset '${esc(d.name)}' lets an app or a role bypass the pull request rule on the default branch`, 1, "remove its bypass list (Settings > Rules > Rulesets)");
-    if (by.length) warn(`ruleset '${d.name}' has an app or role in its bypass list`);
-    if (d.target === "tag" && d.enforcement === "active") tagRule = true;
-  }
-  const wf = gh("GET", `/repos/${repo}/contents/.github/workflows?ref=${encodeURIComponent(r.default_branch)}`, { allow404: true });
-  if (wf.status !== 404) {
-    if (!Array.isArray(wf.json)) stop("the workflows folder answer can't be read");
-    for (const f of wf.json) {
-      if (!f || f.type !== "file" || typeof f.name !== "string" || !/\.ya?ml$/i.test(f.name) || !/^[A-Za-z0-9._-]{1,100}$/.test(f.name)) continue;
-      const { json: c } = gh("GET", `/repos/${repo}/contents/.github/workflows/${f.name}?ref=${encodeURIComponent(r.default_branch)}`);
-      const text = c.encoding === "base64" && typeof c.content === "string" ? Buffer.from(c.content, "base64").toString("utf8") : null;
-      if (text === null) warn(`.github/workflows/${f.name}: can't be read; check its triggers by hand`);
-      else if (TRIGGER_RE.test(text)) warn(`.github/workflows/${f.name} runs on a tag, release, create or repository_dispatch: a push token can start it (it runs with this repo's secrets)`);
+    // the customer's safety rules (P4-P6, T7): each one read where the App can read it; what is missing becomes the
+    // customer's checklist. "need" items stop the onboarding, "advice" items are printed and don't.
+    const need = [], advice = [];
+    const branch = r.default_branch;
+    const pin = await pinProblem(auth, repo, branch, rec.id);
+    if (pin) need.push(`Require the status check 'merge-gate' from the App ${rec.slug} on '${branch}' (Settings > Rules > Rulesets > New branch ruleset, or Settings > Branches > Add rule): ${pin}`);
+    else ok(`${branch}: merge-gate required from App ${rec.id} only`);
+    const rr = await api("GET", `/repos/${repo}/rules/branches/${encodeURIComponent(branch)}`, { auth, allow404: true });
+    const on = rulesOn(rr.status === 404 ? [] : rr.json);
+    const { json: bj } = await api("GET", `/repos/${repo}/branches/${encodeURIComponent(branch)}`, { auth });
+    const classic = !!(bj && bj.protected === true);
+    if (on.has("pull_request")) ok(`${branch}: changes only through a pull request (ruleset)`);
+    else advice.push(`Require a pull request before merging into '${branch}' (in the same ruleset or branch rule)${classic ? "; if your branch protection rule already does, ignore this" : ""}`);
+    if (on.has("non_fast_forward") && on.has("deletion")) ok(`${branch}: no force push, no deletion (ruleset)`);
+    else advice.push(`Block force pushes and deletion of '${branch}'${classic ? " (a branch protection rule blocks both unless you allowed them)" : ""}`);
+    // a ruleset whose bypass list lets an app or a role skip the pull request rule on the default branch
+    const sets = await allPages((q) => api("GET", q, { auth }), `/repos/${repo}/rulesets?includes_parents=true`, (j) => j);
+    let tagRule = false;
+    for (const s of sets) {
+      if (!s || !isId(s.id)) stop("a ruleset entry is malformed");
+      const { json: d } = await api("GET", `/repos/${repo}/rulesets/${s.id}`, { auth });
+      const by = (Array.isArray(d.bypass_actors) ? d.bypass_actors : []).filter((b) => b && (b.actor_type === "Integration" || b.actor_type === "RepositoryRole"));
+      const inc = (d.conditions && d.conditions.ref_name && Array.isArray(d.conditions.ref_name.include)) ? d.conditions.ref_name.include : [];
+      const onDefault = d.target === "branch" && inc.some((x) => x === "~DEFAULT_BRANCH" || x === "~ALL" || x === `refs/heads/${branch}`);
+      const prRule = Array.isArray(d.rules) && d.rules.some((x) => x && x.type === "pull_request");
+      if (by.length && onDefault && prRule && d.enforcement === "active") need.push(`Remove the bypass list of the ruleset '${esc(d.name)}': it lets an app or a role skip the pull request rule on '${branch}' (Settings > Rules > Rulesets)`);
+      else if (by.length) warn(`ruleset '${d.name}' has an app or role in its bypass list`);
+      if (d.target === "tag" && d.enforcement === "active") tagRule = true;
     }
-  }
-  // P3: Actions' workflow token read-only, can't approve PRs
-  const { json: w } = gh("GET", `/repos/${repo}/actions/permissions/workflow`);
-  const change = (what) => (DRY ? say(`   would: ${what}`) : say(`   done: ${what}`));
-  if (w.default_workflow_permissions === "read" && w.can_approve_pull_request_reviews === false) ok("Actions: workflow token read-only, can't approve PRs");
-  else {
-    if (!DRY) gh("PUT", `/repos/${repo}/actions/permissions/workflow`, { input: { default_workflow_permissions: "read", can_approve_pull_request_reviews: false } });
-    change("Actions: workflow token read-only, can't approve PRs");
-  }
-  // P6: approval labels
-  for (const l of LABELS) {
-    if (gh("GET", `/repos/${repo}/labels/${l}`, { allow404: true }).status !== 404) ok(`label ${l} exists`);
-    else {
-      if (!DRY) gh("POST", `/repos/${repo}/labels`, { input: { name: l, color: l === "risky-approved" ? "fbca04" : "d93f0b", description: `Only ${me.login} adds this; counts only from ${me.login}'s own label event` } });
-      change(`label ${l}`);
+    if (tagRule) ok("a tag ruleset is active");
+    else advice.push("Protect tags with a tag ruleset (no one creates, moves or deletes tags; edit it when you release): without one, the agents' push token could create tags");
+    // P6: the approval labels exist, so the customer can add them on a PR
+    for (const l of LABELS) {
+      const g = await api("GET", `/repos/${repo}/labels/${encodeURIComponent(l)}`, { auth, allow404: true });
+      if (g.status === 200) ok(`label ${l} exists`);
+      else need.push(`Create the label '${l}' (Issues > Labels > New label). You add it on a PR to approve ${l === "risky-approved" ? "a risky change such as a new package" : "a change that deletes or rewrites data"}; it counts only from you, never from the operator or a bot`);
     }
-  }
-  // P4, P5: branch protection of the default branch
-  const pp = `/repos/${repo}/branches/${encodeURIComponent(r.default_branch)}/protection`;
-  const cur = gh("GET", pp, { allow404: true }).json;
-  const bad = protectionProblem(cur, rec.id);
-  if (!bad) ok(`${r.default_branch}: PR, up to date, merge-gate from App ${rec.id} only, admins included, no force push or deletion`);
-  else {
-    if (!DRY) {
-      const put = gh("PUT", pp, { input: wantedProtection(cur, rec.id), soft: true });
-      if (put.status === 403) stop(`GitHub refused branch protection on ${repo} (HTTP 403)`, 1, "a private repo needs GitHub Pro: make it public or upgrade, then run this again");
-      if (put.status < 200 || put.status > 299) stop(`gh api PUT ${shownPath(pp)}: GitHub answered HTTP ${put.status}`);
-      const back = gh("GET", pp, { allow404: true }).json;
-      const still = protectionProblem(back, rec.id);
-      if (still) stop(`the protection GitHub shows after the change is not right (${still})`, 1, "check Settings > Branches by hand");
+    // T7: default-branch workflows a push token could start
+    const wf = await api("GET", `/repos/${repo}/contents/.github/workflows?ref=${encodeURIComponent(branch)}`, { auth, allow404: true });
+    if (wf.status !== 404) {
+      if (!Array.isArray(wf.json)) stop("the workflows folder answer can't be read");
+      for (const f of wf.json) {
+        if (!f || f.type !== "file" || typeof f.name !== "string" || !/\.ya?ml$/i.test(f.name) || !/^[A-Za-z0-9._-]{1,100}$/.test(f.name)) continue;
+        const { json: c } = await api("GET", `/repos/${repo}/contents/.github/workflows/${f.name}?ref=${encodeURIComponent(branch)}`, { auth });
+        const text = c && c.encoding === "base64" && typeof c.content === "string" ? Buffer.from(c.content, "base64").toString("utf8") : null;
+        if (text === null) warn(`.github/workflows/${f.name}: can't be read; check its triggers by hand`);
+        else if (TRIGGER_RE.test(text)) warn(`.github/workflows/${f.name} runs on a tag, release, create or repository_dispatch: a push token can start it (it runs with this repo's secrets)`);
+      }
     }
-    change(`${r.default_branch}: protection (${bad} -> PR, up to date, merge-gate from App ${rec.id} only, admins, no force push or deletion)`);
-  }
-  // T7: tags protected by a ruleset where the plan allows it
-  if (tagRule) ok("a tag ruleset is active");
-  else {
-    warn("no active tag ruleset: a push token could create tags and releases");
-    if (DRY) say("   would: add the ruleset protect-tags (no one creates, moves or deletes tags; edit it when you release)");
-    else {
-      const t = gh("POST", `/repos/${repo}/rulesets`, { soft: true, input: { name: "protect-tags", target: "tag", enforcement: "active", bypass_actors: [], conditions: { ref_name: { include: ["~ALL"], exclude: [] } }, rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }] } });
-      if (t.status >= 200 && t.status < 300) say("   done: ruleset protect-tags (no one creates, moves or deletes tags; edit it when you release)");
-      else warn(`could not add a tag ruleset (HTTP ${t.status}); tags stay unprotected`);
+    // P3: not readable by the App (it needs administration rights the App never asks for): always on the checklist
+    advice.push("Settings > Actions > General > Workflow permissions: 'Read repository contents and packages permissions', and untick 'Allow GitHub Actions to create and approve pull requests' (the App can't read this setting, so it isn't checked)");
+    const mode = merge || (recorded && recorded.merge) || "manual";
+    say(`   merging: ${mode === "auto" ? "automatic (the App merges a PR once merge-gate passes and your own rules allow it)" : "by the customer (you merge each PR yourself)"}`);
+    if (need.length || advice.length) {
+      say("");
+      say(`== The customer's checklist for ${repo}${need.length ? " (the ones marked REQUIRED must be done before any work starts)" : ""}`);
+      for (const n of need) say(`   [REQUIRED] ${n}`);
+      for (const n of advice) say(`   [ ] ${n}`);
+      say("   Then run this again; it only reads.");
     }
-  }
-  // U2: the repo's id, recorded for token and report
-  if (!recorded) {
-    if (DRY) say(`   would: record ${repo} (id ${r.id}) in repos.json`);
-    else {
-      const all = reposRecord(place.dir);
-      all[repo] = { id: r.id };
-      replaceFile(path.join(place.dir, "repos.json"), `${JSON.stringify({ repos: all }, null, 2)}\n`);
-      say(`   done: recorded ${repo} (id ${r.id}) in repos.json`);
+    if (need.length) stop(`${need.length} required item${need.length === 1 ? "" : "s"} of the customer's checklist ${need.length === 1 ? "is" : "are"} missing: ${repo} is not recorded`, 1, "the customer sets them up in their repo's settings (the list above), then run this again");
+    // U2: the repo's id and the customer's merge choice, recorded for token and report
+    if (!recorded || (recorded.merge || "manual") !== mode) {
+      if (dry) say(`   would: record ${repo} (id ${r.id}, merge ${mode}) in repos.json`);
+      else {
+        const all = reposRecord(place.dir);
+        all[repo] = { id: r.id, merge: mode };
+        replaceFile(path.join(place.dir, "repos.json"), `${JSON.stringify({ repos: all }, null, 2)}\n`);
+        say(`   done: recorded ${repo} (id ${r.id}, merge ${mode}) in repos.json`);
+      }
     }
+    say(`onboard-customer: ${dry ? "DRY RUN done, nothing recorded" : "DONE"} (${repo})`);
+    return 0;
+  } finally {
+    for (const t of tokens) await revoke(t);
   }
-  say(`onboard-customer: ${DRY ? "DRY RUN done, nothing changed" : "DONE"} (${repo})`);
-  return 0;
 }
 
 // ---------------------------------------------------------------- main
@@ -909,7 +946,7 @@ async function main(argv) {
   const rest = argv.slice(i + 1);
   if (!["windows", "posix"].includes(o.os) || !["0", "1"].includes(o.keySet) || typeof o.key !== "string" || !o.bash) stop("run this through scripts/gate-app.sh or scripts/onboard-customer.sh", 2);
   if (cmd === "create" && rest.length === 0) return create(o);
-  if (cmd === "token" && rest.length === 2 && rest[0] === "push") return tokenPush(o, rest[1]);
+  if (cmd === "token" && rest.length === 2 && (rest[0] === "push" || rest[0] === "read")) return tokenPush(o, rest[1], rest[0]);
   if (cmd === "report") return report(o, rest);
   if (cmd === "onboard") return onboard(o, rest);
   stop("unknown command", 2);

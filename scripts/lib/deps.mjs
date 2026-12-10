@@ -172,7 +172,7 @@ export function depChanges(baseEntries, entries, basePkg, pkg) {
     const lic = typeof now.entry.license === "string" && /^[A-Za-z0-9.+() -]{1,60}$/.test(now.entry.license) ? now.entry.license : "license ?";
     const where = isDirect ? `direct${dev.has(now.name) ? ", dev" : ""}` : `via ${parentOf(now.name)}`;
     items.push({
-      kind: was ? "changed" : "added", direct: isDirect, flagged: flags.length > 0, installScript: now.entry.hasInstallScript === true,
+      kind: was ? "changed" : "added", direct: isDirect, flagged: flags.length > 0, installScript: now.entry.hasInstallScript === true, name: now.name, version: now.version,
       text: `${was ? "~" : "+"} ${now.name}@${was ? `${was.version} -> ${now.version}` : now.version} (${where}; ${lic}${flags.length ? `; ${flags.join("; ")}` : ""})`,
     });
   }
@@ -192,9 +192,24 @@ export function depChanges(baseEntries, entries, basePkg, pkg) {
   const count = (k) => items.filter((i) => i.kind === k).length;
   return {
     lines: items.map((i) => i.text), flagged: items.filter((i) => i.flagged).length, pkgNotes,
+    // 6d-1b (D1, L4): the added or changed direct packages, by their place in lines, for the registry facts
+    directNew: items.flatMap((i, at) => (i.direct && i.kind !== "removed" ? [{ at, name: i.name, version: i.version }] : [])),
     counts: { added: count("added"), removed: count("removed"), changed: count("changed"), installScripts: items.filter((i) => i.installScript).length,
       direct: items.filter((i) => i.direct).length, transitive: items.filter((i) => !i.direct).length },
   };
+}
+// registryFacts (6d-1b, D1, L4): from a package's registry document (GET https://registry.npmjs.org/<name>), the
+// publish date of <version> and the package's creation date, as text for the dependency list; young is true when the
+// package was first published less than youngDays ago (a new name is where typosquats live). Dates must be ISO times;
+// anything else is "registry facts: unreadable".
+export function registryFacts(doc, version, nowMs, youngDays = 90) {
+  const t = doc && typeof doc === "object" && doc.time && typeof doc.time === "object" ? doc.time : null;
+  const iso = (v) => (typeof v === "string" && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$/.test(v) && Number.isFinite(Date.parse(v)) ? v : "");
+  const created = t ? iso(t.created) : "", published = t && Object.hasOwn(t, version) ? iso(t[version]) : "";
+  if (!created || !published) return { text: "registry facts: unreadable", young: false };
+  const days = Math.floor((nowMs - Date.parse(created)) / 86400_000);
+  const young = days < youngDays;
+  return { text: `published ${published.slice(0, 10)}; package since ${created.slice(0, 10)}${young ? `; NEW PACKAGE: first published ${Math.max(0, days)} day(s) ago` : ""}`, young };
 }
 // testArgv (V1): the brief's Test row, matched whole, to a fixed argv; null when it is not one of the forms
 export function testArgv(cmd) {

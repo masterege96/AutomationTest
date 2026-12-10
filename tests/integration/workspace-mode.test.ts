@@ -130,6 +130,8 @@ beforeAll(() => {
       'n=$(wc -l < "$d/calls" | tr -d " ")',
       '[ -f "$d/sleep" ] && sleep "$(cat "$d/sleep")"',
       '[ -f "$d/exit" ] && exit "$(cat "$d/exit")"',
+      '[ -f "$d/sleep-$n" ] && sleep "$(cat "$d/sleep-$n")"',
+      '[ -f "$d/exit-$n" ] && exit "$(cat "$d/exit-$n")"',
       'f="$d/resp-$n.json"; [ -f "$f" ] || f="$d/resp.json"',
       'cat "$f"',
       "",
@@ -256,8 +258,10 @@ function run(script: Script, args: string[], o: RunOpts = {}): Run {
   for (const v of PLANTED) expect(out.includes(v), `planted value printed by ${script}:\n${out}`).toBe(false);
   return { code: r.status, out };
 }
+const OPERATOR = "halit-op";
 function gate(ws: string, a: App, gh: string, o: RunOpts & { pr?: string } = {}): Run {
-  return run("gate-check.sh", ["--workspace", ws, "--app", a.dir, "--pr", o.pr ?? "7"], { ...o, env: { FAKE_GH_DIR: gh, ...(o.env ?? {}) } });
+  // GATE_OPERATOR: the operator's login, as gate-app.sh report sets it (task 6fix); not the app repo's owner here
+  return run("gate-check.sh", ["--workspace", ws, "--app", a.dir, "--pr", o.pr ?? "7"], { ...o, env: { FAKE_GH_DIR: gh, GATE_OPERATOR: OPERATOR, ...(o.env ?? {}) } });
 }
 function verify(ws: string, a: App, o: RunOpts = {}): Run {
   return run("verify.sh", ["--workspace", ws, "--app", a.dir, "--no-db"], o);
@@ -583,10 +587,102 @@ describe("AC4: gate-check in workspace mode", () => {
         "  PASS  specs/1a/security-gate.md: PASS (bound to this app repo, PR, head commit and workspace)",
         "  PASS  specs/1a/review.md: APPROVE (bound to this app repo, PR, head commit and workspace)",
         "  PASS  leak check: the PR's commits, branch, title and body hold nothing of the person's side",
+        "  PASS  dependency change: none (no npm, yarn, pnpm or bun manifest, lockfile or config file, nothing under node_modules)",
         "  PASS  merge-gate spoofing: no workflow at the head can report merge-gate",
         "  PASS  the PR's head, title and body are unchanged since the check started",
       ]);
       expect(readFileSync(join(gh, "calls"), "utf8")).toBe(`api repos/${APP_REPO}/pulls/7\napi repos/${APP_REPO}/pulls/7\n`);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "W2.10, Z2 (c) (6d-1b, 6fix): a PR that changes an npm manifest, lockfile or .npmrc anywhere needs the customer's risky-approved label (never the operator's) added after GitHub's last push time; the API is asked for pushes, label events and labels",
+    () => {
+      const owner = APP_REPO.split("/")[0];
+      const lab = (login: string, at: string, type = "User") => JSON.stringify({ event: "labeled", label: { name: "risky-approved" }, actor: { login, type }, created_at: at });
+      const pushes = (h: string, at = "2026-12-07T10:00:00Z") => JSON.stringify([{ after: h, timestamp: at }]);
+      const cases: [Record<string, string>, string, string, string, string][] = [
+        [{ "package.json": "{}\n" }, lab(owner, "2026-12-07T10:05:00Z"), "risky-approved\n", "", "PASS  dependency change (package.json and maybe more): risky-approved by the customer after the last push"],
+        [{ "web/.npmrc": "x=1\n" }, lab(owner, "2026-12-07T10:05:00Z"), "risky-approved\n", "", "PASS  dependency change (.npmrc and maybe more)"],
+        [{ "a/b/pnpm-lock.yaml": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (pnpm-lock.yaml and maybe more) needs the customer's risky-approved label, added after the last push: risky-approved is not on the PR now"],
+        [{ "package-lock.json": "{}\n" }, lab("dev1", "2026-12-07T10:05:00Z"), "risky-approved\n", "", "PASS  dependency change (package-lock.json and maybe more): risky-approved by the customer"], // a person of the customer's team
+        [{ "package-lock.json": "{}\n" }, lab(OPERATOR, "2026-12-07T10:05:00Z"), "risky-approved\n", "", "risky-approved was added by the operator, which never counts: only the customer approves their own work"],
+        [{ "package-lock.json": "{}\n" }, lab(owner, "2026-12-07T10:05:00Z", "Bot"), "risky-approved\n", "", "risky-approved was not added by the customer"],
+        [{ "npm-shrinkwrap.json": "{}\n" }, lab(owner, "2026-12-07T09:00:00Z"), "risky-approved\n", "", "risky-approved was added before the last push, or removed afterwards: the customer adds it again"],
+        [{ "yarn.lock": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "risky-approved\n", "other", "the newest push to the PR's branch is not the PR's head"],
+        // round 6: a folder git would quote (non-ASCII, a tab), any case, the other package managers' files, node_modules
+        [{ "pkgs/\u00e9/package.json": "{}\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (package.json and maybe more) needs the customer's"],
+        [{ "a\tb/x/package-lock.json": "{}\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (package-lock.json and maybe more)"],
+        [{ "packages/x/Package.json": "{}\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (package.json and maybe more)"],
+        [{ ".NPMRC": "x=1\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (.npmrc and maybe more)"],
+        [{ ".yarnrc.yml": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (.yarnrc.yml and maybe more)"],
+        [{ ".yarnrc": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (.yarnrc and maybe more)"],
+        [{ ".pnpmfile.cjs": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (.pnpmfile.cjs and maybe more)"],
+        [{ "pnpm-workspace.yaml": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (pnpm-workspace.yaml and maybe more)"],
+        [{ "bun.lock": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (bun.lock and maybe more)"],
+        [{ "BUN.LOCKB": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (bun.lockb and maybe more)"],
+        [{ "src/Node_Modules/evil/index.js": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "risky-approved\n", "", "PASS  dependency change (node_modules and maybe more)"],
+        [{ "node_modules": "../vendor\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (node_modules and maybe more)"],
+        [{ ".yarn/plugins/x.cjs": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (.yarn and maybe more)"],
+        [{ ".pnp.cjs": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (.pnp.cjs and maybe more)"],
+        [{ "bunfig.toml": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (bunfig.toml and maybe more)"],
+        [{ "yarn.lock": "x\n" }, "{not json", "risky-approved\n", "", "FAIL  dependency change: GitHub's pushes, label events or labels can't be read (approval exit 2)"],
+      ];
+      for (const [files, events, labels, other, want] of cases) {
+        const ws = makeWorkspace();
+        const a = makeApp();
+        commit(a.dir, files, "deps");
+        gates(ws, a);
+        const h = head(a);
+        const gh = ghDir(prJson(a), pushes(other ? "f".repeat(40) : h), events + "\n", labels, prJson(a));
+        const r = gate(ws, a, gh);
+        expect(r.out).toContain(want);
+        if (want.startsWith("PASS")) expectGatePass(r);
+        else expect(r.code, r.out).toBe(1);
+        expect(readFileSync(join(gh, "calls"), "utf8")).toBe([
+          `api repos/${APP_REPO}/pulls/7`,
+          `api repos/${APP_REPO}/activity?ref=refs/heads/${BRANCH}&per_page=100`,
+          `api --paginate repos/${APP_REPO}/issues/7/events?per_page=100 --jq .[]`,
+          `api --paginate repos/${APP_REPO}/issues/7/labels?per_page=100 --jq .[].name`,
+          `api repos/${APP_REPO}/pulls/7`, "",
+        ].join("\n"));
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "W2.10 (6d-1b): a dependency change with a PR branch name that can't go in a query, or gh failing or silent on the label reads: FAIL, never PASS",
+    () => {
+      const ws = makeWorkspace();
+      const a = makeApp();
+      commit(a.dir, { "package.json": "{}\n" }, "deps");
+      gates(ws, a);
+      const odd = gate(ws, a, ghDir(prJson(a, { ref: "feat/1a-cart&x=1" }), prJson(a, { ref: "feat/1a-cart&x=1" })));
+      expect(odd.code, odd.out).toBe(1);
+      expect(failLines(odd)).toContain("  FAIL  dependency change: the PR's branch name can't be used in a query");
+      const dead = gate(ws, a, ghDir(prJson(a), "[]", "", "", prJson(a)), { env: { GH_API_TIMEOUT: "0" } });
+      expect(dead.code, dead.out).toBe(1);
+      expect(dead.out).toContain("GH_API_TIMEOUT is not a number of seconds from 1 to 3600");
+      const noOp = gate(ws, a, ghDir(prJson(a), "[]", "", "", prJson(a)), { env: { GATE_OPERATOR: "" } });
+      expect(noOp.code, noOp.out).toBe(1);
+      expect(failLines(noOp)).toContain("  FAIL  dependency change: GATE_OPERATOR (the operator's GitHub login) is not set, so the customer's approval can't be told apart (run it through gate-app.sh report)");
+      const none = gate(ws, a, ghDir(prJson(a), "[]", "", "", prJson(a)));
+      expect(none.code, none.out).toBe(1);
+      expect(none.out).toContain("GitHub lists no push to the PR's branch");
+      for (const n of [2, 3, 4]) {
+        const g = ghDir(prJson(a), "[]", "", "", prJson(a));
+        writeFileSync(join(g, `exit-${n}`), "4");
+        const r = gate(ws, a, g);
+        expect(r.code, r.out).toBe(1);
+        expect(failLines(r)).toContain("  FAIL  dependency change: could not read the PR's labels, label events or pushes from GitHub (gh exit 4)");
+      }
+      const s = ghDir(prJson(a), "[]", "", "", prJson(a));
+      writeFileSync(join(s, "sleep-3"), "5");
+      const late = gate(ws, a, s, { env: { GH_API_TIMEOUT: "1" } });
+      expect(late.code, late.out).toBe(1);
+      expect(failLines(late)).toContain("  FAIL  dependency change: no answer from GitHub within 1 s");
     },
     TIMEOUT,
   );

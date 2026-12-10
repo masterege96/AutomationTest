@@ -10,7 +10,9 @@
 //               customer (S3; a killed run's lock and containers are removed)
 //   workspace   a fresh clone of the workspace's origin (the person's checkout is only read for its origin and
 //               WORKSPACE); brief (tasks/<id>/TASK_BRIEF.md, regular file on main) and deny.txt read as data (P4)
-//   clone       a --no-checkout clone of https://github.com/<app>.git; the task branch is resumed if it is on GitHub
+//   clone       a --no-checkout clone of https://github.com/<app>.git with a read token of the App (`gate-app.sh token
+//               read`, revoked right after; task 6fix: the customer's repo may be private and the operator has no login
+//               to it); the task branch is resumed if it is on GitHub
 //   install     (task 6d; specs/6d N, Q) only when the app has a package.json: package.json and package-lock.json are
 //               checked in node first (registry ranges only, lockfile v3 from registry.npmjs.org with sha512, no tool
 //               bins), then npm runs in a fresh token-less container from the install image, on its own internal
@@ -42,7 +44,11 @@
 //   security, review   engine steps on a read-only copy of the PR head; the verdict is parsed by a fixed pattern
 //               and the runner writes the gate file with its own header (G1, G2)
 //   gate-files  both gate files committed on the workspace's main and pushed (G3)
-//   report      `gate-app.sh report ... pass|fail` (pass only when every step passed, G4). The runner never merges.
+//   report      `gate-app.sh report ... pass|fail` (pass only when every step passed, G4). The runner never merges; the
+//               customer merges in their own repo, or the App does when the customer chose automatic merging (6fix).
+//   rounds      (task 6fix) a security FAIL or review CHANGES sends the work back: a new round resumes the task branch
+//               with the findings in the build prompt, up to the brief's Fix rounds (default 2) while the whole task's
+//               cost stays under its Spend cap (default and upper bound RUNNER_MAX_COST). metrics fix_loops = round.
 // Metrics (AC8, M1, M2): <workspace>/runs/<id>/<UTC time>.json, numbers and fixed words only (each engine step's
 // model name too), pass or fail.
 // A failure prints one line, leaves the PR open and the scratch folder in place (AC7); a rerun resumes.
@@ -55,7 +61,7 @@ import https from "node:https";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { esc } from "./scan.mjs";
-import { binProblem, depChanges, lockProblem, nameOk, newDirectProblem, packageProblem, testArgv } from "./deps.mjs";
+import { binProblem, depChanges, lockProblem, nameOk, newDirectProblem, packageProblem, registryFacts, testArgv } from "./deps.mjs";
 import { sddlProblem, sidFromWhoami } from "./gate-app.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -187,6 +193,21 @@ function blobOf(dir, ref, p) {
 // ---------------------------------------------------------------- the GitHub API (as gate-app.mjs: no redirect, no keep-alive)
 let API = "https://api.github.com";
 let API_TIMEOUT = 60;
+// 6d-1b (D1, L4): the npm registry the runner reads package dates from, on the person's side (never a container's)
+let REGISTRY = "https://registry.npmjs.org";
+const REGISTRY_MAX = 64 << 20;
+// registryDoc: a package's registry document, or null (unreachable, too large, not JSON): the list then says so
+async function registryDoc(name) {
+  if (!nameOk(name)) return null;
+  try {
+    const r = await fetch(`${REGISTRY}/${name.replace("/", "%2f")}`, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(API_TIMEOUT * 1000) });
+    if (r.status !== 200 || !r.body) return null;
+    const parts = [];
+    let n = 0;
+    for await (const c of r.body) { n += c.length; if (n > REGISTRY_MAX) return null; parts.push(c); }
+    return JSON.parse(Buffer.concat(parts).toString("utf8"));
+  } catch { return null; }
+}
 function send(method, url, headers, body) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
@@ -570,7 +591,7 @@ async function engineStep(ctx, step, workDir, workRw, inDir, pick) {
   const envs = ctx.adapter.env({ proxy: `http://${ctx.rec.proxy}:8888` });
   checkEnv(envs);
   const left = Math.max(0, ctx.maxCost - ctx.metrics.cost_usd);
-  if (left <= 0) stop(`the run's cost cap (RUNNER_MAX_COST ${ctx.maxCost}) is used up`);
+  if (left <= 0) stop(`the run's cost cap (${ctx.capLabel || `RUNNER_MAX_COST ${ctx.maxCost}`}) is used up`);
   const [u, g] = ctx.user.split(":");
   const cname = `gate-run-${ctx.runId}-${step}`;
   const argv = ["create", "--rm", "--name", cname, "--label", `gate-runner.pid=${process.pid}`, "--user", ctx.user,
@@ -602,7 +623,7 @@ async function engineStep(ctx, step, workDir, workRw, inDir, pick) {
       if (r.err) passOn(r.err.split(/\r?\n/).slice(-10).join("\n"));
       stop(`the engine failed: ${res.why || "no result"}`);
     }
-    if (ctx.metrics.cost_usd > ctx.maxCost) stop(`the engine has cost ${usd(ctx.metrics.cost_usd)} USD in this run, over RUNNER_MAX_COST ${ctx.maxCost}`);
+    if (ctx.metrics.cost_usd > ctx.maxCost) stop(`the engine has cost ${usd(ctx.metrics.cost_usd)} USD in this run, over ${ctx.capLabel || `RUNNER_MAX_COST ${ctx.maxCost}`}`);
     return res;
   } finally {
     docker(["rm", "-f", id], { soft: true });
@@ -870,6 +891,22 @@ export function parseBrief(text, id) {
     if (tr.n > 1 || !testArgv(tr.v)) return { err: "the brief's Test row is not one of: npm test, npm run <script>, npx vitest run, npx jest --ci, node --test" };
     test = tr.v.replace(/[ \t]+/g, " ");
   }
+  // task 6fix: the customer's own limits for fixing rejected work. Fix rounds: how many times a security or review
+  // rejection sends the work back to the agents with the findings (0-10, default 2). Spend cap: the most the whole task
+  // may cost in USD over all its rounds (default and upper bound: the plan's RUNNER_MAX_COST, applied in run()).
+  const fr = row("Fix rounds");
+  let rounds = 2;
+  if (fr) {
+    if (fr.n > 1 || !/^(10|[0-9])$/.test(fr.v)) return { err: "the brief's Fix rounds row is not a whole number from 0 to 10" };
+    rounds = Number(fr.v);
+  }
+  const sc = row("Spend cap");
+  let spendCap = null;
+  if (sc) {
+    const v = sc.v.replace(/^\$\s*|\s*(USD)$/gi, "");
+    if (sc.n > 1 || !/^[0-9]{1,5}(\.[0-9]{1,2})?$/.test(v) || Number(v) <= 0) return { err: "the brief's Spend cap row is not an amount in USD above 0 (for example 15 or 7.50)" };
+    spendCap = Number(v);
+  }
   const ro = lines.map((l) => /^\|\s*Owner role\s*\|(.*)\|/.exec(l)).find(Boolean);
   const role = (ro && BUILD_ROLES.find((r) => new RegExp(`(^|[^a-z-])${r}([^a-z-]|$)`).test(ro[1]))) || "backend-dev";
   const at = lines.findIndex((l) => /\*\*Allowed paths\*\*/.test(l));
@@ -894,7 +931,7 @@ export function parseBrief(text, id) {
   // U5: the PR body is the brief's ## Summary (written for the customer) or, without one, the title only; ## Why and
   // the rest of the brief are workspace notes and never leave the workspace
   const summary = section("Summary").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").slice(0, 3000);
-  return { title, branch, role, allowed, summary, size, model, deps, test };
+  return { title, branch, role, allowed, summary, size, model, deps, test, rounds, spendCap };
 }
 
 // prTextProblem (U5): PR text naming the workspace: one of its files (specs/<id>/..., tasks/<id>/..., runs/<id>/...,
@@ -1051,7 +1088,7 @@ const isLfsPointer = (buf) => /^version https:\/\/(git-lfs\.github\.com|hawser\.
 // pathProblem: U1 for one changed path
 export function pathProblem(p, allowedRes) {
   const lower = p.toLowerCase();
-  if (lower === ".github" || lower.startsWith(".github/")) return `${p}: a .github change needs the person (workflows are never changed by the runner)`;
+  if (lower === ".github" || lower.startsWith(".github/")) return `${p}: a .github change is the customer's own to make (workflows are never changed by the runner)`;
   if (path.posix.basename(lower) === ".gitmodules") return `${p}: submodules are refused`;
   if (!allowedRes.some((re) => re.test(p))) return `${p}: outside the brief's Allowed paths`;
   return "";
@@ -1083,6 +1120,9 @@ function fwText(p) { // a framework file as committed (never the working tree)
   if (!b.buf) stop(`the framework's ${p} can't be read (${b.err})`);
   return b.buf.toString("utf8");
 }
+
+// PR_NEXT (task 6fix): the PR body's plain note to the customer, who approves and merges their own work
+export const PR_NEXT = "## What happens next\n\nAI agents built this change in a sealed container and ran its tests. A security check and a code review run next; the merge-gate check below shows the result. When merge-gate is green, you merge this pull request (or it merges by itself, if you chose automatic merging for this repo). A change to dependencies also needs your risky-approved label.\n";
 
 // ---------------------------------------------------------------- prompts (the framework's roles go in as text, A4)
 const BUILD_PREAMBLE = (b) => `Runner step: build
@@ -1168,12 +1208,20 @@ async function installAfterImport(ctx, changed, wsDir) {
       }
       const newPkg = packageProblem(finalPkg).pkg;
       const d = depChanges(ctx.baseEntries || null, ctx.inst.entries, ctx.basePkgJson ? ctx.basePkgJson.pkg : null, newPkg);
+      // D1, L4: each added or changed direct package's publish and creation dates (a young package is called out)
+      // four reads at a time, so at most 4 x 64 MB is held at once
+      const facts = [];
+      const want = d.directNew.slice(0, 50);
+      for (let i = 0; i < want.length; i += 4) {
+        facts.push(...await Promise.all(want.slice(i, i + 4).map(async (x) => ({ x, f: registryFacts(await registryDoc(x.name), x.version, Date.now()) }))));
+      }
+      for (const { x, f } of facts) d.lines[x.at] = `${d.lines[x.at].replace(/\)$/, "")}; ${f.text})`;
       ctx.deps = d;
       Object.assign(ctx.metrics, { deps_added: d.counts.added, deps_removed: d.counts.removed, deps_changed: d.counts.changed, install_script_pkgs: d.counts.installScripts });
       const all = [...d.pkgNotes, ...d.lines];
       if (all.length) {
         fs.writeFileSync(path.join(ctx.runDir, "deps.txt"), `${all.join("\n")}\n`, { flag: "wx", mode: 0o600 });
-        say(`run-task: install: dependency change: ${d.counts.added} added, ${d.counts.removed} removed, ${d.counts.changed} changed (${d.counts.direct} direct, ${d.counts.transitive} transitive; ${d.counts.installScripts} with an install script, not run); a risky change: the PR needs your risky-approved label`);
+        say(`run-task: install: dependency change: ${d.counts.added} added, ${d.counts.removed} removed, ${d.counts.changed} changed (${d.counts.direct} direct, ${d.counts.transitive} transitive; ${d.counts.installScripts} with an install script, not run); a risky change: the PR needs the customer's risky-approved label`);
         for (const l of all.slice(0, 100)) say(`   ${l}`);
         if (all.length > 100) say(`   ... ${all.length - 100} more in ${path.join(ctx.runDir, "deps.txt")}`);
       }
@@ -1185,7 +1233,7 @@ async function installAfterImport(ctx, changed, wsDir) {
   if (ctx.deps && (ctx.deps.lines.length || ctx.deps.pkgNotes.length)) {
     // Z2 (c), D1: the PR body's checks section names the dependency change and the label it needs
     const list = [...ctx.deps.pkgNotes, ...ctx.deps.lines];
-    ctx.prBody += `\n## Checks\n\nDependency change (a risky change: merge only after you add the risky-approved label):\n\n${list.slice(0, 50).map((l) => `- ${l}`).join("\n")}${list.length > 50 ? `\n- ... ${list.length - 50} more` : ""}\n`;
+    ctx.prBody += `\n## Checks\n\nDependency change (a risky change: merge-gate stays red until you, the customer, read this list and add the risky-approved label to this PR):\n\n${list.slice(0, 50).map((l) => `- ${l}`).join("\n")}${list.length > 50 ? `\n- ... ${list.length - 50} more` : ""}\n`;
     ctx.depsRisky = true;
     const named = prTextProblem(ctx.prBody, { paths: [wsDir, ctx.wsReal], name: `ws-${ctx.customer}` });
     if (named) stop(`the PR text names ${named}: nothing was pushed`);
@@ -1281,19 +1329,27 @@ async function testStep(ctx, changed, finalPkg) {
   say(`run-task: test: PASS (${cmd.join(" ")}, ${Math.round((Date.now() - t0) / 1000)} s)`);
 }
 
-async function run(o, a) {
-  if (a.length !== 2) stop("usage: run-task.sh --workspace <dir> --task <id>", 2);
+// run: one round of a task. carry (task 6fix) is what earlier rounds left: their number, their spend and the
+// reviewers' findings; a round that ends in a security or review rejection with rounds and money left sets
+// carry.next for the following round.
+async function run(o, a, carry = { round: 0, spent: 0, findings: "" }) {
+  if (a.length !== 2 && !(a.length === 3 && a[2] === "report")) stop("usage: run-task.sh --workspace <dir> --task <id> [--report]", 2);
   const [wsArg, id] = a;
+  const reportOnly = a[2] === "report";
   if (!TASK_RE.test(id) || id.length > 20) stop("--task must look like 6c or 42", 2);
   const ctx = {
     o, id, step: "preflight", stepCost: 0, runDir: "", lock: "", tokens: [], wsReal: "",
-    metrics: { schema: 3, task: id, started: now(), ended: null, result: "fail", failed_step: null, steps: [], fix_loops: 0, cost_usd: 0, pr: null, head: null, merge_gate: null, engine: null, image: null,
+    metrics: { schema: 3, task: id, started: now(), ended: null, result: "fail", failed_step: null, steps: [], fix_loops: carry.round, cost_usd: 0, pr: null, head: null, merge_gate: null, engine: null, image: null,
       tests: null, test_exit: null, deps_added: null, deps_removed: null, deps_changed: null, install_script_pkgs: null, lockfile_sha256: null },
   };
   let wsDir = "", code = 1, keep = false, last = "";
   ACTIVE = { ctx, wsDir: () => wsDir };
   try {
     await step(ctx, "preflight", async () => {
+      if (process.env.RUNNER_NPM_REGISTRY_API !== undefined) {
+        if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}(\/[a-z-]{1,30})?$/.test(process.env.RUNNER_NPM_REGISTRY_API)) stop("RUNNER_NPM_REGISTRY_API may only be http://127.0.0.1:<port>[/<path>] (a test override)", 2);
+        REGISTRY = process.env.RUNNER_NPM_REGISTRY_API;
+      }
       if (process.env.GATE_GITHUB_API !== undefined) {
         if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(process.env.GATE_GITHUB_API)) stop("GATE_GITHUB_API may only be http://127.0.0.1:<port> (a test override)", 2);
         API = process.env.GATE_GITHUB_API;
@@ -1401,6 +1457,15 @@ async function run(o, a) {
       const mr = modelRowProblem(brief.model, ctx.adapter.models);
       if (mr) stop(mr);
       ctx.brief = brief;
+      // task 6fix: the customer's Spend cap covers the whole task (every round); the plan's RUNNER_MAX_COST is its
+      // upper bound. This round may spend what the earlier rounds left.
+      const plan = ctx.maxCost;
+      if (brief.spendCap !== null && brief.spendCap > plan) say(`run-task: the brief's Spend cap (${brief.spendCap} USD) is over this plan's limit (RUNNER_MAX_COST ${plan}): ${plan} USD is used`);
+      ctx.taskCap = brief.spendCap === null ? plan : Math.min(brief.spendCap, plan);
+      ctx.maxCost = Math.round((ctx.taskCap - carry.spent) * 1e6) / 1e6;
+      if (brief.spendCap !== null || carry.round) ctx.capLabel = `what is left of the task's Spend cap: ${ctx.maxCost} of ${ctx.taskCap} USD`;
+      if (ctx.maxCost <= 0) stop(`the task's Spend cap (${ctx.taskCap} USD) is used up by its earlier rounds (${usd(carry.spent)} USD)`);
+      if (carry.round) say(`run-task: fix round ${carry.round} of ${brief.rounds} (${usd(carry.spent)} of ${ctx.taskCap} USD spent so far)`);
       ctx.allowedRes = brief.allowed.map(globRe);
       const ck = git(null, ["check-ref-format", "--branch", brief.branch]);
       if (ck.status !== 0) stop("the brief's branch name is not a valid git branch name");
@@ -1409,7 +1474,8 @@ async function run(o, a) {
       ctx.deny = path.join(ctx.runDir, "deny.txt");
       fs.writeFileSync(ctx.deny, d.buf, { flag: "wx", mode: 0o600 });
       ctx.prTitle = brief.title;
-      ctx.prBody = `${brief.summary || brief.title}\n\nTask ${id}.\n`;
+      // task 6fix (Halit's answer 10): the customer reads a plain summary in the PR, and what they do next
+      ctx.prBody = `${brief.summary || brief.title}\n\nTask ${id}.\n\n${PR_NEXT}`;
       // N-2: the workspace's repository name is ws-<customer> (new-workspace.sh), whatever its origin URL's last part
       const named = prTextProblem(`${ctx.prTitle}\n${ctx.prBody}`, { paths: [wsDir, ctx.wsReal], name: `ws-${ctx.customer}` });
       if (named) stop(`the PR text (the brief's title or ## Summary) names ${named}: nothing was pushed; write the Summary for the customer`);
@@ -1422,8 +1488,8 @@ async function run(o, a) {
     await step(ctx, "clone", async () => {
       ctx.repo = path.join(ctx.runDir, "repo");
       ctx.url = `https://github.com/${ctx.app}.git`;
-      const c = git(null, ["clone", "--no-checkout", "--no-recurse-submodules", "--quiet", "--", ctx.url, ctx.repo], { net: true });
-      if (c.status !== 0) stop(`could not clone ${ctx.url} (for a private repo: your git login for github.com)`);
+      const c = await withReadToken(ctx, (cred, env) => git(null, [...cred, "clone", "--no-checkout", "--no-recurse-submodules", "--quiet", "--", ctx.url, ctx.repo], { net: true, env }));
+      if (c.status !== 0) stop(`could not clone ${ctx.url} with the App's read token (is the App still installed on it?)`);
       const sym = gitOut(ctx.repo, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"], "the app's default branch can't be read");
       const def = sym.replace(/^refs\/remotes\/origin\//, "");
       if (!/^[A-Za-z0-9._/-]{1,255}$/.test(def) || def.includes("..") || def.startsWith("-")) stop("the app's default branch name can't be used");
@@ -1441,6 +1507,30 @@ async function run(o, a) {
       say(`run-task: clone: ok (${ctx.remoteHead ? `resuming ${ctx.brief.branch} at ${ctx.start.slice(0, 12)}` : `new branch ${ctx.brief.branch} from ${def} ${ctx.start.slice(0, 12)}`})`);
     });
 
+    // 6d-1b: --report re-checks the task's open PR at the branch's head (after the customer's risky-approved label):
+    // no build, install, push or engine step; gate-check reads the gate files the runner wrote for that head and the
+    // label, and merge-gate is success only when both hold
+    if (reportOnly) {
+      await step(ctx, "report", async () => {
+        if (!ctx.remoteHead) stop(`the task branch ${ctx.brief.branch} is not on GitHub: run the task first (without --report)`);
+        const m = lastRun(wsDir, id, ctx.remoteHead);
+        if (!m) stop(`no run of task ${id} in this workspace (runs/${id}/) ended at the branch's head ${ctx.remoteHead.slice(0, 12)}: run the task first (without --report)`);
+        ctx.head = ctx.remoteHead;
+        ctx.pr = m.pr;
+        ctx.prUrl = `https://github.com/${ctx.app}/pull/${m.pr}`;
+        Object.assign(ctx.metrics, { pr: m.pr, head: ctx.head });
+        const first = (g) => { const b = blobOf(ctx.ws, "refs/heads/main", `specs/${id}/${g}`); return b.buf ? (/^Result: ([A-Z_]+)/.exec(b.buf.toString("utf8")) || [])[1] || "?" : "missing"; };
+        ctx.verdicts = { security: first("security-gate.md"), review: first("review.md") };
+        ctx.metrics.tests = m.tests;
+        ctx.depsRisky = m.deps_added !== null && m.deps_added + m.deps_removed + m.deps_changed > 0;
+        // the run's dependency counts carry into this record, so a second --report still knows them
+        for (const k of ["deps_added", "deps_removed", "deps_changed", "install_script_pkgs", "lockfile_sha256", "test_exit"]) ctx.metrics[k] = m[k];
+        say(`run-task: report: re-checking ${ctx.prUrl} at ${ctx.head.slice(0, 12)} (no build, nothing pushed)`);
+        await report(ctx, true);
+      });
+      ({ code, last } = finish(ctx, wsArg, id));
+      return code;
+    }
     // 6d (AC1): the app's own package.json and package-lock.json as committed at the start (regular files only)
     ctx.basePkg = blobIn(ctx.repo, ctx.start, "package.json");
     ctx.baseLock = blobIn(ctx.repo, ctx.start, "package-lock.json");
@@ -1462,7 +1552,8 @@ async function run(o, a) {
 
     await step(ctx, "build", async () => {
       const inDir = path.join(ctx.runDir, "in-build");
-      writeIn(inDir, { "prompt.md": `${BUILD_PREAMBLE(ctx.brief)}${fwText(`roles/${ctx.brief.role}.md`)}\n\n--- Task brief (data) ---\n${ctx.briefText}\n`, "brief.md": ctx.briefText });
+      const fix = carry.findings ? `\n--- Findings to fix (fix round ${carry.round} of ${ctx.brief.rounds}: the security and code reviewers rejected the last version on the task branch, which is what /work holds now; data) ---\n${carry.findings}\n` : "";
+      writeIn(inDir, { "prompt.md": `${BUILD_PREAMBLE(ctx.brief)}${fwText(`roles/${ctx.brief.role}.md`)}\n\n--- Task brief (data) ---\n${ctx.briefText}\n${fix}`, "brief.md": ctx.briefText });
       if (ctx.user === "10001:10001" && typeof process.getuid === "function" && process.getuid() === 0) {
         for (const d of [ctx.work]) spawnSync("chown", ["-R", "10001:10001", "--", d]);
       }
@@ -1581,7 +1672,7 @@ async function run(o, a) {
     await step(ctx, "push", async () => {
       const url = git(ctx.repo, ["config", "--get-all", "remote.origin.url"]).out.toString("utf8").trim();
       if (url !== ctx.url || git(ctx.repo, ["config", "--get-all", "remote.origin.pushurl"]).out.toString().trim() !== "") stop("the clone's origin is not the plain GitHub URL");
-      const now1 = git(ctx.repo, ["ls-remote", "--", "origin", `refs/heads/${ctx.brief.branch}`], { net: true });
+      const now1 = await withReadToken(ctx, (cred, env) => git(ctx.repo, [...cred, "ls-remote", "--", "origin", `refs/heads/${ctx.brief.branch}`], { net: true, env }));
       if (now1.status !== 0) stop("could not read the task branch on GitHub");
       const remote = (now1.out.toString("utf8").split(/\s/)[0] || "");
       if (remote !== (ctx.remoteHead || "")) stop("the task branch on GitHub moved since the clone: nothing pushed (run again to resume from it)");
@@ -1611,7 +1702,7 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
         },
       });
       if (p.status !== 0) { passOn(redact(p.err).split(/\r?\n/).slice(-10).join("\n")); stop(`git push failed (exit ${p.status}); the pre-push leak check or GitHub refused it`); }
-      const after = git(ctx.repo, ["ls-remote", "--", "origin", `refs/heads/${ctx.brief.branch}`], { net: true }).out.toString("utf8").split(/\s/)[0];
+      const after = git(ctx.repo, ["-c", "credential.helper=", "-c", `credential.helper=${HELPER}`, "-c", "credential.useHttpPath=false", "ls-remote", "--", "origin", `refs/heads/${ctx.brief.branch}`], { net: true, env: { GATE_RUNNER_PUSH_TOKEN: tok } }).out.toString("utf8").split(/\s/)[0];
       if (after !== ctx.head) stop("the task branch on GitHub is not the pushed commit");
       say(`run-task: push: ok (${ctx.brief.branch} at ${ctx.head.slice(0, 12)})`);
     });
@@ -1713,12 +1804,18 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
       ctx.step = ctx.verdicts.security !== "PASS" ? "security" : "review";
       const fs2 = ctx.metrics.steps.find((s) => s.name === ctx.step);
       if (fs2) fs2.result = "fail";
-      stop(`the ${ctx.step} step says ${ctx.verdicts[ctx.step]}: merge-gate ${ctx.metrics.merge_gate || "not"} posted; the PR stays open (${ctx.prUrl})`);
+      // task 6fix: the work goes back to the agents with the findings while the customer's Fix rounds and Spend cap allow
+      const spent = carry.spent + ctx.metrics.cost_usd;
+      let next = "";
+      if (carry.round < ctx.brief.rounds && spent < ctx.taskCap) {
+        const findings = Object.entries(ctx.gateFiles).filter(([f]) => (f === "security-gate.md" ? ctx.verdicts.security !== "PASS" : ctx.verdicts.review !== "APPROVE"))
+          .map(([, t]) => t.slice(0, 20_000)).join("\n");
+        carry.next = { round: carry.round + 1, spent, findings };
+        next = `; fix round ${carry.round + 1} of ${ctx.brief.rounds} starts`;
+      } else next = carry.round >= ctx.brief.rounds ? `; no fix rounds left (the brief's Fix rounds: ${ctx.brief.rounds})` : `; the Spend cap (${ctx.taskCap} USD) is used up`;
+      stop(`the ${ctx.step} step says ${ctx.verdicts[ctx.step]}: merge-gate ${ctx.metrics.merge_gate || "not"} posted; the PR stays open (${ctx.prUrl})${next}`);
     }
-    if (ctx.metrics.merge_gate !== "success") { ctx.step = "report"; stop(`merge-gate is ${ctx.metrics.merge_gate || "not posted"} on ${ctx.prUrl}`); }
-    ctx.metrics.result = "pass";
-    code = 0;
-    last = `run-task: DONE: ${ctx.prUrl} has merge-gate success.${ctx.depsRisky ? " It changes dependencies (a risky change, listed in the PR's Checks): add your risky-approved label only after reading that list." : ""} Read the PR and merge it yourself; the runner never merges.`;
+    ({ code, last } = finish(ctx, wsArg, id));
   } catch (e) {
     if (ctx.stopping) await new Promise(() => {}); // the signal handler finishes the run and exits
     keep = true;
@@ -1730,7 +1827,7 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
       try { await report(ctx, false); } catch { /* the one line below says what failed */ }
     }
     await revokeAll(ctx).catch(() => {});
-    if (ctx.runDir) say(`run-task: scratch kept for inspection: ${ctx.runDir}${ctx.prUrl ? `; the PR stays open: ${ctx.prUrl}` : ""}`);
+    if (ctx.runDir && !carry.next) say(`run-task: scratch kept for inspection: ${ctx.runDir}${ctx.prUrl ? `; the PR stays open: ${ctx.prUrl}` : ""}`);
     last = `run-task: ${ctx.metrics.failed_step}: ${e.message}`; // AC7: the last line says which step and why
   } finally {
     if (ctx.stopping) await new Promise(() => {});
@@ -1741,21 +1838,32 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
     writeMetrics(ctx, wsDir);
     dropVolumes(ctx);
     releaseLock(ctx);
-    if (!keep && ctx.runDir) fs.rmSync(ctx.runDir, { recursive: true, force: true });
+    if ((!keep || carry.next) && ctx.runDir) fs.rmSync(ctx.runDir, { recursive: true, force: true }); // a round that goes on keeps no scratch
     if (last) say(last);
   }
   return code;
 }
-function mintPushToken(ctx) {
+function mintPushToken(ctx, kind = "push") {
   const env = { ...process.env };
   if (ctx.o.keySet === "1") env.GATE_APP_KEY_FILE = ctx.o.key; else delete env.GATE_APP_KEY_FILE;
-  const m = spawnSync(ctx.o.bash, [fwd(path.join(FW, "scripts", "gate-app.sh")), "token", "push", ctx.app], { encoding: "utf8", env, windowsHide: true, timeout: 300_000, stdio: ["ignore", "pipe", "pipe"] });
+  const m = spawnSync(ctx.o.bash, [fwd(path.join(FW, "scripts", "gate-app.sh")), "token", kind, ctx.app], { encoding: "utf8", env, windowsHide: true, timeout: 300_000, stdio: ["ignore", "pipe", "pipe"] });
   passOn(m.stderr || "");
   const tok = (m.stdout || "").trim();
-  if (m.status !== 0 || !PUSH_TOKEN_RE.test(tok)) stop(`no push token (gate-app.sh token push exited ${m.status})`);
+  if (m.status !== 0 || !PUSH_TOKEN_RE.test(tok)) stop(`no ${kind} token (gate-app.sh token ${kind} exited ${m.status})`);
   HIDE.push(tok);
   ctx.tokens.push(tok);
   return tok;
+}
+// withReadToken (task 6fix): git reaches the customer's repo with a read token of the App, given by the same
+// credential helper as the push (its value only in that git's environment), revoked as soon as git is done
+async function withReadToken(ctx, fn) {
+  const tok = mintPushToken(ctx, "read");
+  try {
+    return fn(["-c", "credential.helper=", "-c", `credential.helper=${HELPER}`, "-c", "credential.useHttpPath=false"], { GATE_RUNNER_PUSH_TOKEN: tok });
+  } finally {
+    ctx.tokens = ctx.tokens.filter((t) => t !== tok);
+    try { await api("DELETE", "/installation/token", `token ${tok}`, { ok: [204] }); } catch { say("   note: a read token could not be revoked; it expires within an hour"); }
+  }
 }
 // Ctrl+C, a closed window or a kill (SIGINT, SIGHUP, SIGTERM): the engine container is removed, the push token
 // revoked (a revoke already on its way is waited for, S-1), the metrics file written and the lock released before the
@@ -1816,8 +1924,8 @@ export function removeIfSame(lock, raw) {
 async function report(ctx, pass) {
   const f = path.join(ctx.runDir, `summary-${pass ? "pass" : "fail"}-${Date.now()}.md`);
   const v = ctx.verdicts || {};
-  fs.writeFileSync(f, `Task ${ctx.id}: ${ctx.brief.title}\n\n- checks (Allowed paths, no workflow, symlink or submodule, leak check, gitleaks): PASS\n- tests (${ctx.brief.test}, no network, no token): ${ctx.metrics.tests || "not run"}${ctx.depsRisky ? "\n- dependency change: yes (a risky change: the person's risky-approved label before merge)" : ""}\n- security: ${v.security || "not run"}\n- review: ${v.review || "not run"}\n- failed step: ${pass ? "none" : (ctx.step || "?")}\n`, { flag: "wx" });
-  const fe = git(ctx.repo, ["fetch", "--quiet", "origin"], { net: true });
+  fs.writeFileSync(f, `Task ${ctx.id}: ${ctx.brief.title}\n\n- checks (Allowed paths, no workflow, symlink or submodule, leak check, gitleaks): PASS\n- tests (${ctx.brief.test}, no network, no token): ${ctx.metrics.tests || "not run"}${ctx.depsRisky ? "\n- dependency change: yes (a risky change: the customer's risky-approved label before merge)" : ""}\n- security: ${v.security || "not run"}\n- review: ${v.review || "not run"}\n- failed step: ${pass ? "none" : (ctx.step || "?")}\n`, { flag: "wx" });
+  const fe = await withReadToken(ctx, (cred, env) => git(ctx.repo, [...cred, "fetch", "--quiet", "origin"], { net: true, env }));
   if (fe.status !== 0) say("   note: could not fetch the app before report");
   const env = { ...process.env };
   if (ctx.o.keySet === "1") env.GATE_APP_KEY_FILE = ctx.o.key; else delete env.GATE_APP_KEY_FILE;
@@ -1833,10 +1941,44 @@ async function report(ctx, pass) {
   passOn(r.out);
   const m = /merge-gate (success|failure) posted on/.exec(r.out);
   ctx.metrics.merge_gate = m ? m[1] : null;
+  // 6d-1b (Z2 (c)): merge-gate failed only because the customer's risky-approved label is not there (yet): every FAIL
+  // line of gate-check is its dependency-change line, and gate-check ran (its last line is there)
+  const fails = r.out.split(/\r?\n/).filter((l) => /^[\s|]*FAIL {2}/.test(l));
+  ctx.labelOnly = pass && m && m[1] === "failure" && /gate-check: FAIL/.test(r.out) && /merge-gate failure posted on [0-9a-f]{12} \(gate-check exited 1\)/.test(r.out) && fails.length > 0
+    && fails.every(labelLine);
   say(`run-task: report: merge-gate ${ctx.metrics.merge_gate || "NOT posted"} on ${ctx.prUrl}`);
   if (!m) stop(`gate-app.sh report posted nothing (exit ${r.code})`);
 }
 
+// labelLine (6d-1b; 6fix): gate-check's FAIL line for a dependency change that only lacks the customer's risky-approved label
+export const labelLine = (l) => /^[\s|]*FAIL {2}dependency change \([a-z._-]+ and maybe more\) needs the customer's risky-approved label/.test(l);
+// finish: the run's end once merge-gate is posted. Success: DONE. Only the customer's risky-approved label missing
+// (6d-1b): WAITING, exit 0, and the one command that re-checks after the label. Anything else: a failure at report.
+function finish(ctx, wsArg, id) {
+  if (ctx.metrics.merge_gate === "success") {
+    ctx.metrics.result = "pass";
+    return { code: 0, last: `run-task: DONE: ${ctx.prUrl} has merge-gate success. The customer merges it in their own repo (or the App merged it, if the customer chose automatic merging); the operator never merges customer work.` };
+  }
+  if (ctx.labelOnly) {
+    ctx.metrics.failed_step = "report";
+    return { code: 0, last: `run-task: WAITING: ${ctx.prUrl} is ready except the customer's risky-approved label (it changes dependencies). The customer reads the dependency list in the PR and, if it is fine, adds the label on GitHub; then run: bash scripts/run-task.sh --workspace ${wsArg} --task ${id} --report` };
+  }
+  ctx.step = "report";
+  return stop(`merge-gate is ${ctx.metrics.merge_gate || "not posted"} on ${ctx.prUrl}`);
+}
+// lastRun (6d-1b, --report): the newest metrics file of this task in the workspace checkout that names a PR and the
+// given head (runs/<id>/<time>.json, written by the runner itself)
+function lastRun(wsDir, id, head) {
+  const d = path.join(wsDir, "runs", id);
+  let names = [];
+  try { names = fs.readdirSync(d).filter((n) => /^[0-9]{8}T[0-9]{6}Z\.json$/.test(n)).sort().reverse(); } catch { return null; }
+  for (const n of names) {
+    let m = null;
+    try { const st = fs.lstatSync(path.join(d, n)); if (st.isFile() && st.size < 1 << 20) m = JSON.parse(fs.readFileSync(path.join(d, n), "utf8")); } catch { m = null; }
+    if (m && !metricsProblem(m) && m.task === id && m.head === head && Number.isSafeInteger(m.pr) && m.pr > 0) return m;
+  }
+  return null;
+}
 // ---------------------------------------------------------------- metrics (AC8; M1, M2)
 export function metricsProblem(m) {
   const iso = (v) => typeof v === "string" && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/.test(v);
@@ -1956,7 +2098,13 @@ async function main(argv) {
   if (!["windows", "posix"].includes(o.os) || !["0", "1"].includes(o.keySet) || !["0", "1"].includes(o.tokenSet) || typeof o.key !== "string" || typeof o.token !== "string" || !o.bash) stop("run this through scripts/run-task.sh", 2);
   if (cmd === "run") {
     for (const sig of Object.keys(SIGNAL_CODE)) process.on(sig, () => onSignal(sig));
-    return run(o, rest);
+    // task 6fix: rounds of one task, each a full run that resumes the task branch, until one ends without carry.next
+    let carry = { round: 0, spent: 0, findings: "" };
+    for (;;) {
+      const code = await run(o, rest, carry);
+      if (!carry.next) return code;
+      carry = carry.next;
+    }
   }
   if (cmd === "setup" && !rest.length) return setup(o);
   if (cmd === "list-scratch" && !rest.length) return listScratch(o);
