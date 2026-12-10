@@ -235,3 +235,9 @@ fails without it (checked by mutation: each fix reverted alone makes a test fail
   33/33, run-task-isolation 37/37, each file run alone. Lint is clean.
 - **Not done:** L7, L8; D1 registry facts (L4) and the Z2 (c) label check (Open items); `run-task.sh` usage width
   (cosmetic).
+
+### orchestrator, 2026-12-10 (gates round 2)
+
+- Security PASS, review APPROVE at 14dcaeb. Carried: M1/L4 as slice 6d-1b (before 6d-3); L7, L8 (hardening); L9
+  lockfile keys equal when lower-cased (case-insensitive hosts); fixture nit: refuse a globalconfig collision from
+  either the flag or the env (real npm 10.9.9 lets the env win for globalconfig).
