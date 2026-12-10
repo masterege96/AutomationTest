@@ -11,8 +11,9 @@
 # A statement is destructive when it has the word DROP or TRUNCATE; DELETE FROM; MERGE INTO; UPDATE and later SET
 # (INSERT ... ON CONFLICT DO UPDATE SET too; a foreign key's ON UPDATE/ON DELETE action in a plain CREATE or ALTER
 # TABLE doesn't count); ALTER and later
-# RENAME; ALTER and later TYPE (not the name of an ALTER TYPE statement); LO_UNLINK; or EXECUTE in a file that has a backslash or a U&'...' string
-# anywhere (escapes can spell a word). A "..." identifier counts as a word of its own ("c"type). GRANT,
+# RENAME; ALTER and later TYPE (not the name of an ALTER TYPE statement); LO_UNLINK, LO_TRUNCATE, LO_PUT or LOWRITE.
+# A file with a backslash or a U& string or name anywhere is "yes" without a scan: escapes can spell any word in a
+# string that DO, a function body or EXECUTE runs, or in a name. A "..." identifier counts as a word of its own ("c"type). GRANT,
 # REVOKE and ALTER DEFAULT PRIVILEGES statements with no ' and no $ are skipped (a privilege named TRUNCATE).
 # Not seen: SQL built from pieces at run time (EXECUTE 'DR' || 'OP ...'), SQL outside .sql files. The security and
 # code review steps read the whole diff. POSIX awk (gawk, mawk), byte-wise: run with LC_ALL=C.
@@ -23,10 +24,9 @@ function semi(ch)       { return ch == ";" ? " " : ch }
 function destructive(t,   B, E) {
   B = "(^|[^a-z0-9_$])"; E = "([^a-z0-9_$]|$)"
   if (index(t, "\047") == 0 && index(t, "$") == 0 && t ~ /^ ?(grant|revoke|alter default privileges)([^a-z0-9_$]|$)/) return 0
-  if (t ~ (B "(drop|truncate|lo_unlink)" E)) return 1
+  if (t ~ (B "(drop|truncate|lo_unlink|lo_truncate|lo_truncate64|lo_put|lowrite)" E)) return 1
   if (t ~ (B "delete from" E)) return 1
   if (t ~ (B "merge into" E)) return 1
-  if (esc && t ~ (B "execute" E)) return 1
   # a foreign key's ON UPDATE / ON DELETE action is not a data change, but only in a plain CREATE TABLE or ALTER TABLE
   # statement with no string or dollar quote (a function body could hide "... on" + "update cascade set ...")
   if (t ~ /^ ?(create|alter) table / && index(t, "\047") == 0 && index(t, "$") == 0)
@@ -41,8 +41,8 @@ function destructive(t,   B, E) {
   return 0
 }
 {
-  # any backslash, or a U&'...' / U&"..." string, anywhere in the file (a function body included): escapes can spell
-  # a word that EXECUTE then runs
+  # any backslash, or a U&'...' / U&"..." string or name, anywhere in the file: escapes can spell a word that DO, a
+  # function body or EXECUTE then runs, or a function's name
   if (index($0, "\\") || tolower($0) ~ /u&["\047]/) esc = 1
   line = $0; n = length(line); i = 1; inword = 0; out = ""
   while (i <= n) {
@@ -104,7 +104,7 @@ function destructive(t,   B, E) {
   text = text out " "
 }
 END {
-  if (unsure || q != "" || depth > 0) { print "yes"; exit }
+  if (unsure || esc || q != "" || depth > 0) { print "yes"; exit }
   text = tolower(text)
   gsub(/[[:space:]]+/, " ", text)
   ns = split(text, st, ";")

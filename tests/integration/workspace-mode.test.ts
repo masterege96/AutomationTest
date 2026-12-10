@@ -687,6 +687,11 @@ describe("AC4: gate-check in workspace mode", () => {
         [{ "db/m18.sql": "alter table t alter column \"a\"\"b\" type text;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
         [{ "db/m19.sql": "alter table t alter column U&\"c\" type text;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
         [{ "db/m20.sql": "select lo_unlink(oid) from pg_largeobject_metadata;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        // gate round 5: escapes in a DO body or a function body, other large-object writes
+        [{ "db/m21.sql": "do E'begin \\x64elete from cascade; end';\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m22.sql": "do U&'begin \\0064elete from cascade; end';\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m23.sql": "create function f() returns void language sql as E'\\x64elete from cascade';\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m24.sql": "select lo_truncate(lo_open(1, 131072), 0);\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
         [{ "README.md": "" }, "", "", "FAIL  destructive change (an emptied file) needs the customer's destructive-approved label"],
       ];
       for (const [files, events, labels, want] of cases) {
