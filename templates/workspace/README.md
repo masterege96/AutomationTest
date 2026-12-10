@@ -109,12 +109,34 @@ or a tier (`small`, `default`, `strong`); anything else (a dated model id, anoth
 a second Model or Size row) stops the run at `workspace`, before anything is cloned. `Size` is `small`, `normal`
 (the default) or `large`. Use `large` or `build=opus` for a hard change, `small` for a one-file fix.
 
+**Dependencies and tests (task 6d).** When the app has a `package.json`, the runner installs its dependencies itself,
+in a fresh container from its install image that gets no Claude token and reaches only `registry.npmjs.org` (through a
+second proxy on its own network); lifecycle scripts never run. Only plain version ranges from the npm registry are
+accepted (no git, URL, `file:`, `link:` or `npm:` specs). The build agent gets no `node_modules` and never runs npm: to
+add a dependency it edits `package.json`, and the runner writes `package-lock.json` (taking no version published in
+the last 7 days, `RUNNER_DEP_MIN_AGE_DAYS`) and installs again. Rows the brief can have:
+
+| Row | Meaning |
+|-----|---------|
+| `\| Dependencies \| vitest, @testing-library/dom \|` | the new direct dependencies the agent may add, exact npm names; without the row it may add none |
+| `\| Test \| npm test \|` | the test command: `npm test` (the default), `npm run <script>`, `npx vitest run`, `npx jest --ci` or `node --test`; nothing else |
+
+Allow `package.json` and `package-lock.json` in Allowed paths when the task may change dependencies (an app without a
+lockfile needs `package-lock.json` there for the runner to add one). After the build the runner runs the test command
+on the exact tree it commits, in a container with no network and no token, `node_modules` read-only; a failing test
+stops the run before the commit, prints the last lines of the output and keeps the full output in `test.log` in the
+scratch folder. A change to the dependencies is listed (added, removed, changed, with install-script and new-command
+flags) in the run's output and in the PR's Checks section, and it is a risky change: read the list and add your
+`risky-approved` label before you merge (the runner's merge-gate doesn't check that label yet).
+
 - **Once:** Docker Desktop 4.28 or newer (Windows; WSL2 on) or Docker Engine 26.0.0 or newer (Linux; 25.0.5+ and
   23.0.11+ on those lines); older ones let a container on the runner's internal network send DNS queries out, and the
   runner refuses them. In Docker Desktop's settings keep "Expose daemon on tcp://localhost:2375" off. Make a separate
   token for the runner with `claude setup-token` (not your own login), save it as `~/.gate-runner/claude-token` (or `RUNNER_CLAUDE_TOKEN_FILE`, an absolute path outside every git
   repo and cloud folder), then `bash scripts/run-task.sh setup`: it limits the file to you, builds the engine image
-  and the egress proxy (only `api.anthropic.com` is reachable from the containers) and records the image id.
+  and the egress proxy (only `api.anthropic.com` is reachable from the containers), the install image and the registry
+  proxy (only `registry.npmjs.org`), and records the image ids. Run `setup` again after a framework update; a run
+  whose recorded images or proxy filters are older than the framework's stops at preflight and says so.
 - **A failed run** prints one last line, `run-task: <step>: <why>`, leaves the PR open and keeps its scratch folder
   (customer code) for you to look at: `bash scripts/run-task.sh --list-scratch` lists them; delete each when done. Run
   the same command again to resume from the task branch on GitHub. Ctrl+C (or closing the window) stops a run the

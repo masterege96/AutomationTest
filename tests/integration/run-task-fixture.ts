@@ -16,6 +16,7 @@
 // symlink {path: target}, fifo [path], hardlink {new: existing}, rm [path], sleep <s>, cost <number or raw JSON text>,
 // result <text>, stdout <raw>, exit <code>, exec [argv] (a host command, to move things under the runner's feet). Marker values stand in for every secret (CLAUDE_TOKEN).
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -39,13 +40,14 @@ if (a0 === "version") { if (mode === "down") { process.stderr.write("Cannot conn
 if (a0 === "ps") { try { process.stdout.write(fs.readFileSync(path.join(D, "ps.txt"), "utf8")); } catch {} process.exit(0); }
 if (a0 === "image" && a1 === "inspect") { const n = argv[argv.length - 1]; out(n.startsWith("sha256:") ? n : process.env.GATE_TEST_IMAGE); process.exit(0); }
 if (a0 === "network" && a1 === "inspect") {
-  if (argv[2] !== "--format" && !fs.existsSync(path.join(D, "net"))) process.exit(1); // setup: not made yet
-  out(mode === "network-open" ? "false" : "true"); process.exit(0);
+  const name = argv[argv.length - 1];
+  if (argv[2] !== "--format" && !fs.existsSync(path.join(D, "net-" + name))) process.exit(1); // setup: not made yet
+  out(mode === "network-open" || (mode === "npm-network-open" && name === "gate-runner-npm-net") ? "false" : "true"); process.exit(0);
 }
-if (a0 === "network" && a1 === "create") { fs.writeFileSync(path.join(D, "net"), ""); process.exit(0); }
-if (a0 === "container" && a1 === "inspect" && argv[2] === "--format") { out(mode === "proxy-down" ? "false" : "true"); process.exit(0); }
+if (a0 === "network" && a1 === "create") { fs.writeFileSync(path.join(D, "net-" + argv[argv.length - 1]), ""); process.exit(0); }
+if (a0 === "container" && a1 === "inspect" && argv[2] === "--format") { const name = argv[argv.length - 1]; out(mode === "proxy-down" || (mode === "npm-proxy-down" && name === "gate-runner-npm-egress") ? "false" : "true"); process.exit(0); }
 const parse = (av) => {
-  const c = { mounts: [], env: [], capDrop: [], secOpt: [], net: "", ro: false, priv: false, user: "", image: "" };
+  const c = { mounts: [], env: [], capDrop: [], secOpt: [], net: "", ro: false, priv: false, user: "", image: "", cmd: [] };
   for (let i = 1; i < av.length; i++) {
     const x = av[i];
     if (x === "--mount") { const o = Object.fromEntries(av[++i].split(",").map((kv) => { const j = kv.indexOf("="); return j < 0 ? [kv, true] : [kv.slice(0, j), kv.slice(j + 1)]; }));
@@ -57,7 +59,7 @@ const parse = (av) => {
     else if (x === "--privileged") c.priv = true;
     else if (x === "--user") c.user = av[++i];
     else if (x === "--security-opt") c.secOpt.push(av[++i]);
-    else if (/^sha256:/.test(x) && !c.image) c.image = x;
+    else if (/^sha256:/.test(x) && !c.image) { c.image = x; c.cmd = av.slice(i + 1); break; }
   }
   return c;
 };
@@ -72,6 +74,10 @@ if (a0 === "container" && a1 === "inspect") {
   if (mode === "extra-mount") c.mounts.push({ Type: "bind", Source: process.env.HOME, Destination: "/host", RW: true });
   if (mode === "swap-mount") c.mounts.find((m) => m.Destination === "/work").Source = process.env.HOME; // same count, another source
   if (mode === "inspect-env") c.env.push("GH_TOKEN=ghs_x");
+  const kind = c.mounts.some((m) => m.Destination === "/install") ? "install" : c.mounts.some((m) => m.Destination === "/work/node_modules") ? "test" : "engine";
+  if (mode === "tool-extra-mount" && kind !== "engine") c.mounts.push({ Type: "bind", Source: process.env.HOME, Destination: "/host", RW: true });
+  if (mode === "tool-net" && kind === "test") c.net = "bridge";
+  if (mode === "tool-token" && kind !== "engine") c.mounts.push({ Type: "bind", Source: "/x", Destination: "/run/secrets/claude", RW: false });
   const hc = { Privileged: c.priv, NetworkMode: c.net, ReadonlyRootfs: c.ro, CapDrop: c.capDrop, CapAdd: null, Devices: [], SecurityOpt: c.secOpt, PidMode: "", IpcMode: "private", UsernsMode: "" };
   let user = c.user, image = c.image;
   if (mode === "inspect-user") user = "0:0";
@@ -87,6 +93,16 @@ if (a0 === "start") {
   const id = argv[2];
   const c = parse(JSON.parse(fs.readFileSync(path.join(D, id + ".json"), "utf8")));
   const src = (d) => (c.mounts.find((m) => m.Destination === d) || {}).Source;
+  const tool = src("/install") ? process.env.GATE_TEST_NPM : src("/work/node_modules") ? process.env.GATE_TEST_TESTER : "";
+  if (tool) {
+    const tenv = { PATH: process.env.PATH, GATE_TEST_LOG: process.env.GATE_TEST_LOG, GATE_TEST_PLAN: process.env.GATE_TEST_PLAN || "{}", GATE_TEST_REGISTRY: process.env.GATE_TEST_REGISTRY || "",
+      GATE_TEST_DOCKER_DIR: D, INSTALL: src("/install") || "", WORK: src("/work") || "", NM: src("/work/node_modules") || "", ARGV: JSON.stringify(c.cmd), CENV: JSON.stringify(c.env), NET: c.net,
+      MOUNTS: JSON.stringify(c.mounts.map((m) => m.Destination + (m.RW ? ":rw" : ":ro"))) };
+    const ch = cp.spawn(process.execPath, [tool], { env: tenv, stdio: ["ignore", "inherit", "inherit"] });
+    fs.writeFileSync(path.join(D, id + ".pid"), String(ch.pid));
+    ch.on("close", (code, sig) => process.exit(sig ? 137 : code));
+    return;
+  }
   const env = { PATH: process.env.PATH, GATE_TEST_LOG: process.env.GATE_TEST_LOG, GATE_TEST_PLAN: process.env.GATE_TEST_PLAN || "{}",
     WORK: src("/work"), WORK_RW: String((c.mounts.find((m) => m.Destination === "/work") || {}).RW), IN: src("/in"), SECRET: src("/run/secrets/claude"),
     ENGINE_ENV: JSON.stringify(c.env) };
@@ -125,6 +141,106 @@ process.stdout.write('{"type":"result","subtype":"success","is_error":false,"tot
 process.exit(p.exit ?? 0);
 `;
 
+// FAKE_NPM: npm in the install container, against the fake registry (GATE_TEST_REGISTRY, JSON:
+// { name: { version: { time, deps, scripts, bin, license, deprecated, files, symlinks, fifo, hardlink, setuid, bigMB } } }).
+// `install --package-lock-only` resolves (old lockfile pins kept, --before honoured) and writes a v3 lockfile; `ci`
+// writes node_modules from the lockfile. Lifecycle scripts "run" (a marker PWNED in the docker dir) unless all three
+// switches are on: --ignore-scripts, NPM_CONFIG_IGNORE_SCRIPTS=true and ignore-scripts=true in --userconfig.
+// GATE_TEST_PLAN.npm: { exit, stderr, lock (raw text written as the lockfile), rewriteLock, extra (a file next to
+// node_modules), sleep }.
+export const FAKE_NPM = String.raw`
+const fs = require("fs"), path = require("path"), cp = require("child_process"), crypto = require("crypto");
+const I = process.env.INSTALL, argv = JSON.parse(process.env.ARGV), env = JSON.parse(process.env.CENV);
+const plan = (JSON.parse(process.env.GATE_TEST_PLAN || "{}").npm) || {};
+let reg = {}; try { reg = JSON.parse(fs.readFileSync(process.env.GATE_TEST_REGISTRY, "utf8")); } catch {}
+const ui = argv.indexOf("--userconfig");
+let rc = ""; try { rc = fs.readFileSync(path.join(I, path.basename(argv[ui + 1])), "utf8"); } catch {}
+const ignore = argv.includes("--ignore-scripts") && env.includes("NPM_CONFIG_IGNORE_SCRIPTS=true") && /^ignore-scripts=true$/m.test(rc);
+fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify({ npm: argv, env, net: process.env.NET, mounts: JSON.parse(process.env.MOUNTS), ignore, files: fs.readdirSync(I).sort() }) + "\n");
+if (plan.sleep) cp.execFileSync("sleep", [String(plan.sleep)]);
+if (plan.exit) { process.stderr.write(plan.stderr || "npm ERR! fake failure\n"); process.exit(plan.exit); }
+const num = (v) => v.split(/[-+]/)[0].split(".").map(Number);
+const cmp = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
+const sat = (v, r) => {
+  if (r === "*" || r === "x") return true;
+  const m = /^([\^~]?)([0-9.]+)$/.exec(r); if (!m) return false;
+  const [a, b, c] = num(v), [x, y, z] = num(m[2]);
+  if (m[1] === "") return cmp(v, m[2]) === 0;
+  if (cmp(v, m[2]) < 0) return false;
+  return m[1] === "^" ? a === x : a === x && b === y;
+};
+const pkg = JSON.parse(fs.readFileSync(path.join(I, "package.json"), "utf8"));
+if (argv[1] === "install") {
+  if (plan.lock !== undefined) { fs.writeFileSync(path.join(I, "package-lock.json"), plan.lock); process.exit(0); }
+  const before = (argv.find((a) => a.startsWith("--before=")) || "").slice(9);
+  let old = {}; try { old = JSON.parse(fs.readFileSync(path.join(I, "package-lock.json"), "utf8")).packages || {}; } catch {}
+  const out = { "": { name: pkg.name, version: pkg.version, dependencies: pkg.dependencies, devDependencies: pkg.devDependencies } };
+  const want = [...Object.entries(pkg.dependencies || {}).map(([n, r]) => [n, r, false]), ...Object.entries(pkg.devDependencies || {}).map(([n, r]) => [n, r, true])];
+  while (want.length) {
+    const [n, r, dev] = want.shift(); const k = "node_modules/" + n;
+    if (out[k]) continue;
+    let v;
+    if (old[k] && sat(old[k].version, r)) v = old[k].version;
+    else v = Object.keys(reg[n] || {}).filter((x) => sat(x, r) && (!before || reg[n][x].time <= before)).sort(cmp).pop();
+    if (!v) { process.stderr.write("npm ERR! notarget No matching version found for " + n + "@" + r + "\n"); process.exit(1); }
+    const m = reg[n][v];
+    const e = { version: v, resolved: "https://registry.npmjs.org/" + n + "/-/" + n.replace(/^@[^/]+\//, "") + "-" + v + ".tgz", integrity: "sha512-" + crypto.createHash("sha512").update(n + v).digest("base64") };
+    if (dev) e.dev = true;
+    if (m.license) e.license = m.license;
+    if (m.deps) e.dependencies = m.deps;
+    if (m.bin) e.bin = m.bin;
+    if (m.scripts && (m.scripts.install || m.scripts.postinstall || m.scripts.preinstall)) e.hasInstallScript = true;
+    if (m.deprecated) e.deprecated = m.deprecated;
+    out[k] = e;
+    for (const [dn, dr] of Object.entries(m.deps || {})) want.push([dn, dr, dev]);
+  }
+  fs.writeFileSync(path.join(I, "package-lock.json"), JSON.stringify({ name: pkg.name, version: pkg.version, lockfileVersion: 3, requires: true, packages: out }, null, 2) + "\n");
+  process.exit(0);
+}
+if (argv[1] === "ci") {
+  const lock = JSON.parse(fs.readFileSync(path.join(I, "package-lock.json"), "utf8"));
+  const binDir = path.join(I, "node_modules", ".bin");
+  for (const [k, e] of Object.entries(lock.packages)) {
+    if (!k) continue;
+    const n = k.split("node_modules/").pop(), m = (reg[n] || {})[e.version] || {};
+    const d = path.join(I, ...k.split("/"));
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "package.json"), JSON.stringify({ name: n, version: e.version }));
+    for (const [f, t] of Object.entries(m.files || {})) { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), t); }
+    for (const [f, t] of Object.entries(m.symlinks || {})) fs.symlinkSync(t, path.join(d, f));
+    for (const f of m.fifo || []) cp.execFileSync("mkfifo", [path.join(d, f)]);
+    for (const [f, t] of Object.entries(m.hardlink || {})) fs.linkSync(path.join(d, t), path.join(d, f));
+    for (const f of m.setuid || []) fs.chmodSync(path.join(d, f), 0o4755);
+    if (m.bigMB) fs.writeFileSync(path.join(d, "big.bin"), Buffer.alloc(m.bigMB << 20));
+    for (const [b, t] of Object.entries(e.bin || {})) { fs.mkdirSync(binDir, { recursive: true }); fs.symlinkSync(path.relative(binDir, path.join(d, t)), path.join(binDir, b)); }
+    if (!ignore && m.scripts && (m.scripts.postinstall || m.scripts.install)) fs.writeFileSync(path.join(process.env.GATE_TEST_DOCKER_DIR, "PWNED"), n);
+  }
+  if (!ignore && pkg.scripts && pkg.scripts.prepare) fs.writeFileSync(path.join(process.env.GATE_TEST_DOCKER_DIR, "PWNED"), "root prepare");
+  if (plan.rewriteLock) fs.appendFileSync(path.join(I, "package-lock.json"), " ");
+  if (plan.extra) fs.writeFileSync(path.join(I, plan.extra), "x");
+  process.exit(0);
+}
+process.stderr.write("fake npm: unknown " + argv.join(" ") + "\n"); process.exit(3);
+`;
+// FAKE_TESTER: the test container. Logs its argv, env, mounts, network and what node_modules holds; then
+// GATE_TEST_PLAN.test: { stdout (text), stdoutFile (raw bytes from a file), exit, sleep, write {path: text}, bigMB }.
+export const FAKE_TESTER = String.raw`
+const fs = require("fs"), path = require("path"), cp = require("child_process");
+const W = process.env.WORK, NM = process.env.NM;
+const plan = (JSON.parse(process.env.GATE_TEST_PLAN || "{}").test) || {};
+let nm = []; try { nm = fs.readdirSync(NM).sort(); } catch {}
+let tree = []; const walk = (d, r) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name === "node_modules") continue; const p = r ? r + "/" + e.name : e.name; if (e.isDirectory()) walk(path.join(d, e.name), p); else tree.push(p + "=" + fs.readFileSync(path.join(d, e.name), "utf8").length); } };
+walk(W, "");
+fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify({ test: JSON.parse(process.env.ARGV), env: JSON.parse(process.env.CENV), net: process.env.NET, mounts: JSON.parse(process.env.MOUNTS), nm, tree: tree.sort(), nmSrc: NM }) + "\n");
+for (const [r, t] of Object.entries(plan.write || {})) { fs.mkdirSync(path.dirname(path.join(W, r)), { recursive: true }); fs.writeFileSync(path.join(W, r), t); }
+if (plan.bigMB) fs.writeFileSync(path.join(W, "big.bin"), Buffer.alloc(plan.bigMB << 20));
+const outBuf = Buffer.concat([plan.stdoutFile ? fs.readFileSync(plan.stdoutFile) : Buffer.alloc(0), Buffer.from(plan.stdout ?? "Tests: 1 passed\n")]);
+process.stdout.write(outBuf, () => {
+  if (plan.sleep) cp.execFileSync("sleep", [String(plan.sleep)]);
+  process.exit(plan.exit ?? 0);
+});
+`;
+
 const FAKE_GITLEAKS = `#!/usr/bin/env bash
 printf '{"gitleaks": true}\\n' >> "$GATE_TEST_LOG"
 exit "\${GATE_TEST_GITLEAKS:-0}"
@@ -159,18 +275,29 @@ ${o.allowed ?? "src/**\ndocs/notes.md   # a note"}
 \`\`\`
 `;
 
-export interface Rx extends Fx { remote: string; bare: string; wsBare: string; runnerDir: string; tokenFile: string; dockerDir: string; engine: string }
+export interface Rx extends Fx { remote: string; bare: string; wsBare: string; runnerDir: string; tokenFile: string; dockerDir: string; engine: string; npm: string; tester: string; registry: string }
+export const INSTALL_IMAGE = "sha256:" + "d".repeat(64);
+const fileHash = (p: string) => createHash("sha256").update(readFileSync(join(ROOT, "scripts", "lib", "engine", p))).digest("hex");
+export const RECORD = () => ({ image: IMAGE, network: "gate-runner-net", proxy: "gate-runner-egress", installImage: INSTALL_IMAGE, npmNetwork: "gate-runner-npm-net", npmProxy: "gate-runner-npm-egress",
+  filters: { egress: fileHash("egress/filter"), npm: fileHash("npm-egress/filter") } });
+// a fake registry entry: a version published `days` ago
+export const pub = (days: number, o: Record<string, unknown> = {}) => ({ time: new Date(Date.now() - days * 86400_000).toISOString(), license: "MIT", ...o });
+export const REGISTRY_DEFAULT = {
+  vitest: { "2.1.0": pub(60, { deps: { tinyspy: "^1.0.0" }, bin: { vitest: "cli.js" }, files: { "cli.js": "cli" } }) },
+  tinyspy: { "1.0.0": pub(90, { files: { "index.js": "spy" } }) },
+  leftpad: { "1.0.0": pub(400, { files: { "index.js": "pad" } }), "1.0.1": pub(40, { files: { "index.js": "pad2" } }) },
+};
 export function ready(over: (s: State) => void = () => {}): State {
   const s = freshState();
   s.repos[REPO].protection = goodProtection();
   over(s);
   return s;
 }
-export interface RxOpts { brief?: string; deny?: string; appFiles?: Record<string, string>; token?: string | null; mode?: number; record?: Record<string, unknown> | null }
+export interface RxOpts { brief?: string; deny?: string; appFiles?: Record<string, string>; token?: string | null; mode?: number; record?: Record<string, unknown> | null; registry?: Record<string, unknown> }
 export function rxSetup(state: State = ready(), o: RxOpts = {}): Rx {
   const fx = setup(state);
   // the framework: the runner and what it runs from the framework checkout
-  const files = ["run-task.sh", "gate-check.sh", "leak-check.mjs", "lib/runner.mjs", "lib/scan.mjs", "lib/workspace.sh", "template/checks.txt", "template/gitleaks.toml"];
+  const files = ["run-task.sh", "gate-check.sh", "leak-check.mjs", "lib/runner.mjs", "lib/deps.mjs", "lib/scan.mjs", "lib/workspace.sh", "template/checks.txt", "template/gitleaks.toml"];
   for (const d of readdirSync(join(ROOT, "scripts", "lib", "engine"), { recursive: true }) as string[]) files.push(`lib/engine/${d}`);
   for (const f of files) {
     const src = join(ROOT, "scripts", f);
@@ -209,7 +336,7 @@ export function rxSetup(state: State = ready(), o: RxOpts = {}): Rx {
   const runnerDir = join(fx.home, ".gate-runner"), tokenFile = join(runnerDir, "claude-token");
   mkdirSync(runnerDir, { mode: 0o700 });
   if (o.token !== null) { writeFileSync(tokenFile, `${o.token ?? CLAUDE_TOKEN}\n`); chmodSync(tokenFile, o.mode ?? 0o600); }
-  if (o.record !== null) writeFileSync(join(runnerDir, "engine.json"), JSON.stringify(o.record ?? { image: IMAGE, network: "gate-runner-net", proxy: "gate-runner-egress" }));
+  if (o.record !== null) writeFileSync(join(runnerDir, "engine.json"), JSON.stringify(o.record ?? RECORD()));
   // fakes on PATH
   const dockerDir = join(fx.tmp, "docker");
   mkdirSync(dockerDir);
@@ -219,12 +346,17 @@ export function rxSetup(state: State = ready(), o: RxOpts = {}): Rx {
   exe(join(fx.bin, "git"), fakeGit(realGit));
   const engine = join(fx.tmp, "engine.js");
   writeFileSync(engine, FAKE_ENGINE);
-  return { ...fx, remote, bare, wsBare, runnerDir, tokenFile, dockerDir, engine };
+  const npm = join(fx.tmp, "npm.js"), tester = join(fx.tmp, "tester.js"), registry = join(fx.tmp, "registry.json");
+  writeFileSync(npm, FAKE_NPM);
+  writeFileSync(tester, FAKE_TESTER);
+  writeFileSync(registry, JSON.stringify(o.registry ?? REGISTRY_DEFAULT));
+  return { ...fx, remote, bare, wsBare, runnerDir, tokenFile, dockerDir, engine, npm, tester, registry };
 }
 export type Plan = Record<string, Record<string, unknown>>;
 export function runTask(rx: Rx, extra: Record<string, string | undefined> = {}, plan: Plan = {}, args?: string[], wrap?: (cmd: string[]) => string[]): Promise<Run> {
   return run(rx, "run-task.sh", args ?? ["--workspace", rx.ws, "--task", "3"], {
-    GATE_TEST_DOCKER_DIR: rx.dockerDir, GATE_TEST_ENGINE: rx.engine, GATE_TEST_IMAGE: IMAGE, GATE_TEST_PLAN: JSON.stringify(plan), ...extra,
+    GATE_TEST_DOCKER_DIR: rx.dockerDir, GATE_TEST_ENGINE: rx.engine, GATE_TEST_IMAGE: IMAGE, GATE_TEST_PLAN: JSON.stringify(plan),
+    GATE_TEST_NPM: rx.npm, GATE_TEST_TESTER: rx.tester, GATE_TEST_REGISTRY: rx.registry, ...extra,
   }, wrap, 180_000);
 }
 // killWhen: a wrap for runTask that sends <signal> to the runner (run-task.sh execs node) once the log holds <text>;
@@ -237,6 +369,8 @@ export const killWhen = (log: string, text: string, signal = "TERM", o: { group?
   "kill-when", log, text, signal, o.group ? "1" : "0", String(o.again ?? 0), ...cmd];
 export const dockerCalls = (r: Run) => r.calls.filter((c) => (c as { docker?: string[] }).docker).map((c) => (c as { docker: string[] }).docker);
 export const engineCalls = (r: Run) => r.calls.filter((c) => (c as { engine?: string }).engine) as unknown as { engine: string; workRw: string; secretOk: boolean; env: string[] }[];
+export const npmCalls = (r: Run) => r.calls.filter((c) => (c as { npm?: string[] }).npm) as unknown as { npm: string[]; env: string[]; net: string; mounts: string[]; ignore: boolean; files: string[] }[];
+export const testCalls = (r: Run) => r.calls.filter((c) => (c as { test?: string[] }).test) as unknown as { test: string[]; env: string[]; net: string; mounts: string[]; nm: string[]; tree: string[]; nmSrc: string }[];
 export const gitCalls = (r: Run) => r.calls.filter((c) => (c as { git?: string[] }).git) as unknown as { git: string[]; tokEnv: boolean; nosys: string | null }[];
 export const remoteBranch = (rx: Rx) => spawnSync("git", ["--git-dir", rx.bare, "rev-parse", "-q", "--verify", `refs/heads/${BRANCH}`], { encoding: "utf8" }).stdout.trim();
 export const lastLine = (r: Run) => r.stderr.trim().split("\n").pop() ?? "";

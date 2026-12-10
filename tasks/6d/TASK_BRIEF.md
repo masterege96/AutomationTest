@@ -87,3 +87,71 @@ No. Rollback: revert the PR.
 - The person chose to rebuild the to-do app (decision card). The runner can't install dependencies or run tests yet,
   so slice 6d-1 adds those steps first. Threat model `specs/6d/threat-model.md` written; Z1-Z3 recommended options
   taken as defaults. Next: the build.
+
+### devops-cicd + qa-test (builder), 2026-12-10
+
+- **Built (slice 6d-1, AC1-AC5):** the new module `scripts/lib/deps.mjs` holds the node-side checks: N2 package.json and
+  lockfile validation, N9 tool-named bins, Z2 new direct names, the D1 list, the V1 test-command allow-list and the
+  Q2/Q3 `node_modules` walk. In `runner.mjs`:
+  - **install step** before build when the app has a `package.json`. A fresh folder holds only the two files and a
+    runner-written npmrc. npm runs in the install image with no token, one `/install` mount and `--ignore-scripts`
+    plus `NPM_CONFIG_IGNORE_SCRIPTS=true` plus `ignore-scripts=true` in the npmrc. It runs on the internal
+    `gate-runner-npm-net`, whose proxy `gate-runner-npm-egress` passes only `^registry\.npmjs\.org$`. Limits are the
+    engine's. A missing lockfile is resolved with `--package-lock-only --before <now-7d>`. N7 (lock and package.json
+    unchanged by the install, nothing else written) and Q2/Q3 are checked after the install.
+  - **install again after import** when the agent changed `package.json`. Z2 is checked first. The lockfile is always
+    the runner's (an agent edit to `package-lock.json` FAILs at import). The first install is discarded (Q5). The
+    runner's lockfile joins the commit and must be in Allowed paths. A `.npmrc`/`.yarnrc*`/`.pnpmfile.cjs`/shrinkwrap
+    change needs an exact Allowed paths line (N3).
+  - **test step** (new step between import and commit). It runs on the exact tree that is committed (X5: tree written
+    first, `commit-tree` of that tree, package files re-checked against the install). The test command maps to a fixed
+    argv, default `npm test`. The container has `--network none` and no token, `/work` (an exported copy) rw and the
+    install's `node_modules` ro. Limits: pids 256, 2g memory and swap, ulimits, `RUNNER_TEST_TIMEOUT`, and a size
+    watchdog on the copy. Output goes to `test.log` (0600, cut at 5 MB with a marker). On failure the last 30 lines are
+    printed, redacted, escaped, cut at 300 chars and prefixed. Pass is decided by the exit code only. The copy is
+    deleted after the run. With no `package.json` the step prints `test: SKIPPED (no package.json)`.
+  - **D1/D2:** the added, removed and changed list (flagged first, then direct, then transitive with parent; license,
+    install script, new bins, deprecated; scripts/overrides/engines changes) appears in the step output and in
+    `deps.txt`. The PR body gets a `## Checks` section. The DONE line and the report summary name the risky-approved
+    label. Metrics schema 3 adds `tests`, `test_exit`, `deps_added/removed/changed`, `install_script_pkgs` and
+    `lockfile_sha256`, and never names a package.
+  - **O1:** the token's base64 and hex forms are added to the redaction list.
+  - **Brief rows:** `| Dependencies | a, @s/b |` and `| Test | ... |`, both strict. A bad Test row exits 2.
+  - **AC5:** `setup` builds `scripts/lib/engine/install/` (same pinned node base, no Claude CLI, no yarn, scripts off)
+    and `npm-egress/`, creates the second internal network and proxy, and records `installImage`, `npmNetwork`,
+    `npmProxy` and the sha256 of both proxy filter files in `engine.json`. Preflight checks the install image id, that
+    the npm network is internal, that the npm proxy is running, and that both filters match the framework. An old
+    `engine.json` gets "run setup".
+  - New settings, also allowed by `run-task.sh`: `RUNNER_INSTALL_TIMEOUT`, `RUNNER_TEST_TIMEOUT`,
+    `RUNNER_DEP_MIN_AGE_DAYS`, `RUNNER_MODULES_MAX_MB`, `RUNNER_TEST_MAX_MB`.
+  - The workspace README documents all of the above.
+- **Tests:**
+  - New `tests/integration/run-task-deps.test.ts` with 27 tests: 18 end to end and 9 pure, covering rows N1, N2 (each
+    spec form and each lockfile form), N3, N5, N6, N7, N9, Q1, Q2, Q3 (each case), Q4, Q5, X1-X5, O1-O3, V1, V3, D1-D3,
+    Z1, Z2, AC5 and section 9.
+  - The fixture gained a fake npm against a JSON fake registry (resolve with `--before` and pins; `ci` with symlinks,
+    FIFOs, hard links, setuid and size; scripts "run" unless all three switches are on) and a fake test runner. The fake
+    docker now routes `/install` and `/work/node_modules` containers to them and makes per-name networks.
+  - Results, each file run alone: run-task-deps 27/27, run-task 33/33, run-task-isolation 37/37. Lint is clean.
+- **Deviations:**
+  - D1's registry facts (publish date, package creation date, fetched by the runner from the registry) are **not
+    built**. Z3 is enforced only at resolution (`--before`); the age is not re-checked in D1.
+  - The merge-gate side of Z2 (c) is **not built**. Workspace-mode gate-check reads no labels, and report runs before
+    the person can label, so it needs a re-report or a label-triggered check. That is a follow-up (6d-2 or its own
+    slice). For now the runner prints the requirement in the PR's Checks, the step line, the DONE line and the report
+    summary.
+  - Z3's per-brief override is a setting (`RUNNER_DEP_MIN_AGE_DAYS`), not a brief row.
+  - The `npx` forms use `--no` (npm 7+) plus `NPM_CONFIG_YES=false` and `NPM_CONFIG_OFFLINE=true`.
+  - X6 (identical argv for `--os windows` and `posix`) has no test.
+  - A lockfile that is not v3 FAILs (npm 9+ writes v3).
+- **Live-only checks (AC6, the person, on runner-test):**
+  - After `setup`, `docker network inspect gate-runner-npm-net` shows Internal true.
+  - In an install container `curl https://github.com` and `https://api.anthropic.com` fail and `npm ci` works. In the
+    build container `curl https://registry.npmjs.org` fails (N4).
+  - The real npm honours `--userconfig`/`--globalconfig` and the proxy from the npmrc, and `npm config ls` shows the
+    runner's values (N3).
+  - In a test, `fetch('https://example.com')` fails (X1) and a fork bomb is capped and the run FAILs (X3).
+  - On Windows (Docker Desktop) the nested read-only bind `/work/node_modules` works and npm's `.bin` symlinks written
+    through the bind mount read back as relative links in the host-side walk. If they don't, Q3 FAILs closed and the
+    walk needs a Windows rule.
+  - A real task that adds a dev dependency and a test passes end to end (AC6).

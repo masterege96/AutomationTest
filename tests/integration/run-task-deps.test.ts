@@ -1,0 +1,490 @@
+// Task 6d, slice 6d-1: the install and test steps of scripts/run-task.sh (AC1-AC5) and the rows of
+// specs/6d/threat-model.md: N (supply chain), Q (the install container), X (the test container), O (test output),
+// V (the test command), D (the dependency list), Z2 (Dependencies row, risky label) and AC5 (setup, preflight). Each
+// `it` starts with its rows. No Docker, npm or network: the fake docker runs a fake npm against a fake registry (a
+// JSON file) for install containers and a fake test runner for the test container (run-task-fixture.ts). Rows only a
+// real Docker and registry can show (N4 reach, X1 fetch, X3 fork bomb) are the person's live check (AC6).
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, chmodSync, linkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { REPO } from "./gate-app-fixture";
+import {
+  BRANCH, BRIEF, CLAUDE_TOKEN, dockerCalls, INSTALL_IMAGE, lastLine, metrics, npmCalls, pub, RECORD, ready, REGISTRY_DEFAULT, remoteBranch, runTask, rxSetup, scratchDirs, testCalls,
+  type Plan, type Rx, type RxOpts,
+} from "./run-task-fixture";
+import { checkMounts, metricsProblem, parseBrief, redact } from "../../scripts/lib/runner.mjs";
+import {
+  binProblem, depChanges, lockProblem, newDirectProblem, packageProblem, rangeOk, tarballUrl, testArgv, walkModules,
+} from "../../scripts/lib/deps.mjs";
+
+const TIMEOUT = 180_000;
+const creates = (r: { calls: unknown[] }) => dockerCalls(r as never).filter((d) => d[0] === "create");
+const valuesAfter = (argv: string[], flag: string) => argv.flatMap((a, i) => (a === flag ? [argv[i + 1]] : []));
+const integrity = (s: string) => `sha512-${createHash("sha512").update(s).digest("base64")}`;
+// lockFor: a valid v3 lockfile for a package.json and [name, version, extra] entries
+const lockFor = (pkg: Record<string, unknown>, entries: [string, string, Record<string, unknown>?][]) => JSON.stringify({
+  name: pkg.name, version: pkg.version, lockfileVersion: 3, requires: true,
+  packages: Object.fromEntries([["", { name: pkg.name, version: pkg.version, dependencies: pkg.dependencies, devDependencies: pkg.devDependencies }],
+    ...entries.map(([n, v, x]) => [`node_modules/${n}`, { version: v, resolved: tarballUrl(n, v), integrity: integrity(n + v), license: "MIT", ...(x ?? {}) }])]),
+}, null, 2);
+const PKG = { name: "erp", version: "1.0.0", scripts: { test: "vitest run" }, dependencies: { leftpad: "^1.0.0" } };
+const APP = { "README.md": "# erp\n", "src/app.ts": "export const app = 1;\n", "package.json": `${JSON.stringify(PKG, null, 2)}\n`, "package-lock.json": `${lockFor(PKG, [["leftpad", "1.0.0"]])}\n` };
+const NEW_PKG = { ...PKG, devDependencies: { vitest: "^2.1.0" } };
+const ADD_VITEST: Plan = { build: { write: { "package.json": `${JSON.stringify(NEW_PKG, null, 2)}\n`, "src/app.test.ts": "test\n" } } };
+const ALLOWED = "src/**\npackage.json\npackage-lock.json";
+const DEPS_BRIEF = (rows = "| Dependencies | vitest |", allowed = ALLOWED) => BRIEF({ allowed }).replace("| Owner role |", `${rows}\n| Owner role |`);
+const app = (o: RxOpts = {}) => rxSetup(ready(), { appFiles: APP, brief: DEPS_BRIEF(), ...o });
+const blob = (rx: Rx, p: string) => spawnSync("git", ["--git-dir", rx.bare, "show", `refs/heads/${BRANCH}:${p}`], { encoding: "utf8" }).stdout;
+const pushed = (rx: Rx) => remoteBranch(rx) !== "";
+
+describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEOUT }, () => {
+  it("AC1-AC4, Z1, N1, N3, N4, N6, N7, Q1, X1-X5, V3, D1, D2, Z2: the agent adds a dev dependency; install before and after build in token-less registry-only containers; tests on the committed tree without network; dependency list in the step output, the PR's Checks and the DONE line; counts in metrics", async () => {
+    const rx = app();
+    const r = await runTask(rx, {}, { ...ADD_VITEST, test: { write: { "src/app.ts": "changed by a test\n" } } });
+    expect(r.code, r.out).toBe(0);
+    const npm = npmCalls(r);
+    // AC1: ci before build (the app's lockfile), then the runner resolves the agent's package.json (pins kept,
+    // --before 7 days ago) and installs again from a fresh folder
+    expect(npm.map((n) => n.npm.slice(0, 3))).toEqual([["npm", "ci", "--ignore-scripts"], ["npm", "install", "--package-lock-only"], ["npm", "ci", "--ignore-scripts"]]);
+    const before = npm[1].npm.find((a) => a.startsWith("--before="))!.slice(9);
+    expect(Math.abs(Date.parse(before) - (Date.now() - 7 * 86400_000))).toBeLessThan(10 * 60_000);
+    for (const n of npm) {
+      // N1: scripts off three ways; N3: only the two files and the runner's npmrc; Q1, N4: one mount, registry network
+      expect(n.ignore).toBe(true);
+      expect(n.npm).toEqual(expect.arrayContaining(["--ignore-scripts", "--no-audit", "--no-fund", "--userconfig", "/install/runner.npmrc", "--globalconfig", "/install/runner.npmrc"]));
+      expect(n.files.filter((f) => f !== "package-lock.json")).toEqual(["package.json", "runner.npmrc"]);
+      expect(n.mounts).toEqual(["/install:rw"]);
+      expect(n.net).toBe("gate-runner-npm-net");
+      expect(n.env.map((e) => e.split("=")[0]).sort()).toEqual(["HOME", "HTTPS_PROXY", "HTTP_PROXY", "NPM_CONFIG_AUDIT", "NPM_CONFIG_CACHE", "NPM_CONFIG_FUND", "NPM_CONFIG_GLOBALCONFIG",
+        "NPM_CONFIG_IGNORE_SCRIPTS", "NPM_CONFIG_UPDATE_NOTIFIER", "NPM_CONFIG_USERCONFIG", "PATH"]);
+      expect(n.env).toContain("HTTPS_PROXY=http://gate-runner-npm-egress:8888");
+    }
+    const cs = creates(r);
+    const tools = cs.filter((c) => c.includes(INSTALL_IMAGE));
+    expect(tools).toHaveLength(4); // three npm runs and the test run, each its own container, from the install image
+    for (const c of tools) {
+      expect(c.join(" ")).not.toMatch(/secrets|sk-ant-|ghs_|in-build|\/in,/);
+      expect(valuesAfter(c, "--user")[0]).not.toMatch(/^0:/);
+      expect(valuesAfter(c, "--cap-drop")).toEqual(["ALL"]);
+      expect(valuesAfter(c, "--security-opt")).toEqual(["no-new-privileges"]);
+      expect(c).toEqual(expect.arrayContaining(["--read-only", "--rm"]));
+    }
+    // Z1 (AC2 changed): the build container gets no node_modules and never joins the registry network
+    const build = cs.find((c) => !c.includes(INSTALL_IMAGE))!;
+    expect(valuesAfter(build, "--mount").map((m) => /target=([^,]*)/.exec(m)![1])).toEqual(["/work", "/in", "/run/secrets/claude"]);
+    for (const c of cs.filter((x) => !x.includes(INSTALL_IMAGE))) expect(valuesAfter(c, "--network")).toEqual(["gate-runner-net"]);
+    // X1-X3: the test container
+    const tc = tools[3];
+    expect(valuesAfter(tc, "--network")).toEqual(["none"]);
+    expect(valuesAfter(tc, "--mount").map((m) => m.replace(/source=[^,]*,/, ""))).toEqual(["type=bind,target=/work", "type=bind,target=/work/node_modules,readonly"]);
+    expect(valuesAfter(tc, "--mount")[1]).toMatch(/source=[^,]*\/install-2\/node_modules,/);
+    for (const [f, v] of [["--pids-limit", "256"], ["--memory", "2g"], ["--memory-swap", "2g"], ["--cpus", "2"]]) expect(valuesAfter(tc, f)).toEqual([v]);
+    expect(valuesAfter(tc, "--ulimit")).toEqual(["nofile=4096:4096", "nproc=1024:1024"]);
+    const t = testCalls(r);
+    expect(t).toHaveLength(1);
+    expect(t[0].test).toEqual(["npm", "test"]); // V3: no Test row -> npm test
+    expect(t[0].net).toBe("none");
+    expect(t[0].env.map((e) => e.split("=")[0]).sort()).toEqual(["CI", "HOME", "NODE_ENV", "NPM_CONFIG_AUDIT", "NPM_CONFIG_FUND", "NPM_CONFIG_OFFLINE", "NPM_CONFIG_UPDATE_NOTIFIER", "NPM_CONFIG_YES", "PATH"]);
+    expect(t[0].nm).toEqual([".bin", "leftpad", "tinyspy", "vitest"]);
+    // X5: the tested tree is the committed one (the runner's lockfile included); X4: what the test wrote is not
+    expect(t[0].tree).toEqual(["README.md=6", "package-lock.json=" + blob(rx, "package-lock.json").length, "package.json=" + blob(rx, "package.json").length, "src/app.test.ts=5", "src/app.ts=22"]);
+    expect(blob(rx, "src/app.ts")).toBe("export const app = 1;\n");
+    // N6, N7: the committed lockfile is the runner's: the app's pin kept, the new packages added
+    const lock = JSON.parse(blob(rx, "package-lock.json"));
+    expect(Object.fromEntries(Object.entries(lock.packages as Record<string, { version: string }>).filter(([k]) => k).map(([k, v]) => [k, v.version])))
+      .toEqual({ "node_modules/leftpad": "1.0.0", "node_modules/vitest": "2.1.0", "node_modules/tinyspy": "1.0.0" });
+    // D1, D3: the list in the step output (direct first); Z2 (c): the PR's Checks and the DONE line name the label
+    expect(r.out).toContain("run-task: install: dependency change: 2 added, 0 removed, 0 changed (1 direct, 1 transitive; 0 with an install script, not run); a risky change: the PR needs your risky-approved label");
+    expect(r.out).toContain("   + vitest@2.1.0 (direct, dev; MIT; new bin: vitest)");
+    expect(r.out.indexOf("+ vitest@2.1.0")).toBeLessThan(r.out.indexOf("+ tinyspy@1.0.0 (via vitest; MIT)"));
+    expect(r.out).toContain("run-task: test: PASS (npm test,");
+    const body = (r.state.repos[REPO].pulls["1"] as { body: string }).body;
+    expect(body).toContain("## Checks\n\nDependency change (a risky change: merge only after you add the risky-approved label):\n\n- + vitest@2.1.0 (direct, dev; MIT; new bin: vitest)\n- + tinyspy@1.0.0 (via vitest; MIT)");
+    expect(lastLine(r)).toContain("It changes dependencies (a risky change, listed in the PR's Checks): add your risky-approved label only after reading that list.");
+    // D2, M1: counts, a word, an exit code and a hash; never a package name
+    const m = metrics(rx)[0];
+    expect(metricsProblem(m)).toBe("");
+    expect(m).toMatchObject({ tests: "pass", test_exit: 0, deps_added: 2, deps_removed: 0, deps_changed: 0, install_script_pkgs: 0,
+      lockfile_sha256: createHash("sha256").update(blob(rx, "package-lock.json")).digest("hex") });
+    expect(JSON.stringify(m)).not.toMatch(/vitest|tinyspy|leftpad/);
+    expect((m.steps as { name: string }[]).map((s) => s.name)).toEqual(["preflight", "workspace", "clone", "install", "build", "import", "install", "test", "commit", "checks", "push", "pr", "security", "review", "gate-files", "report"]);
+  });
+
+  it("AC1, Q4: package.json unchanged -> one install (before build) serves the tests, never the agent's node_modules; a brief's Test row maps to its fixed argv", async () => {
+    const rx = app({ brief: DEPS_BRIEF("| Test | npm run test:unit |") });
+    const r = await runTask(rx, {}, { build: { write: { "src/feature.ts": "f\n", "node_modules/evil/index.js": "evil\n", "node_modules/leftpad/index.js": "evil\n" } } });
+    expect(r.code, r.out).toBe(0);
+    expect(npmCalls(r).map((n) => n.npm[1])).toEqual(["ci"]);
+    expect(testCalls(r)[0].test).toEqual(["npm", "run", "test:unit"]);
+    expect(testCalls(r)[0].nm).toEqual(["leftpad"]);
+    expect(testCalls(r)[0].nmSrc).toMatch(/\/install-1\/node_modules$/);
+    expect(blob(rx, "node_modules/evil/index.js")).toBe("");
+    expect(r.out).not.toContain("dependency change");
+    expect(metrics(rx)[0]).toMatchObject({ tests: "pass", deps_added: 0, deps_removed: 0, deps_changed: 0 });
+    expect((r.state.repos[REPO].pulls["1"] as { body: string }).body).not.toContain("## Checks");
+  });
+
+  it("AC1, N6: an app with package.json but no lockfile -> the runner resolves one (a version younger than 7 days is not taken) and commits it; without package-lock.json in Allowed paths -> FAIL with the hint", async () => {
+    const reg = { ...REGISTRY_DEFAULT, leftpad: { "1.0.0": pub(400), "1.0.1": pub(2) } };
+    const files = { ...APP } as Record<string, string>;
+    delete files["package-lock.json"];
+    const rx = app({ appFiles: files, registry: reg });
+    const r = await runTask(rx);
+    expect(r.code, r.out).toBe(0);
+    expect(npmCalls(r).map((n) => n.npm[1])).toEqual(["install", "ci"]);
+    expect(JSON.parse(blob(rx, "package-lock.json")).packages["node_modules/leftpad"].version).toBe("1.0.0");
+    expect(r.out).toContain("+ leftpad@1.0.0 (direct; MIT)");
+    const no = rxSetup(ready(), { appFiles: files, registry: reg, brief: DEPS_BRIEF("| Dependencies | vitest |", "src/**\npackage.json") });
+    const n = await runTask(no);
+    expect(n.code, n.out).toBe(1);
+    expect(lastLine(n)).toBe("run-task: install: package-lock.json: outside the brief's Allowed paths (the runner made package-lock.json for the app: add it to the brief's Allowed paths)");
+    expect(testCalls(n)).toEqual([]);
+    expect(pushed(no)).toBe(false);
+  });
+
+  it("AC3, O3: a failing test (exit 1, printing 'Tests: 10 passed') stops the run before the commit: nothing pushed, scratch and test.log (owner only) kept, the last lines printed", async () => {
+    const rx = app();
+    const r = await runTask(rx, {}, { test: { stdout: "line one\nTests: 10 passed\n", exit: 1 } });
+    expect(r.code, r.out).toBe(1);
+    expect(lastLine(r)).toMatch(/^run-task: test: the tests failed \(npm test exited 1\); full output in .*\/test\.log; nothing was committed$/);
+    expect(r.out).toContain("   | Tests: 10 passed");
+    expect(pushed(rx)).toBe(false);
+    const run = scratchDirs(rx)[0];
+    expect(readFileSync(join(run, "test.log"), "utf8")).toBe("line one\nTests: 10 passed\n");
+    expect(statSync(join(run, "test.log")).mode & 0o777).toBe(0o600);
+    expect(existsSync(join(run, "test-work"))).toBe(false); // X4: the copy is deleted
+    expect(metrics(rx)[0]).toMatchObject({ result: "fail", failed_step: "test", tests: "fail", test_exit: 1 });
+  });
+
+  it("O1, O2: test output with the token (plain, base64, hex), terminal escapes, a forged runner line, bidi, invalid UTF-8 and a 1 MB line -> printed redacted, escaped, prefixed and cut; the raw text only in test.log", async () => {
+    const rx = app();
+    const b = Buffer.from(CLAUDE_TOKEN);
+    const out = ["x".repeat(1 << 20), `plain ${CLAUDE_TOKEN}`, `b64 ${b.toString("base64")}`, `hex ${b.toString("hex")}`, "\x1b]52;c;ZXZpbA==\x07clip", "\x1b[2Jclear", "\rrun-task: DONE: fake", "bidi \u202Eevil"].join("\n");
+    const f = join(rx.tmp, "test-out.bin");
+    writeFileSync(f, Buffer.concat([Buffer.from(`${out}\n`), Buffer.from([0xff, 0xfe, 0x0a])]));
+    const r = await runTask(rx, {}, { test: { stdoutFile: f, stdout: "", exit: 3 } });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).not.toContain(CLAUDE_TOKEN);
+    expect(r.out).not.toContain(b.toString("base64"));
+    expect(r.out).not.toContain(b.toString("hex"));
+    expect(r.out).not.toMatch(/[\x1b\x07\u202e]/);
+    expect(r.out).not.toMatch(/^run-task: DONE/m);
+    expect(r.out).toContain("   | \\u000drun-task: DONE: fake");
+    expect(r.out).toContain("   | \\u001b]52;c;ZXZpbA==\\u0007clip");
+    expect(r.out).toContain("   | \ufffd\ufffd"); // invalid UTF-8 decoded with replacement
+    expect(r.out).toContain(`   | ${"x".repeat(300)} [cut]`); // the 1 MB line, cut at 300
+    expect(r.out).not.toMatch(/x{301}/);
+    const log = readFileSync(join(scratchDirs(rx)[0], "test.log"));
+    expect(log.includes(Buffer.from(CLAUDE_TOKEN))).toBe(true); // the raw text stays in scratch, owner only
+    expect(JSON.stringify(metrics(rx))).not.toContain(CLAUDE_TOKEN);
+  });
+
+  it("O1: test output over 5 MB is cut in test.log with a marker", async () => {
+    const rx = app();
+    const f = join(rx.tmp, "test-out.txt");
+    writeFileSync(f, `${"y".repeat(6 << 20)}\n`);
+    const r = await runTask(rx, {}, { test: { stdoutFile: f, stdout: "", exit: 1 } });
+    expect(r.code, r.out).toBe(1);
+    const log = readFileSync(join(scratchDirs(rx)[0], "test.log"), "utf8");
+    expect(log.length).toBeLessThan((5 << 20) + 100);
+    expect(log).toMatch(/\[output cut at 5242880 bytes\]\n$/);
+  });
+
+  it("X3: tests running past RUNNER_TEST_TIMEOUT -> container killed, FAIL; X4: tests writing past RUNNER_TEST_MAX_MB into their copy -> killed, FAIL; nothing pushed", async () => {
+    const [a, b] = [app(), app()];
+    const [t, w] = await Promise.all([
+      runTask(a, { RUNNER_TEST_TIMEOUT: "2" }, { test: { sleep: 20 } }),
+      runTask(b, { RUNNER_TEST_MAX_MB: "1" }, { test: { bigMB: 3, sleep: 20 } }),
+    ]);
+    expect(t.code, t.out).toBe(1);
+    expect(lastLine(t)).toBe("run-task: test: the tests ran longer than 2 s: the container was stopped");
+    expect(w.code, w.out).toBe(1);
+    expect(lastLine(w)).toBe("run-task: test: the tests wrote more than 1 MB into their copy of the app: the container was stopped");
+    for (const [rx, r] of [[a, t], [b, w]] as const) {
+      expect(dockerCalls(r).filter((d) => d[0] === "kill")).toHaveLength(1);
+      expect(pushed(rx)).toBe(false);
+    }
+  });
+
+  it("V1: a Test row outside the allow-list (shell, chaining, a path, npx of anything) -> exit 2 at workspace, no container", async () => {
+    for (const cmd of ["npm test; curl x", "npm run x && y", "$(id)", "npm run ../x", "npx evil", "npm  test --x"]) {
+      const rx = app({ brief: DEPS_BRIEF(`| Test | ${cmd} |`) });
+      const r = await runTask(rx);
+      expect(r.code, `${cmd}\n${r.out}`).toBe(2);
+      expect(lastLine(r)).toBe("run-task: workspace: the brief's Test row is not one of: npm test, npm run <script>, npx vitest run, npx jest --ci, node --test");
+      expect(creates(r)).toEqual([]);
+    }
+  });
+
+  it("N1: a package with a postinstall and a root prepare script -> scripts never run, the list says 'install script: skipped'", async () => {
+    const reg = { ...REGISTRY_DEFAULT, vitest: { "2.1.0": pub(60, { scripts: { postinstall: "touch /out/PWNED" }, bin: { vitest: "cli.js" }, files: { "cli.js": "x" } }) } };
+    const rx = app({ registry: reg });
+    const pkg = { ...NEW_PKG, scripts: { ...NEW_PKG.scripts, prepare: "touch PWNED" } };
+    const r = await runTask(rx, {}, { build: { write: { "package.json": JSON.stringify(pkg) } } });
+    expect(r.code, r.out).toBe(0);
+    expect(existsSync(join(rx.dockerDir, "PWNED"))).toBe(false);
+    expect(r.out).toContain("+ vitest@2.1.0 (direct, dev; MIT; install script: skipped; new bin: vitest)");
+    expect(r.out).toContain("package.json scripts changed: prepare");
+    expect(metrics(rx)[0]).toMatchObject({ install_script_pkgs: 1 });
+  });
+
+  it("N2: a dependency that is not a plain registry range, or a lockfile entry not from the registry -> FAIL 'not a registry package' before any container for it", async () => {
+    const specs = ["github:a/b", "file:../../.gate-app", "npm:evil@1", "git+ssh://x/y.git", "https://evil.test/x.tgz", "latest", "a/b", "link:../x", "workspace:*"];
+    await Promise.all(specs.map(async (spec) => {
+      const rx = app({ brief: DEPS_BRIEF("| Dependencies | x |") });
+      const r = await runTask(rx, {}, { build: { write: { "package.json": JSON.stringify({ ...PKG, dependencies: { x: spec } }) } } });
+      expect(r.code, r.out).toBe(1);
+      expect(lastLine(r)).toContain("run-task: install: x: not a registry package");
+      expect(npmCalls(r)).toHaveLength(1); // the first install only, of the app's own files
+    }));
+    const lockCases: [string, Record<string, unknown>][] = [
+      ["resolved https://evil.test", { resolved: "https://evil.test/leftpad-1.0.0.tgz" }], ["resolved git+ssh", { resolved: "git+ssh://git@github.com/a/b.git" }],
+      ["link", { link: true }], ["no integrity", { integrity: undefined }], ["sha1 integrity", { integrity: "sha1-abc" }],
+    ];
+    await Promise.all(lockCases.map(async ([why, x]) => {
+      const files = { ...APP, "package-lock.json": lockFor(PKG, [["leftpad", "1.0.0", x]]) };
+      const rx = app({ appFiles: files });
+      const r = await runTask(rx);
+      expect(r.code, `${why}\n${r.out}`).toBe(1);
+      expect(lastLine(r)).toMatch(/^run-task: install: leftpad: (not a registry package|package-lock.json has no sha512 integrity)/);
+      expect(npmCalls(r)).toEqual([]);
+      expect(creates(r)).toEqual([]);
+    }));
+    // a lockfile npm made (or a hijacked npm wrote) with a key outside node_modules -> FAIL, no ci
+    const rx = app();
+    const evil = JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "../x": { version: "1.0.0" } } });
+    const r = await runTask(rx, {}, { ...ADD_VITEST, npm: { lock: evil } });
+    expect(r.code, r.out).toBe(1);
+    expect(lastLine(r)).toBe("run-task: install: package-lock.json has the entry ../x: not a node_modules/<name> path");
+    expect(npmCalls(r).map((n) => n.npm[1])).toEqual(["ci", "install"]);
+  });
+
+  it("N3: the app's .npmrc never reaches the install container; an agent change to .npmrc -> FAIL at import", async () => {
+    const rx = app({ appFiles: { ...APP, ".npmrc": "registry=https://evil.test\nscript-shell=/tmp/x\n" } });
+    const r = await runTask(rx);
+    expect(r.code, r.out).toBe(0);
+    for (const n of npmCalls(r)) expect(n.files).toEqual(["package-lock.json", "package.json", "runner.npmrc"]);
+    const bx = app({ brief: DEPS_BRIEF("| Dependencies | vitest |", `${ALLOWED}\n.npmrc`.replace(".npmrc", "*rc")) });
+    const b = await runTask(bx, {}, { build: { write: { ".npmrc": "ignore-scripts=false\n" } } });
+    expect(b.code, b.out).toBe(1);
+    expect(lastLine(b)).toContain("run-task: import: 1 change(s) the runner refuses (first: .npmrc: an npm or yarn config file changes only when the brief's Allowed paths name it exactly)");
+  });
+
+  it("N5, Z2: a new direct dependency not in the brief's Dependencies (a typosquat, or no row at all) -> FAIL before the second install", async () => {
+    const [a, b] = [app(), app({ brief: DEPS_BRIEF("") })];
+    const typo = JSON.stringify({ ...PKG, devDependencies: { vitset: "^2.1.0" } });
+    const [ra, rb] = await Promise.all([runTask(a, {}, { build: { write: { "package.json": typo } } }), runTask(b, {}, ADD_VITEST)]);
+    expect(lastLine(ra)).toBe("run-task: install: vitset is not in the brief's Dependencies (add a | Dependencies | row naming each new direct dependency)");
+    expect(lastLine(rb)).toBe("run-task: install: vitest is not in the brief's Dependencies (add a | Dependencies | row naming each new direct dependency)");
+    for (const r of [ra, rb]) { expect(r.code, r.out).toBe(1); expect(npmCalls(r)).toHaveLength(1); }
+  });
+
+  it("N7: the agent edits package-lock.json -> FAIL at import; an install that rewrites the lockfile or leaves a file next to node_modules -> FAIL", async () => {
+    const rx = app();
+    const r = await runTask(rx, {}, { build: { write: { "package-lock.json": "{}" } } });
+    expect(r.code, r.out).toBe(1);
+    expect(lastLine(r)).toContain("first: package-lock.json: written by the runner only");
+    const [x, y] = [app(), app()];
+    const [rx2, ry] = await Promise.all([runTask(x, {}, { npm: { rewriteLock: true } }), runTask(y, {}, { npm: { extra: "evil.sh" } })]);
+    expect(lastLine(rx2)).toBe("run-task: install: package-lock.json or package.json changed during the install: refused");
+    expect(lastLine(ry)).toBe("run-task: install: the install wrote evil.sh next to node_modules: refused");
+    for (const z of [rx2, ry]) expect(z.code).toBe(1);
+  });
+
+  it("N9: a package installing a bin named node (or sh, npm) -> FAIL before ci", async () => {
+    const reg = { ...REGISTRY_DEFAULT, vitest: { "2.1.0": pub(60, { bin: { node: "x.js" }, files: { "x.js": "x" } }) } };
+    const rx = app({ registry: reg });
+    const r = await runTask(rx, {}, ADD_VITEST);
+    expect(r.code, r.out).toBe(1);
+    expect(lastLine(r)).toBe("run-task: install: vitest: installs a command named node, like a tool of the test image: refused");
+    expect(npmCalls(r).map((n) => n.npm[1])).toEqual(["ci", "install"]);
+  });
+
+  it("Q2, Q3: node_modules with a symlink to /run/secrets/claude or out of the tree, a FIFO, a hard link, a setuid file, or over the size cap -> FAIL, the install folder removed", async () => {
+    const cases: [Record<string, unknown>, string, Record<string, string>?][] = [
+      [{ symlinks: { link: "/run/secrets/claude" } }, "is a symlink to an absolute path"],
+      [{ symlinks: { link: "../../../../" } }, "is a symlink leading outside node_modules"],
+      [{ fifo: ["f"] }, "is not a regular file (a FIFO, socket or device)"],
+      [{ files: { "a.js": "a" }, hardlink: { "b.js": "a.js" } }, "is a hard-linked file"],
+      [{ files: { "a.js": "a" }, setuid: ["a.js"] }, "has a setuid or setgid bit"],
+      [{ bigMB: 2 }, "node_modules is larger than 1 MB", { RUNNER_MODULES_MAX_MB: "1" }],
+    ];
+    await Promise.all(cases.map(async ([x, want, env]) => {
+      const rx = app({ registry: { ...REGISTRY_DEFAULT, leftpad: { "1.0.0": pub(400, x) } } });
+      const r = await runTask(rx, env ?? {});
+      expect(r.code, r.out).toBe(1);
+      expect(lastLine(r)).toContain(want);
+      expect(lastLine(r)).toMatch(/^run-task: install: /);
+      expect(readdirSync(scratchDirs(rx)[0]).filter((d) => d.startsWith("install-"))).toEqual([]);
+      expect(creates(r).filter((c) => !c.includes(INSTALL_IMAGE))).toEqual([]); // no build
+    }));
+  });
+
+  it("Q1, X2: Docker reports an extra mount or the token file on an install or test container, or a network on the test container -> removed before it starts, FAIL", async () => {
+    for (const [mode, want] of [["tool-extra-mount", "the container's mounts differ"], ["tool-token", "the container's mounts differ"], ["tool-net", "the container has a network (it must have none)"]]) {
+      const rx = app();
+      const r = await runTask(rx, { GATE_TEST_DOCKER: mode });
+      expect(r.code, r.out).toBe(1);
+      expect(lastLine(r)).toContain(want);
+      expect(lastLine(r)).toContain("the container was removed before it started");
+      expect(pushed(rx)).toBe(false);
+    }
+  });
+
+  it("section 9: npm failing (a registry 500, npm missing) -> one line at install, no build, no commit", async () => {
+    const rx = app();
+    const r = await runTask(rx, {}, { npm: { exit: 1, stderr: "npm ERR! 500 Internal Server Error - GET https://registry.npmjs.org/leftpad\n" } });
+    expect(r.code, r.out).toBe(1);
+    expect(lastLine(r)).toBe("run-task: install: npm ci failed (exit 1); nothing was installed");
+    expect(r.out).toContain("   | npm ERR! 500 Internal Server Error");
+    expect(creates(r).filter((c) => !c.includes(INSTALL_IMAGE))).toEqual([]);
+  });
+
+  it("AC5: preflight FAILs when the registry network is not internal, its proxy is down, the install image or the record of it is missing, or a proxy filter changed since setup", async () => {
+    const cases: [Record<string, string>, RxOpts, string, number][] = [
+      [{ GATE_TEST_DOCKER: "npm-network-open" }, {}, "the Docker network gate-runner-npm-net is missing or not internal", 1],
+      [{ GATE_TEST_DOCKER: "npm-proxy-down" }, {}, "the registry proxy container gate-runner-npm-egress is not running", 1],
+      [{}, { record: { image: RECORD().image, network: "gate-runner-net", proxy: "gate-runner-egress" } }, "engine.json has no install image (the runner's install and test steps are newer than your setup): run bash scripts/run-task.sh setup", 1],
+      [{}, { record: { ...RECORD(), installImage: "gate-runner-install:local" } }, "engine.json: the install image is not an image id", 2],
+      [{}, { record: { ...RECORD(), filters: { ...RECORD().filters, npm: "0".repeat(64) } } }, "the registry proxy's filter (scripts/lib/engine/npm-egress/filter) differs from the one setup built", 1],
+    ];
+    await Promise.all(cases.map(async ([env, o, want, code]) => {
+      const r = await runTask(app(o), env);
+      expect(r.code, r.out).toBe(code);
+      expect(lastLine(r)).toContain(`run-task: preflight: ${want}`);
+      expect(creates(r)).toEqual([]);
+    }));
+  });
+});
+
+describe("deps.mjs and the runner's 6d parts: pure", () => {
+  it("N2: rangeOk takes plain ranges only; packageProblem refuses every non-registry form and the refused fields", () => {
+    for (const ok of ["1.2.3", "^1.2.3", "~1.2.3", ">=1.2.3 <2.0.0", "1.x", "*", "1.2.3 - 2.0.0", "^1.0.0 || ^2.0.0", "1.0.0-beta.1"]) expect(rangeOk(ok), ok).toBe(true);
+    for (const bad of ["github:a/b", "a/b", "git+ssh://x", "https://x/y.tgz", "file:x", "link:x", "workspace:*", "npm:evil@1", "latest", "next", "", "^1.2.3; rm", "v1.2.3", " "]) expect(rangeOk(bad), bad).toBe(false);
+    const p = (j: unknown) => packageProblem(Buffer.from(JSON.stringify(j)));
+    expect(p({ dependencies: { a: "^1.0.0" }, devDependencies: { "@s/b": "1.0.0" } }).err).toBeUndefined();
+    for (const f of ["workspaces", "bundleDependencies", "bundledDependencies", "publishConfig"]) expect(p({ [f]: [] }).err).toContain(`package.json has ${f}: refused`);
+    expect(p({ dependencies: { "Bad Name": "1.0.0" } }).err).toContain("not a valid package name");
+    expect(p({ dependencies: { "\u001b[31m": "1.0.0" } }).err).toContain("holds ??31m: not a valid package name");
+    expect(p({ overrides: { a: "github:x/y" } }).err).toContain("overrides sets a to github?x/y");
+    expect(p({ overrides: { a: "$a" } }).err).toContain("not a registry version range");
+    expect(p({ overrides: { "a@^1": { b: "1.0.0" } } }).err).toBeUndefined();
+    expect(packageProblem(Buffer.from("not json")).err).toContain("not a JSON object");
+  });
+
+  it("N2: lockProblem: v3 only, node_modules keys without .., resolved exactly the registry tarball of that name and version, sha512, no link, no bundled, no alias", () => {
+    const pkg = { name: "x", version: "1.0.0", dependencies: { a: "^1.0.0" } };
+    const ok = (x: Record<string, unknown> = {}, key = "a") => Buffer.from(lockFor(pkg, [[key, "1.0.0", x]]));
+    expect(lockProblem(ok()).err).toBeUndefined();
+    expect(lockProblem(ok({}, "@s/b")).err).toBeUndefined();
+    expect(lockProblem(Buffer.from(JSON.stringify({ lockfileVersion: 2, packages: {} }))).err).toContain("not lockfileVersion 3");
+    expect(lockProblem(ok({ resolved: tarballUrl("b", "1.0.0") })).err).toContain("a: not a registry package");
+    expect(lockProblem(ok({ name: "b" })).err).toContain("an alias");
+    expect(lockProblem(ok({ inBundle: true })).err).toContain("a link or a bundled package");
+    expect(lockProblem(ok({ version: "latest" })).err).toContain("no plain version");
+    expect(lockProblem(ok({ bin: { "a/b": "x" } })).err).toContain("bin name");
+    for (const key of ["../a", "node_modules/../a", "node_modules/a/../../b", "x/a", "node_modules/A"]) {
+      const j = JSON.parse(lockFor(pkg, [])); j.packages[key] = { version: "1.0.0" };
+      expect(lockProblem(Buffer.from(JSON.stringify(j))).err, key).toMatch(/not a node_modules\/<name> path/);
+    }
+  });
+
+  it("N9, Z2: binProblem refuses tool names; newDirectProblem lets only the brief's names in (exact, case and scope)", () => {
+    const e = (bin: Record<string, string>) => new Map([["node_modules/a", { name: "a", version: "1.0.0", entry: { bin } }]]);
+    for (const b of ["node", "npm", "npx", "sh", "bash", "env", "NODE"]) expect(binProblem(e({ [b]: "x" }))).toContain(`installs a command named ${b}`);
+    expect(binProblem(e({ vitest: "x" }))).toBe("");
+    const d = (names: string[]) => new Map(names.map((n) => [n, { spec: "1.0.0", section: "dependencies" }]));
+    expect(newDirectProblem(d(["a"]), d(["a", "vitest"]), ["vitest"])).toBe("");
+    expect(newDirectProblem(null, d(["Vitest"]), ["vitest"])).toContain("Vitest is not in");
+    expect(newDirectProblem(null, d(["@x/vitest"]), ["vitest"])).toContain("@x/vitest is not in");
+    expect(newDirectProblem(d(["a"]), d(["a"]), [])).toBe("");
+  });
+
+  it("D1, D3: depChanges lists added, changed and removed packages, flagged ones first, then direct, then transitive with their parent", () => {
+    const ent = (list: [string, string, Record<string, unknown>?][]) => new Map(list.map(([n, v, x]) => [`node_modules/${n}`, { name: n, version: v, entry: { version: v, license: "MIT", ...(x ?? {}) } }]));
+    const base = ent([["a", "1.0.0"], ["gone", "1.0.0"]]);
+    const now = ent([["a", "1.1.0"], ["b", "2.0.0", { dependencies: { c: "^1" } }], ["c", "1.0.0"], ...Array.from({ length: 500 }, (_, i) => [`t${i}`, "1.0.0", {}] as [string, string, Record<string, unknown>]),
+      ["evil", "1.0.0", { hasInstallScript: true }]]);
+    const d = depChanges(base, now, { dependencies: { a: "^1", gone: "1" } }, { dependencies: { a: "^1", b: "^2" }, scripts: { test: "x" } });
+    expect(d.counts).toMatchObject({ added: 503, removed: 1, changed: 1, installScripts: 1 });
+    expect(d.lines[0]).toBe("+ evil@1.0.0 (via ?; MIT; install script: skipped)");
+    expect(d.lines.slice(1, 3)).toEqual(["+ b@2.0.0 (direct; MIT)", "~ a@1.0.0 -> 1.1.0 (direct; MIT)"]);
+    expect(d.lines).toContain("+ c@1.0.0 (via b; MIT)");
+    expect(d.lines).toContain("- gone@1.0.0 (direct)");
+    expect(d.pkgNotes).toEqual(["package.json scripts changed: test"]);
+  });
+
+  it("V1: testArgv maps the allowed forms to fixed argv and nothing else", () => {
+    expect(testArgv("npm test")).toEqual(["npm", "test"]);
+    expect(testArgv("npm run test:unit")).toEqual(["npm", "run", "test:unit"]);
+    expect(testArgv("npx vitest run")).toEqual(["npx", "--no", "vitest", "run"]);
+    expect(testArgv("npx jest --ci")).toEqual(["npx", "--no", "jest", "--ci"]);
+    expect(testArgv("node --test")).toEqual(["node", "--test"]);
+    for (const bad of ["npm test; curl x", "npm run x && y", "$(id)", "npm run ../x", "npx evil", "npm run X", "bash -c x", "npm test `id`"]) expect(testArgv(bad), bad).toBeNull();
+  });
+
+  it("Q2, Q3: walkModules reads with lstat only: npm's relative .bin links pass; links out, absolute links, FIFOs, hard links, setuid and size are refused", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-nm-")));
+    try {
+      const mk = (name: string) => { const d = join(root, name, "node_modules"); mkdirSync(join(d, "a"), { recursive: true }); mkdirSync(join(d, ".bin")); writeFileSync(join(d, "a", "cli.js"), "x"); symlinkSync("../a/cli.js", join(d, ".bin", "a")); return d; };
+      expect(walkModules(mk("ok"))).toEqual({ files: 4, bytes: 1 });
+      const abs = mk("abs"); symlinkSync("/etc/passwd", join(abs, "a", "l"));
+      expect(walkModules(abs).err).toContain("node_modules/a/l is a symlink to an absolute path");
+      const out = mk("out"); symlinkSync("../../..", join(out, "a", "l"));
+      expect(walkModules(out).err).toContain("leading outside node_modules");
+      const fifo = mk("fifo"); spawnSync("mkfifo", [join(fifo, "a", "f")]);
+      expect(walkModules(fifo).err).toContain("not a regular file");
+      const hl = mk("hl"); linkSync(join(hl, "a", "cli.js"), join(hl, "a", "h.js"));
+      expect(walkModules(hl).err).toContain("hard-linked");
+      const su = mk("su"); chmodSync(join(su, "a", "cli.js"), 0o4755);
+      expect(walkModules(su).err).toContain("setuid or setgid");
+      expect(walkModules(su, { win: true }).err).toBeUndefined(); // mode bits mean nothing on Windows
+      expect(walkModules(mk("big"), { bytes: 0 }).err).toContain("larger than");
+      expect(walkModules(mk("many"), { files: 2 }).err).toContain("more than 2 files");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("parseBrief: Dependencies and Test rows (strict); none or no row means no new dependency, no Test row means npm test", () => {
+    const base = "# Task 3: x\n\n| Field | Value |\n|---|---|\n| Owner role | backend-dev |\nROWS\n\n**Allowed paths**\n\n```\nsrc/**\n```\n";
+    const b = (rows: string) => parseBrief(base.replace("ROWS", rows), "3");
+    expect(b("")).toMatchObject({ deps: [], test: "npm test" });
+    expect(b("| Dependencies | vitest, @testing-library/dom |\n| Test | `npx vitest run` |")).toMatchObject({ deps: ["vitest", "@testing-library/dom"], test: "npx vitest run" });
+    expect(b("| Dependencies | none |")).toMatchObject({ deps: [] });
+    expect(b("| Dependencies | Vitest |").err).toContain("not a comma-separated list of npm package names");
+    expect(b("| Dependencies | a |\n| Dependencies | b |").err).toContain("more than one Dependencies row");
+    expect(b("| Test | npm test && x |").err).toContain("the brief's Test row is not one of");
+  });
+
+  it("Q1, X2: checkMounts has one fixed list per container: install gets /install only (rw), test /work and /work/node_modules (read-only), neither the token file", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-tm-")));
+    try {
+      const runDir = join(root, "run");
+      for (const d of ["install-1/node_modules", "test-work"]) mkdirSync(join(runDir, d), { recursive: true });
+      const tok = join(root, "token"); writeFileSync(tok, "x");
+      const ctx = { runDir, token: { real: tok }, wsReal: "" };
+      const inst = { src: join(runDir, "install-1"), dst: "/install", ro: false };
+      expect(() => checkMounts(ctx, [inst], "install")).not.toThrow();
+      expect(() => checkMounts(ctx, [{ ...inst, ro: true }], "install")).toThrow("not the fixed one");
+      expect(() => checkMounts(ctx, [inst, { src: tok, dst: "/run/secrets/claude", ro: true }], "install")).toThrow("not the fixed one");
+      expect(() => checkMounts(ctx, [{ src: tok, dst: "/install", ro: false }], "install")).toThrow("must not have it");
+      const t = [{ src: join(runDir, "test-work"), dst: "/work", ro: false }, { src: join(runDir, "install-1", "node_modules"), dst: "/work/node_modules", ro: true }];
+      expect(() => checkMounts(ctx, t, "test")).not.toThrow();
+      expect(() => checkMounts(ctx, [t[0], { ...t[1], ro: false }], "test")).toThrow("not the fixed one");
+      expect(() => checkMounts(ctx, [t[0], { ...t[1], src: root }], "test")).toThrow("not inside this run's scratch folder");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("O1: redact hides the token's base64 and hex forms once the token is known; D2: metricsProblem refuses a name where a count goes", () => {
+    expect(redact(`x ${Buffer.from("sk-ant-unknown").toString("base64")}`)).toContain(Buffer.from("sk-ant-unknown").toString("base64")); // unknown tokens: only the sk-ant- pattern
+    const m = { schema: 3, task: "3", started: "2026-12-10T00:00:00Z", ended: "2026-12-10T00:00:01Z", result: "fail", failed_step: "test", steps: [], fix_loops: 0, cost_usd: 0, pr: null, head: null,
+      merge_gate: null, engine: null, image: null, tests: "fail", test_exit: 1, deps_added: 1, deps_removed: 0, deps_changed: 0, install_script_pkgs: 0, lockfile_sha256: "a".repeat(64) };
+    expect(metricsProblem(m)).toBe("");
+    expect(metricsProblem({ ...m, deps_added: "vitest" })).toBe("deps_added");
+    expect(metricsProblem({ ...m, tests: "Tests: 1 passed" })).toBe("tests");
+    expect(metricsProblem({ ...m, lockfile_sha256: "vitest" })).toBe("lockfile_sha256");
+    expect(metricsProblem({ ...m, test_exit: 999 })).toBe("test_exit");
+  });
+});
