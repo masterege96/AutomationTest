@@ -28,10 +28,14 @@ app is built and merged without hand-holding; every rough spot is a lesson with 
 - **Install runs in its own container, never with the Claude token**, on a network that reaches only the package
   registry (npm, through an allow-list proxy like the engine's). Lifecycle scripts are off (`npm ci --ignore-scripts`);
   a lockfile is required once the app has one. The resulting `node_modules` is mounted into the engine container
-  read-only, so the agent can run tests offline but can't change what was installed.
+  read-only, into the runner's test container only (threat model Z1).
 - **The runner runs the app's tests itself** after import, in a fresh container with no network and no token, before
   it commits. A failing test stops the run (6d-1) or goes to the fix loop (6d-2). The test command comes from the
   brief (`| Test | npm test |`) with an allow-list of forms, never free shell.
+- **Threat model Z1-Z3, recommended options taken (orchestrator default, 2026-12-10; the person can change them):**
+  Z1 (b) no `node_modules` in the build container; Z2 (b)+(c) new direct dependencies only if named in a brief
+  `| Dependencies |` row, and a dependency-changing PR needs the person's `risky-approved` label; Z3 refuse versions
+  published less than 7 days ago.
 - **A dependency change is a risky change:** a diff that touches `package.json` or the lockfile prints the added and
   changed packages in the PR body's checks section and in the step line.
 
@@ -40,7 +44,8 @@ app is built and merged without hand-holding; every rough spot is a lesson with 
 - [ ] AC1: a brief may add `package.json` / `package-lock.json` to Allowed paths; when the app has a `package.json`,
   the runner runs an install step before build (and again after build if the agent changed them), in an install
   container: no token mount, registry-only egress, `--ignore-scripts`, non-root, same limits as the engine.
-- [ ] AC2: the build container gets the installed `node_modules` read-only and can run the app's test command offline.
+- [ ] AC2 (changed by threat model Z1): the build container does **not** get `node_modules`; the agent runs no
+  dependency code next to the Claude token. Test results reach the agent through the 6d-2 fix loop.
 - [ ] AC3: after import the runner runs the brief's test command in a no-network, no-token container; pass is
   required before commit; output is kept in the scratch folder and its last lines are printed on failure.
 - [ ] AC4: dependency changes are listed (added/removed/changed, name@version) in the step output and the metrics.
@@ -80,4 +85,5 @@ No. Rollback: revert the PR.
 ### orchestrator, 2026-12-10
 
 - The person chose to rebuild the to-do app (decision card). The runner can't install dependencies or run tests yet,
-  so slice 6d-1 adds those steps first. Next: security writes the threat model, then the build.
+  so slice 6d-1 adds those steps first. Threat model `specs/6d/threat-model.md` written; Z1-Z3 recommended options
+  taken as defaults. Next: the build.
