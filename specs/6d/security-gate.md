@@ -1,4 +1,9 @@
 Result: PASS
+
+## Round 3 (bfe8a10): manifest one-liner
+
+`git diff bfe8a10^..bfe8a10`: the only change is one added line, `P tests/integration/run-task-deps.test.ts`, in scripts/template/manifest.txt. No code, test or config changed. `P` (pilot-only, never exported) is correct: the file tests the pilot runner, and the lines around it (scripts/run-task.sh, run-task-fixture.ts, run-task.test.ts, run-task-isolation.test.ts) are all `P`. The file exists. This fixes CI's "unlisted" template-export failure and exports nothing new. Ran `bash scripts/db-lock.sh run -- npx vitest run tests/integration/export-template.test.ts`: 1 file, 253/253 passed. Round-2 verdict stands.
+
 # Task 6d security gate: slice 6d-1 (head 14dcaeb), round 2
 
 Date: 2026-12-10. Scope: `git diff 6d24805..14dcaeb` (the round-1 fixes) in full, then `git diff origin/main..HEAD`
