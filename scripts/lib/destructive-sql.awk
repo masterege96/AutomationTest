@@ -7,15 +7,17 @@
 #   - the whole file is one text (statements split across lines match), lower case, every run of white space one
 #     space, then split into statements at ; outside strings;
 #   - a file Postgres could read two ways (an odd run of backslashes before a quote in a plain '...' string) or that
-#     ends inside a string, identifier or comment is "yes" without a scan.
-# A statement is destructive when it has the word DROP or TRUNCATE; DELETE FROM; MERGE INTO; UPDATE and later SET
-# (INSERT ... ON CONFLICT DO UPDATE SET too; a foreign key's ON UPDATE/ON DELETE action in a plain CREATE or ALTER
-# TABLE doesn't count); ALTER and later
-# RENAME; ALTER and later TYPE (not the name of an ALTER TYPE statement); LO_UNLINK, LO_TRUNCATE, LO_PUT, LOWRITE,
-# LO_EXPORT, PG_FILE_*, PG_DROP_REPLICATION_SLOT; SET SCHEMA, DETACH PARTITION, CREATE RULE or TO PROGRAM.
-# A file with a backslash or a U& string or name anywhere is "yes" without a scan: escapes can spell any word in a
-# string that DO, a function body or EXECUTE runs, or in a name. A "..." identifier counts as a word of its own ("c"type). GRANT,
-# REVOKE and ALTER DEFAULT PRIVILEGES statements with no ' and no $ are skipped (a privilege named TRUNCATE).
+#     ends inside a string, identifier or comment is "yes" without a scan (kept as a second line of defence: any
+#     backslash makes the file "yes" anyway, below).
+# A statement is destructive when it has: DROP or TRUNCATE; DELETE FROM; MERGE INTO; UPDATE and later SET (INSERT ...
+# ON CONFLICT DO UPDATE SET too; a foreign key's ON UPDATE/ON DELETE action in a plain CREATE or ALTER TABLE doesn't
+# count); ALTER and later RENAME; ALTER and later TYPE (not the name of an ALTER TYPE statement); SET SCHEMA; DETACH
+# PARTITION; CREATE RULE; COPY ... TO or FROM PROGRAM; COPY ... TO a server file; LO_UNLINK, LO_TRUNCATE, LO_PUT,
+# LOWRITE, LO_EXPORT; PG_FILE_WRITE/UNLINK/RENAME; PG_DROP_REPLICATION_SLOT. A "..." identifier counts as a word of
+# its own ("c"type). GRANT, REVOKE and ALTER DEFAULT PRIVILEGES statements with no ' and no $ are skipped (a privilege
+# named TRUNCATE). A file with a backslash, or a U& string or name, anywhere is "yes" without a scan: escapes can
+# spell any word in a string that DO, a function body or EXECUTE runs, or in a name. This fails closed on some
+# ordinary migrations (a regex CHECK with \d, a column named type added by ALTER): the customer adds the label.
 # Not seen: SQL built from pieces at run time (EXECUTE 'DR' || 'OP ...'), SQL outside .sql files. The security and
 # code review steps read the whole diff. POSIX awk (gawk, mawk), byte-wise: run with LC_ALL=C.
 function word_start(ch) { return ch ~ /^[A-Za-z_]$/ || ch > "~" }
@@ -23,17 +25,17 @@ function word_cont(ch)  { return word_start(ch) || ch ~ /^[0-9$]$/ }
 function tag_cont(ch)   { return word_start(ch) || ch ~ /^[0-9]$/ }
 function semi(ch)       { return ch == ";" ? " " : ch }
 function destructive(t,   B, E) {
-  B = "(^|[^a-z0-9_$])"; E = "([^a-z0-9_$]|$)"
+  B = "(^|[^a-z0-9_$])"; E = "([^a-z0-9_$]|$)"; S = "[^a-z0-9_$](.*[^a-z0-9_$])?"
   if (index(t, "\047") == 0 && index(t, "$") == 0 && t ~ /^ ?(grant|revoke|alter default privileges)([^a-z0-9_$]|$)/) return 0
   if (t ~ (B "(drop|truncate|lo_unlink|lo_truncate|lo_truncate64|lo_put|lowrite|lo_export|pg_file_write|pg_file_unlink|pg_file_rename|pg_drop_replication_slot)" E)) return 1
-  if (t ~ (B "(set schema|detach partition|create( or replace)? rule|to program)" E)) return 1
+  if (t ~ (B "(set schema|detach partition|create( or replace)? rule|(to|from) program)" E)) return 1
+  if (t ~ (B "copy" S "to '")) return 1
   if (t ~ (B "delete from" E)) return 1
   if (t ~ (B "merge into" E)) return 1
   # a foreign key's ON UPDATE / ON DELETE action is not a data change, but only in a plain CREATE TABLE or ALTER TABLE
   # statement with no string or dollar quote (a function body could hide "... on" + "update cascade set ...")
   if (t ~ /^ ?(create|alter) table / && index(t, "\047") == 0 && index(t, "$") == 0)
     while (gsub(/(^|[^a-z0-9_$])on (update|delete) (cascade|restrict|no action|set null|set default)([^a-z0-9_$]|$)/, " fk ", t)) ;
-  S = "[^a-z0-9_$](.*[^a-z0-9_$])?"
   if (t ~ (B "update" S "set" E)) return 1
   if (t ~ (B "alter" S "rename" E)) return 1
   # a type change: ALTER [COLUMN|ATTRIBUTE] ... TYPE, whatever the name looks like (U&"...", "a""b", UESCAPE); an

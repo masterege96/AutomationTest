@@ -692,6 +692,8 @@ describe("AC4: gate-check in workspace mode", () => {
         [{ "db/m22.sql": "do U&'begin \\0064elete from cascade; end';\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
         [{ "db/m23.sql": "create function f() returns void language sql as E'\\x64elete from cascade';\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
         [{ "db/m24.sql": "select lo_truncate(lo_open(1, 131072), 0);\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m25.sql": "copy t from program 'sh /tmp/x';\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m26.sql": "copy (select 'x') to '/var/lib/postgresql/data/PG_VERSION';\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
         [{ "README.md": "" }, "", "", "FAIL  destructive change (an emptied file) needs the customer's destructive-approved label"],
       ];
       for (const [files, events, labels, want] of cases) {

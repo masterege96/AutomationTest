@@ -379,9 +379,9 @@ ws_gate() {
 #     a .gitattributes file, changes a .sql file that git converts on checkout (working-tree-encoding, filter, ident),
 #     or renames a .sql file or renames a file to a .sql name (any other rename is not a deletion); a .sql path anywhere
 #     in the head's tree is not a regular file (its real content isn't in the blob); or a .sql file it adds or changes
-#     holds a statement that deletes or rewrites data (scripts/lib/destructive-sql.awk: DROP,
-#     TRUNCATE, DELETE FROM, UPDATE ... SET, ALTER ... RENAME, ALTER COLUMN ... TYPE; strings and comments read as
-#     Postgres reads them, the whole file at once).
+#     holds a statement that deletes or rewrites data (scripts/lib/destructive-sql.awk, whose header lists the words:
+#     DROP, TRUNCATE, DELETE FROM, MERGE, UPDATE ... SET and upserts, ALTER ... RENAME or TYPE, and more; strings and
+#     comments read as Postgres reads them, the whole file at once).
 ws_risky() {
   local mb dep="" del="" f b gt rc owner op head_q lab what st old mode meta
   # Names come NUL-separated and unquoted (-z, core.quotePath=false), so a folder with non-ASCII or control characters
@@ -427,7 +427,7 @@ ws_risky() {
     if [ "$st" = M ] && [ "$(wsg -C "$WS_APP" cat-file -s "$PR_HEAD:$f" 2>/dev/null)" = 0 ]; then del="an emptied file"; break; fi
     case "${f,,}" in *.sql) ;; *) continue ;; esac
     # the same attributes already on the base: the scan reads the blob, the customer's tools read the checkout
-    if ! wsg -C "$WS_APP" check-attr -z --source="$PR_HEAD" working-tree-encoding filter ident -- "$f" > "$WS_T/attr" 2>/dev/null; then
+    if ! wsg -C "$WS_APP" -c core.ignorecase=true check-attr -z --source="$PR_HEAD" working-tree-encoding filter ident -- "$f" > "$WS_T/attr" 2>/dev/null; then
       ws_bad "destructive change: a changed .sql file's git attributes can't be read"; return
     fi
     if tr '\0' '\n' < "$WS_T/attr" | awk 'NR % 3 == 0' | grep -qvx unspecified; then
