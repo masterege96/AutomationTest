@@ -231,7 +231,7 @@ case $WS_ANY in
       esac; shift 2
     done ;;
 esac
-# ---------- Workspace mode (task 6a-2, AC4; threat model specs/6a W2.1-W2.9, W4, W5) ----------
+# ---------- Workspace mode (task 6a-2, AC4; threat model specs/6a W2.1-W2.9, W4, W5; W2.10 from 6d-1b) ----------
 # Every git call goes to the app clone with the safe options of scripts/lib/workspace.sh (W1.9, W4.5); no env input
 # (FRAMEWORK_*, PR_*, GITHUB_*) is read. The PR comes from `gh api repos/<app: line>/pulls/<n>`, never from the gate
 # file or the environment.
@@ -364,6 +364,122 @@ ws_gate() {
       *) ws_bad "leak check failed (exit $rc):"; sed 's/^/          /' "$WS_T/leak.out" ;;
     esac
   fi
+  ws_risky
+}
+# W2.10 (task 6d-1b; who approves changed by task 6fix, tasks/decisions/2026-12-10-6fix-customer-in-charge.md, answer
+# 4): a risky change to the CUSTOMER's repo passes only with the customer's own approval label on the PR, added by a
+# person (never a bot, never the operator named in GATE_OPERATOR unless they own the app repo) strictly after GitHub
+# recorded the push of the PR's head, and not removed since (scripts/lib/approval.mjs gh mode; push times from the
+# repo's activity list, never commit dates). gate-app.sh report sets GATE_OPERATOR to the App's owner; without it the
+# check FAILs (it can't tell the operator's label from the customer's). Two kinds, each with its label:
+#   - a dependency change (risky-approved): the net change touches a package manifest, lockfile or config file (the
+#     list below, at any depth, any case) or a file under a node_modules folder;
+#   - a destructive change (destructive-approved, task 6fix): the PR deletes a file, empties one, changes a file's type
+#     (a file to a symlink, say), adds or changes a symlink or submodule (it can point a migrations folder elsewhere) or
+#     a .gitattributes file, changes a .sql file that git converts on checkout (working-tree-encoding, filter, ident),
+#     or renames a .sql file or renames a file to a .sql name (any other rename is not a deletion); a .sql path anywhere
+#     in the head's tree is not a regular file (its real content isn't in the blob); or a .sql file it adds or changes
+#     holds a statement that deletes or rewrites data (scripts/lib/destructive-sql.awk, whose header lists the words:
+#     DROP, TRUNCATE, DELETE FROM, MERGE, UPDATE ... SET and upserts, ALTER ... RENAME or TYPE, and more; strings and
+#     comments read as Postgres reads them, the whole file at once).
+ws_risky() {
+  local mb dep="" del="" f b gt rc owner op head_q lab what st old mode meta
+  # Names come NUL-separated and unquoted (-z, core.quotePath=false), so a folder with non-ASCII or control characters
+  # can't hide a file; names match without case (Windows and macOS checkouts ignore it, and npm reads them there);
+  # npm's, yarn's, pnpm's and bun's manifests, lockfiles and config, and any file under a node_modules folder, count.
+  if ! mb=$(wsg -C "$WS_APP" merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null) || [ -z "$mb" ] \
+     || ! wsg -C "$WS_APP" -c core.quotePath=false diff -z --no-renames --name-only "$mb" "$PR_HEAD" -- > "$WS_T/names" 2>/dev/null \
+     || ! wsg -C "$WS_APP" -c core.quotePath=false diff -z --find-renames --raw --abbrev=40 "$mb" "$PR_HEAD" -- > "$WS_T/status" 2>/dev/null; then
+    ws_bad "dependency or destructive change: the PR's changed files can't be listed"; return
+  fi
+  while IFS= read -r -d '' f; do
+    b=${f##*/}; b=${b,,}
+    case "$b" in
+      package.json|package-lock.json|npm-shrinkwrap.json|.npmrc|yarn.lock|.yarnrc|.yarnrc.yml|.pnpmfile.cjs|.pnp.cjs|.pnp.loader.mjs|pnpm-lock.yaml|pnpm-workspace.yaml|bun.lock|bun.lockb|bunfig.toml)
+        dep=$b; break ;;
+    esac
+    f=${f,,}
+    # a node_modules folder or a node_modules entry itself (a symlink to a committed folder), and yarn's .yarn/ folder
+    case "/$f" in */node_modules/*|*/node_modules) dep=node_modules; break ;; esac
+    case "/$f" in */.yarn/*) dep=.yarn; break ;; esac
+  done < "$WS_T/names"
+  # only fixed words are printed for a destructive change, never the PR's paths or SQL. --raw -z gives
+  # ":<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0", or with R<score> (C likewise) "<old>\0<new>\0".
+  while [ -z "$del" ] && IFS= read -r -d '' meta; do
+    st=${meta##* }; mode=${meta#:* }; mode=${mode%% *}
+    old=""
+    case "$st" in R*|C*) IFS= read -r -d '' old || { ws_bad "destructive change: the PR's changed files can't be listed"; return; } ;; esac
+    IFS= read -r -d '' f || { ws_bad "destructive change: the PR's changed files can't be listed"; return; }
+    case "$st" in
+      D) del="a deleted file"; break ;;
+      T) del="a file whose type changed"; break ;;
+      R*) case "${old,,}" in *.sql) del="a renamed .sql file"; break ;; esac
+          case "${f,,}" in *.sql) del="a renamed .sql file"; break ;; esac ;;
+      A|M|C*) ;;
+      *) del="a change git can't classify"; break ;;
+    esac
+    # a symlink or submodule the PR adds or changes can point a path (a migrations folder, say) at other content
+    case "$mode" in 100644|100755) ;; 120000|160000) del="a changed symlink or submodule"; break ;; *) del="a change git can't classify"; break ;; esac
+    # git attributes can make the checked-out file differ from the blob scanned here (working-tree-encoding, filter,
+    # ident): a PR that adds or changes a .gitattributes file counts
+    case "/${f,,}" in */.gitattributes) del="a changed .gitattributes file"; break ;; esac
+    # a file emptied by the PR is a deleted file
+    if [ "$st" = M ] && [ "$(wsg -C "$WS_APP" cat-file -s "$PR_HEAD:$f" 2>/dev/null)" = 0 ]; then del="an emptied file"; break; fi
+    case "${f,,}" in *.sql) ;; *) continue ;; esac
+    # the same attributes already on the base: the scan reads the blob, the customer's tools read the checkout
+    if ! wsg -C "$WS_APP" -c core.ignorecase=true check-attr -z --source="$PR_HEAD" working-tree-encoding filter ident -- "$f" > "$WS_T/attr" 2>/dev/null; then
+      ws_bad "destructive change: a changed .sql file's git attributes can't be read"; return
+    fi
+    if tr '\0' '\n' < "$WS_T/attr" | awk 'NR % 3 == 0' | grep -qvx unspecified; then
+      del="a .sql file that git converts on checkout"; break
+    fi
+    if ! wsg -C "$WS_APP" cat-file blob "$PR_HEAD:$f" > "$WS_T/sql" 2>/dev/null; then
+      ws_bad "destructive change: a changed .sql file can't be read"; return
+    fi
+    case "$(LC_ALL=C awk -f "$WS_FW/scripts/lib/destructive-sql.awk" "$WS_T/sql" 2>/dev/null)" in
+      no) ;;
+      yes) del="a .sql statement that deletes or rewrites data"; break ;;
+      *) ws_bad "destructive change: a changed .sql file can't be scanned"; return ;;
+    esac
+  done < "$WS_T/status"
+  # a .sql symlink already on the base can point at a file the PR changes: any .sql path in the head's tree that is not
+  # a regular file counts (git ls-tree -r -z: "<mode> <type> <oid>\t<path>\0")
+  if [ -z "$del" ]; then
+    if ! wsg -C "$WS_APP" -c core.quotePath=false ls-tree -r -z "$PR_HEAD" > "$WS_T/tree" 2>/dev/null; then
+      ws_bad "destructive change: the PR's files can't be listed"; return
+    fi
+    while IFS= read -r -d '' f; do
+      mode=${f%% *}; f=${f#*$'\t'}
+      case "${f,,}" in *.sql) case "$mode" in 100644|100755) ;; *) del="a .sql path in the repo that is not a regular file"; break ;; esac ;; esac
+    done < "$WS_T/tree"
+  fi
+  if [ -z "$dep" ]; then echo "  PASS  dependency change: none (no npm, yarn, pnpm or bun manifest, lockfile or config file, nothing under node_modules)"; fi
+  if [ -z "$del" ]; then echo "  PASS  destructive change: none (no file deleted, emptied or retyped, no symlink or submodule changed; no DROP, TRUNCATE, DELETE, MERGE, UPDATE, upsert or ALTER ... RENAME/TYPE in a changed .sql file)"; fi
+  [ -n "$dep$del" ] || return
+  what=dependency; [ -z "$dep" ] && what=destructive
+  if ! gt=$(ws_secs "${GH_API_TIMEOUT:-60}"); then ws_bad "GH_API_TIMEOUT is not a number of seconds from 1 to 3600"; return; fi
+  if ! [[ $PR_REF =~ ^[a-z]+/[0-9a-z]+(-[a-z0-9]+)+$ ]]; then ws_bad "$what change: the PR's branch name can't be used in a query"; return; fi
+  owner=${WS_APP_REPO%%/*}; op=${GATE_OPERATOR:-}
+  if ! [[ $op =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$ ]]; then ws_bad "$what change: GATE_OPERATOR (the operator's GitHub login) is not set, so the customer's approval can't be told apart (run it through gate-app.sh report)"; return; fi
+  (unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
+    ws_timeout "$gt" "$WS_T/gha.err" ws_to_file "$WS_T/activity.json" gh api "repos/$WS_APP_REPO/activity?ref=refs/heads/$PR_REF&per_page=100" \
+    && ws_timeout "$gt" "$WS_T/ghe.err" ws_to_file "$WS_T/events.jsonl" gh api --paginate "repos/$WS_APP_REPO/issues/$PR_ARG/events?per_page=100" --jq '.[]' \
+    && ws_timeout "$gt" "$WS_T/ghl.err" ws_to_file "$WS_T/labels.txt" gh api --paginate "repos/$WS_APP_REPO/issues/$PR_ARG/labels?per_page=100" --jq '.[].name'); rc=$?
+  if [ $rc = 124 ]; then ws_bad "$what change: no answer from GitHub within $gt s"; return; fi
+  if [ $rc != 0 ]; then ws_bad "$what change: could not read the PR's labels, label events or pushes from GitHub (gh exit $rc)"; return; fi
+  for lab in risky-approved destructive-approved; do
+    if [ $lab = risky-approved ]; then [ -n "$dep" ] || continue; what="dependency change ($dep and maybe more)"
+    else [ -n "$del" ] || continue; what="destructive change ($del)"; fi
+    head_q=$(node "$WS_FW/scripts/lib/approval.mjs" gh "$lab" "$op" "$owner" "$PR_HEAD" "$WS_T/activity.json" "$WS_T/events.jsonl" "$WS_T/labels.txt" 2>&1); rc=$?
+    if [ $rc = 0 ] && [ "$head_q" = approved ]; then
+      echo "  PASS  $what: $lab by the customer after the last push"
+    elif [ $rc != 1 ]; then
+      # not a missing label: GitHub's answer can't be read (a label would not help, so this is not the label line)
+      ws_bad "${what%% (*}: GitHub's pushes, label events or labels can't be read (approval exit $rc)"
+    else
+      ws_bad "$what needs the customer's $lab label, added after the last push: ${head_q#not approved: }"
+    fi
+  done
 }
 # W2.2: the head GitHub reports now must be the head that was checked.
 ws_recheck() {

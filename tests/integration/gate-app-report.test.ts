@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, mkdirSync, symlinkSync, writeFileSync } fro
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  APP_ID, deletes, freshState, git, goodProtection, HEAD, pull, REPO, run, SECRET_MARKS, setup, type Fx, type Run, type State,
+  APP_ID, deletes, freshState, git, goodProtection, HEAD, pull, REPO, REPO_ID, run, SECRET_MARKS, setup, type Fx, type Run, type State,
 } from "./gate-app-fixture";
 
 const TIMEOUT = 90_000;
@@ -44,6 +44,63 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
     expect(Object.values(r.state.tokens).every((t) => t.revoked)).toBe(true);
     expect(SECRET_MARKS(r)).toEqual([]);
     expect(r.stdout).toBe("");
+  });
+
+  it("6fix: gate-check reads the customer's PR with a read token of the App (GH_TOKEN), learns the operator's login, and never gets GITHUB_TOKEN", async () => {
+    const r = await report(setup(ready()), {}, { GITHUB_TOKEN: "marker-github-token", GH_TOKEN: "marker-gh-token" });
+    expect(r.code, r.out).toBe(0);
+    expect(r.calls.filter((c) => c.gateEnv).map((c) => c.gateEnv)).toEqual([{ operator: "owner", ghToken: "ghs_", githubToken: "" }]);
+  });
+
+  const auto = (s: State) => { const fx = setup(s); writeFileSync(join(fx.keyDir, "repos.json"), JSON.stringify({ repos: { [REPO]: { id: REPO_ID, merge: "auto" } } })); return fx; };
+  const merges = (r: Run) => r.calls.filter((c) => c.method === "PUT" && /\/pulls\/7\/merge$/.test(c.url ?? ""));
+  it("6fix: the customer chose automatic merging -> after merge-gate success the App merges the PR into the customer's repo at that head; the token revoked", async () => {
+    const r = await report(auto(ready()));
+    expect(r.code, r.out).toBe(0);
+    expect(merges(r).map((c) => c.body)).toEqual([{ sha: HEAD, merge_method: "merge" }]);
+    expect(r.state.repos[REPO].pulls["7"]).toMatchObject({ state: "closed", merged: true });
+    expect(r.out).toContain("PR 7 merged automatically (merge), as the customer chose for owner/erp");
+    expect(Object.values(r.state.tokens).every((t) => t.revoked)).toBe(true);
+  });
+
+  it("6fix: automatic merging falls back to squash or rebase when the repo allows only those; a refusal by the customer's rules leaves the PR open, exit 0", async () => {
+    const notAllowed = { status: 405, body: { message: "Merge commits are not allowed on this repository." } };
+    let r = await report(auto(ready((s) => { s.mergeAnswer = { merge: notAllowed }; })));
+    expect(r.code, r.out).toBe(0);
+    expect(merges(r).map((c) => (c.body as { merge_method: string }).merge_method)).toEqual(["merge", "squash"]);
+    expect(r.out).toContain("merged automatically (squash)");
+    r = await report(auto(ready((s) => { s.mergeAnswer = { merge: { status: 405, body: { message: "At least 1 approving review is required by reviewers with write access." } } }; })));
+    expect(r.code, r.out).toBe(0);
+    expect(merges(r)).toHaveLength(1);
+    expect(r.out).toContain("automatic merge not done (GitHub answered HTTP 405); the PR stays open for the customer");
+    expect(r.state.repos[REPO].pulls["7"].state).toBe("open");
+  });
+
+  it("6fix: automatic merging is skipped when a default-branch ruleset lets the App bypass the customer's rules (read again at merge time)", async () => {
+    const r = await report(auto(ready((s) => {
+      s.repos[REPO].rulesets = [{ id: 80, name: "main rules", target: "branch", enforcement: "active", current_user_can_bypass: "always", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }, rules: [] }];
+    })));
+    expect(r.code, r.out).toBe(0);
+    expect(merges(r)).toEqual([]);
+    expect(r.out).toContain("automatic merge not done (Take this App off the bypass list of the branch ruleset 'main rules'");
+    expect(Object.values(r.state.tokens).every((t) => t.revoked)).toBe(true);
+    // gate round 2, M2: a ruleset that names the default branch only by a pattern counts too
+    const p = await report(auto(ready((s) => {
+      s.repos[REPO].rulesets = [{ id: 81, name: "all heads", target: "branch", enforcement: "active", current_user_can_bypass: "pull_requests_only", conditions: { ref_name: { include: ["refs/heads/*"], exclude: [] } }, rules: [] }];
+    })));
+    expect(p.code, p.out).toBe(0);
+    expect(merges(p)).toEqual([]);
+    expect(p.out).toContain("automatic merge not done (Take this App off the bypass list of the branch ruleset 'all heads' (GitHub says the App can bypass it: pull_requests_only)");
+    expect(p.state.repos[REPO].pulls["7"].state).toBe("open");
+  });
+
+  it("6fix: manual merging (the default), or a merge-gate failure -> no merge call ever", async () => {
+    let r = await report(setup(ready()));
+    expect(r.code, r.out).toBe(0);
+    expect(merges(r)).toEqual([]);
+    r = await report(auto(ready()), { verdict: "fail" });
+    expect(r.code, r.out).toBe(1);
+    expect(merges(r)).toEqual([]);
   });
 
   it("AC4: fail is taken as given: failure is posted even when gate-check PASSes", async () => {
@@ -193,9 +250,9 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
   it("T5: report's gate token (checks write) and read token are revoked after the POST and never printed", async () => {
     const r = await report(setup(ready()));
     expect(r.code, r.out).toBe(0);
-    expect(deletes(r).map((c) => c.kind).sort()).toEqual(["gate", "read"]);
+    expect(deletes(r).map((c) => c.kind).sort()).toEqual(["gate", "read", "read"]);
     const kinds = Object.values(r.state.tokens).map((t) => Object.keys(t.perms).sort().join(","));
-    expect(kinds.sort()).toEqual(["checks,metadata", "contents,metadata,pull_requests"]);
+    expect(kinds.sort()).toEqual(["checks,metadata", "contents,metadata,pull_requests", "contents,metadata,pull_requests"]); // 6fix: a fresh read token after gate-check
     expect(r.out).not.toContain("ghs_");
   });
 
@@ -203,7 +260,7 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
     const s = ready(); s.routes[`GET /repos/${REPO}/commits/${HEAD}/check-runs`] = { status: 500, body: {} };
     const r = await report(setup(s));
     expect(r.code, r.out).toBe(1);
-    expect(deletes(r).map((c) => c.kind).sort()).toEqual(["gate", "read"]);
+    expect(deletes(r).map((c) => c.kind).sort()).toEqual(["gate", "read", "read"]);
   });
 
   it("AC4: a workspace naming another app repo, or a repo never onboarded -> exit 2/1, nothing posted, gate-check not run", async () => {

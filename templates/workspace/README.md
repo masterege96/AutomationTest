@@ -54,31 +54,42 @@ GitHub repo for it (name `ws-<customer>`) and pushes it; the script creates noth
 - Customer values (names, hosts, keys) stay in this workspace. They never go into the framework's own lessons or
   files. No secret is ever written here either: keys live in the runner's encrypted store.
 
-## Onboarding the app repo (the one GitHub App, task 6b)
+## Onboarding the app repo (the one GitHub App, task 6b; corrected by task 6fix)
 
-The person does this once per customer, on their own computer, with their own `gh` login; agents never do it.
+The CUSTOMER owns the app repo, under their own GitHub account or their company's organization, and approves and merges
+their own pull requests (decision `2026-12-10-6fix-customer-in-charge` in the framework repo). The operator never owns,
+approves or merges customer work.
 
-1. Once, for all customers: `bash scripts/gate-app.sh create` in the framework repo. The App's key goes to
-   `~/.gate-app/key.pem` (or `GATE_APP_KEY_FILE`, an absolute path outside every git repo and cloud-synced folder),
-   readable only by the person, next to the App record `app.json`. It is never printed and never copied anywhere.
-2. Install the App on the app repo with "Only select repositories". Never on this workspace or the framework repo.
-3. `bash scripts/onboard-customer.sh <owner>/<repo> --dry-run`, read it, then run it without `--dry-run`. It refuses
-   a workspace, the framework, a fork or a repo of another account, and an App installed on all repositories. It sets
-   the Actions token read-only, the labels `destructive-approved` and `risky-approved`, branch protection (PR, up to
-   date, `merge-gate` from this App only, admins included) and a tag ruleset, and records the repo's id.
+1. Once, for all customers (the operator): `bash scripts/gate-app.sh create` in the framework repo. The App's key goes
+   to `~/.gate-app/key.pem` (or `GATE_APP_KEY_FILE`, an absolute path outside every git repo and cloud-synced folder),
+   readable only by the operator, next to the App record `app.json`. It is never printed and never copied anywhere.
+2. The customer installs the App on their app repo with "Only select repositories" (never on a workspace or the
+   framework repo) and does the checklist in their repo's settings. Required: the default branch requires the status
+   check `merge-gate` from this App (a branch ruleset or a branch protection rule), no ruleset lets an app or a role
+   bypass the pull request rule there, and the labels `destructive-approved` and `risky-approved` exist. Advised: a
+   pull request required, no force push or deletion, a tag ruleset, and the Actions workflow token read-only and unable
+   to approve pull requests. (The App setting these up for the customer is a separate paid option, not built yet.)
+3. `bash scripts/onboard-customer.sh <owner>/<repo> [--merge manual|auto] [--dry-run]` (the operator, no `gh` needed).
+   It only READS the repo through short-lived App tokens and changes nothing there. It refuses a workspace, the
+   framework, a fork, an archived or renamed repo, an installation on another account or on all repositories, and
+   prints what is missing as the customer's checklist; the repo is recorded (its id and the customer's merge choice)
+   only when every required item is there. `--merge auto`: the App merges a PR once merge-gate is green and the
+   customer's own rules allow it; `manual` (the default): the customer merges each PR.
 
 Only `scripts/gate-app.sh report` posts `merge-gate`, and only after gate-check PASSes on that head. A push token
 (`gate-app.sh token push`, one repo, one hour) can still push branches, open and label pull requests, create tags and
 releases (unless the tag ruleset is on) and send `repository_dispatch`; onboarding warns about workflows those
-triggers start. Approval labels count only from the person's own label event after the last push
-(`scripts/lib/approval.mjs`).
+triggers start. Approval labels count only from a person of the customer's (a User with access to their repo, never a
+bot and never the operator) after the last push (`scripts/lib/approval.mjs`).
 
 - **If the App key is exposed or the PC is lost:** on the App's settings page generate a new private key, save it by
   hand as a new file in the same folder as `app.json` (mode 600; on Windows owner-only), point `GATE_APP_KEY_FILE` at
   it, check it with `gate-app.sh token push` on one repo, then delete the old key on GitHub and the old file. With no
   new key ready, suspend the App's installation: every merge then waits (fails closed).
-- **If a customer leaves:** remove the repo from the installation's selected repositories (tokens stop at once; any
-  issued ones expire within an hour). Branch protection stays.
+- **If a customer leaves:** access stops at once: the customer uninstalls the App or removes the repo from its
+  selected repositories (tokens stop at once; any issued ones expire within an hour), and the operator removes the
+  repo's line from `repos.json`. The customer's data (this workspace) is deleted after a grace period (task 6h,
+  planned). The customer's own repo settings stay theirs.
 
 ## Running a task (the runner, task 6c)
 
@@ -92,7 +103,16 @@ runner refuses any change outside Allowed paths, any `.github/` change, symlinks
 check and gitleaks before it pushes.
 Every agent step runs in a fresh Docker container that sees only a scratch copy of the app and its prompt; it gets no
 GitHub token, App key or file of this repo. The runner commits as `Task Runner <runner@noreply.invalid>`, writes
-`specs/<id>/security-gate.md` and `review.md` here (pushed to `main`) and runs `gate-app.sh report`. It never merges.
+`specs/<id>/security-gate.md` and `review.md` here (pushed to `main`) and runs `gate-app.sh report`. It never merges:
+the customer merges in their own repo, or the App does when the customer chose `--merge auto`. The PR body ends with a
+plain "What happens next" note for the customer. The runner clones and fetches the customer's repo with a read token of
+the App (`gate-app.sh token read`), so a private customer repo needs no login of the operator's.
+
+**Fix rounds and spend cap (task 6fix).** When the security step says FAIL or the review asks for changes, the runner
+sends the work back to the build step with the findings, as a new round on the same task branch, up to the brief's
+`| Fix rounds | 2 |` row (0-10, default 2), while the whole task's engine cost stays under its `| Spend cap | 15 |` row
+(USD; default and upper bound the plan's `RUNNER_MAX_COST`). The customer chooses both. Earlier runs of the same task
+since its last pass count toward both limits.
 
 **Which model each step uses** (fixed rules, no AI; each step line prints the model and its cost, and the metrics
 file records the model per step). The runner picks a tier (small, default, strong) and the engine maps it to its own
@@ -127,8 +147,13 @@ on the exact tree it commits, in a container with no network and no token, `node
 Docker volume of the run, never in a folder on your drive, and is removed when the run ends); a failing test
 stops the run before the commit, prints the last lines of the output and keeps the full output in `test.log` in the
 scratch folder. A change to the dependencies is listed (added, removed, changed, with install-script and new-command
-flags) in the run's output and in the PR's Checks section, and it is a risky change: read the list and add your
-`risky-approved` label before you merge (the runner's merge-gate doesn't check that label yet).
+flags, and for each new direct package its publish date and when the package first appeared, with NEW PACKAGE for one
+younger than 90 days) in the run's output and in the PR's Checks section. It is a risky change: the run ends
+`WAITING`, and merge-gate stays red until the customer adds the `risky-approved` label after the last push (the
+operator's label never counts). The same holds for a PR that deletes, empties or retypes a file, or adds a .sql
+statement that deletes or rewrites data (DROP, TRUNCATE, DELETE, MERGE, UPDATE or upsert, ALTER ... RENAME or TYPE): it needs the
+customer's `destructive-approved` label (task 6fix). This check reads .sql files only; the reviews read the rest. The customer reads the list and adds the label; then run `bash scripts/run-task.sh --workspace <dir> --task <id> --report`: it re-checks
+the PR (no build, nothing pushed) and posts merge-gate success.
 
 - **Once:** Docker Desktop 4.28 or newer (Windows; WSL2 on) or Docker Engine 26.0.0 or newer (Linux; 25.0.5+ and
   23.0.11+ on those lines); older ones let a container on the runner's internal network send DNS queries out, and the

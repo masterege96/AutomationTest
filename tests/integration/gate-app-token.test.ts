@@ -32,6 +32,17 @@ describe.concurrent("gate-app.sh token push", { timeout: TIMEOUT }, () => {
     expect(r.calls.some((c) => c.gh)).toBe(false);
   });
 
+  it("6fix: `token read` prints one read token (contents and pull requests read, that one repo): the runner's clone of a private customer repo", async () => {
+    const r = await run(setup(freshState()), "gate-app.sh", ["token", "read", REPO]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.stdout).toMatch(/^ghs_[A-Za-z0-9]+\n$/);
+    expect(tokenPosts(r).map((c) => c.body)).toEqual([{ repository_ids: [REPO_ID], permissions: { contents: "read", pull_requests: "read" } }]);
+    const t = r.state.tokens[tokenLine(r)];
+    expect(t.perms).toEqual({ contents: "read", pull_requests: "read", metadata: "read" });
+    expect(t.repos).toEqual([REPO]);
+    expect(r.stderr).toContain("read token for owner/erp (contents and pull requests read, 1 hour)");
+  });
+
   it("T1: the token request names exactly one repo id and exactly the push permissions", async () => {
     const r = await push();
     expect(tokenPosts(r).map((c) => c.body)).toEqual([{ repository_ids: [REPO_ID], permissions: { contents: "write", pull_requests: "write" } }]);
@@ -105,8 +116,8 @@ describe.concurrent("gate-app.sh token push", { timeout: TIMEOUT }, () => {
     expect(ok.stderr).not.toContain("ghs_");
   });
 
-  it("T5: there is no `token gate` (exit 2, no token request); `token` accepts only push", async () => {
-    for (const kind of ["gate", "read", "list"]) {
+  it("T5: there is no `token gate` (exit 2, no token request); `token` accepts only push and read (6fix)", async () => {
+    for (const kind of ["gate", "merge", "list", "scan"]) {
       const r = await run(setup(freshState()), "gate-app.sh", ["token", kind, REPO]);
       expect(r.code, r.out).toBe(2);
       expect(tokenPosts(r)).toEqual([]);
