@@ -21,7 +21,7 @@ import {
 } from "../../scripts/lib/deps.mjs";
 
 const TIMEOUT = 180_000;
-const volsLeft = (rx: { dockerDir: string }) => { try { return readdirSync(join(rx.dockerDir, "vol")).filter((n) => !n.endsWith(".pid")).sort(); } catch { return []; } };
+const volsLeft = (rx: { dockerDir: string }) => { try { return readdirSync(join(rx.dockerDir, "vol")).filter((n) => !/\.(pid|labels)$/.test(n)).sort(); } catch { return []; } };
 const creates = (r: { calls: unknown[] }) => dockerCalls(r as never).filter((d) => d[0] === "create");
 const valuesAfter = (argv: string[], flag: string) => argv.flatMap((a, i) => (a === flag ? [argv[i + 1]] : []));
 const integrity = (s: string) => `sha512-${createHash("sha512").update(s).digest("base64")}`;
@@ -400,17 +400,25 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
   it("Q6: the volume can't be made, the walk gives no answer, or Docker reports a host folder or another volume at node_modules -> FAIL, no build, no volume left; a stopped run's volume is removed at the next preflight, a live run's kept", async () => {
     const cases: [string, string][] = [
       ["volume-fail", "run-task: install: docker could not create the node_modules volume"],
+      ["volume-exists", "run-task: install: a Docker volume named gate-run-"],
       ["walk-garbage", "run-task: install: the check of node_modules didn't finish (exit 0)"],
+      ["walk-exit", "run-task: install: the check of node_modules didn't finish (exit 1)"],
       ["volume-as-bind", "the container's mount /work/node_modules differs from the one asked for: the container was removed before it started"],
       ["volume-other", "the container's mount /work/node_modules differs from the one asked for: the container was removed before it started"],
+      ["volume-rw", "the container's mount /work/node_modules differs from the one asked for: the container was removed before it started"],
+      ["volume-type", "the container's mount /work/node_modules differs from the one asked for: the container was removed before it started"],
     ];
     await Promise.all(cases.map(async ([mode, want]) => {
       const rx = app();
       const r = await runTask(rx, { GATE_TEST_DOCKER: mode });
       expect(r.code, r.out).toBe(1);
       expect(lastLine(r)).toContain(want);
-      expect(volsLeft(rx)).toEqual([]);
+      // S1: a volume that was there before is not this run's: left alone (in the fake, the one the create "found")
+      expect(volsLeft(rx)).toEqual(mode === "volume-exists" ? [expect.stringMatching(/^gate-run-[0-9a-z]+-nm1$/)] : []);
       expect(pushed(rx)).toBe(false);
+      if (mode.startsWith("volume-") && mode !== "volume-as-bind" && mode !== "volume-other" && mode !== "volume-rw" && mode !== "volume-type") {
+        expect(readdirSync(scratchDirs(rx)[0]).filter((d) => d.startsWith("install-") || d.startsWith("walker-"))).toEqual([]);
+      }
     }));
     const rx = app();
     const vd = join(rx.dockerDir, "vol");
@@ -418,10 +426,12 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     writeFileSync(join(vd, "gate-run-old111111-nm1.pid"), "999999"); // no such process
     mkdirSync(join(vd, "gate-run-live22222-nm1"), { recursive: true });
     writeFileSync(join(vd, "gate-run-live22222-nm1.pid"), String(process.pid)); // alive
+    mkdirSync(join(vd, "someone-elses-volume"), { recursive: true });
+    writeFileSync(join(vd, "someone-elses-volume.pid"), "999999"); // dead PID, but not a runner name: kept
     const r = await runTask(rx);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("run-task: preflight: removed volume gate-run-old111111-nm1 left by a stopped run (pid 999999)");
-    expect(volsLeft(rx)).toEqual(["gate-run-live22222-nm1"]);
+    expect(volsLeft(rx)).toEqual(["gate-run-live22222-nm1", "someone-elses-volume"]);
   });
 
   it("Q1, X2: Docker reports an extra mount or the token file on an install or test container, or a network on the test container -> removed before it starts, FAIL", async () => {

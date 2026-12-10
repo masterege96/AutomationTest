@@ -49,12 +49,20 @@ const VD = path.join(D, "vol");
 const volDir = (n) => path.join(VD, n);
 if (a0 === "volume" && a1 === "create") {
   if (mode === "volume-fail") { process.stderr.write("fake docker: no space\n"); process.exit(1); }
-  const name = argv[argv.length - 1], li = argv.indexOf("--label");
+  const name = argv[argv.length - 1];
+  const labels = Object.fromEntries(argv.flatMap((a, i) => (a === "--label" ? [argv[i + 1].split("=")] : [])));
   fs.mkdirSync(volDir(name), { recursive: true });
-  fs.writeFileSync(volDir(name) + ".pid", li > 0 ? argv[li + 1].split("=")[1] : "");
+  fs.writeFileSync(volDir(name) + ".pid", labels["gate-runner.pid"] || "");
+  // volume-exists: as Docker does for a name made beforehand, the labels of this create are not applied
+  fs.writeFileSync(volDir(name) + ".labels", JSON.stringify(mode === "volume-exists" ? { ...labels, "gate-runner.nonce": "made-beforehand" } : labels));
   out(name); process.exit(0);
 }
-if (a0 === "volume" && a1 === "rm") { const n = argv[argv.length - 1]; fs.rmSync(volDir(n), { recursive: true, force: true }); fs.rmSync(volDir(n) + ".pid", { force: true }); process.exit(0); }
+if (a0 === "volume" && a1 === "inspect") {
+  const n = argv[argv.length - 1];
+  let labels = {}; try { labels = JSON.parse(fs.readFileSync(volDir(n) + ".labels", "utf8")); } catch { process.exit(1); }
+  out(JSON.stringify([{ Name: n, Driver: "local", Labels: labels, Options: null }])); process.exit(0);
+}
+if (a0 === "volume" && a1 === "rm") { const n = argv[argv.length - 1]; for (const x of ["", ".pid", ".labels"]) fs.rmSync(volDir(n) + x, { recursive: true, force: true }); process.exit(0); }
 if (a0 === "volume" && a1 === "ls") {
   let names = []; try { names = fs.readdirSync(VD).filter((n) => n.endsWith(".pid")); } catch {}
   for (const f of names) out(f.slice(0, -4) + " " + fs.readFileSync(path.join(VD, f), "utf8"));
@@ -94,6 +102,8 @@ if (a0 === "container" && a1 === "inspect") {
   const kind = c.mounts.some((m) => m.Destination === "/install") ? "install" : c.mounts.some((m) => m.Destination === "/work/node_modules") ? "test" : c.mounts.some((m) => m.Destination === "/walker") ? "walk" : "engine";
   if (mode === "volume-as-bind" && kind === "test") { const m = c.mounts.find((x) => x.Destination === "/work/node_modules"); m.Type = "bind"; m.Source = process.env.HOME; delete m.Name; }
   if (mode === "volume-other" && kind === "test") c.mounts.find((x) => x.Destination === "/work/node_modules").Name = "gate-run-other-nm1";
+  if (mode === "volume-rw" && kind === "test") c.mounts.find((x) => x.Destination === "/work/node_modules").RW = true;
+  if (mode === "volume-type" && kind === "test") c.mounts.find((x) => x.Destination === "/work/node_modules").Type = "bind";
   if (mode === "tool-extra-mount" && kind !== "engine") c.mounts.push({ Type: "bind", Source: process.env.HOME, Destination: "/host", RW: true });
   if (mode === "tool-net" && kind === "test") c.net = "bridge";
   if (mode === "tool-token" && kind !== "engine") c.mounts.push({ Type: "bind", Source: "/x", Destination: "/run/secrets/claude", RW: false });
@@ -121,6 +131,7 @@ if (a0 === "start") {
     fs.writeFileSync(w, fs.readFileSync(w, "utf8").replace('walkModules("/nm"', "walkModules(" + JSON.stringify(src("/nm")))); 
     fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify({ walk: c.cmd, net: c.net, mounts: c.mounts.map((m) => m.Destination + (m.RW ? ":rw" : ":ro")) }) + "\n");
     if (mode === "walk-garbage") { out("not json"); process.exit(0); }
+    if (mode === "walk-exit") { out('{"files":1,"bytes":1}'); process.exit(1); }
     const ch = cp.spawn(process.execPath, [w, ...c.cmd.slice(2)], { stdio: ["ignore", "inherit", "inherit"] });
     fs.writeFileSync(path.join(D, id + ".pid"), String(ch.pid));
     ch.on("close", (code, sig) => process.exit(sig ? 137 : code));

@@ -16,7 +16,8 @@
 //               bins), then npm runs in a fresh token-less container from the install image, on its own internal
 //               network whose proxy reaches registry.npmjs.org only, with lifecycle scripts off three ways; a missing
 //               lockfile is resolved by the runner with --before (versions older than RUNNER_DEP_MIN_AGE_DAYS); the
-//               installed node_modules is walked on this side (no link out, no FIFO, hard link or setuid, size caps)
+//               installed node_modules (a Docker volume of the run, Q6) is walked in a sealed container from the
+//               install image (no link out, no FIFO, hard link or setuid, size caps)
 //   build       the engine in a fresh container: the scratch copy (no .git) at /work rw, the prompt at /in ro, the
 //               token file at /run/secrets/claude ro, nothing else (I1-I6, E1-E3); every engine step runs with the
 //               model the dispatcher rules pick (modelFor: a tier from the brief and the diff, the adapter's name for it)
@@ -653,7 +654,7 @@ async function toolStep(ctx, kind, label, mounts, envs, cmd, { limit, log, watch
     const bad = ins.status !== 0 ? "docker inspect failed" : inspectProblem(ctx, j, mounts, { image: ctx.rec.installImage, network });
     if (bad) stop(`${bad}: the container was removed before it started`);
     const r = await dockerStart(id, limit, { log, cap: 5 << 20, watch });
-    if (r.timedOut) stop(`${kind === "test" ? "the tests" : "npm"} ran longer than ${limit} s: the container was stopped`);
+    if (r.timedOut) stop(`${kind === "test" ? "the tests" : kind === "walk" ? "the check of node_modules" : "npm"} ran longer than ${limit} s: the container was stopped`);
     if (r.stopped) stop(`${r.stopped}: the container was stopped`);
     return r;
   } finally {
@@ -675,9 +676,23 @@ const INSTALL_FILES = ["package.json", "package-lock.json", "runner.npmrc", "glo
 function newVolume(ctx, n) {
   const name = `gate-run-${ctx.runId}-nm${n}`;
   if (!VOL_RE.test(name)) stop("internal: the volume name is malformed", 2);
-  const r = docker(["volume", "create", "--label", `gate-runner.pid=${process.pid}`, name], { soft: true, timeout: 60_000 });
+  // a volume of that name made beforehand (say a bind to a host folder) would be reused silently: the volume must carry
+  // this create's random nonce (S1)
+  const nonce = randomBytes(12).toString("hex");
+  (ctx.volumes ||= new Set()).add(name); // removed at the run's end even when a check below stops it
+  const r = docker(["volume", "create", "--label", `gate-runner.pid=${process.pid}`, "--label", `gate-runner.nonce=${nonce}`, name], { soft: true, timeout: 60_000 });
   if (r.status !== 0 || r.stdout.trim().split(/\r?\n/).pop() !== name) stop("docker could not create the node_modules volume");
-  (ctx.volumes ||= new Set()).add(name);
+  const ins = docker(["volume", "inspect", name], { soft: true, timeout: 60_000 });
+  let j = null;
+  try { j = JSON.parse(ins.stdout); } catch { j = null; }
+  const v = Array.isArray(j) && j.length === 1 ? j[0] : null;
+  const labels = v && v.Labels && typeof v.Labels === "object" ? v.Labels : {};
+  // Docker applies no labels when the name already exists, so this create's nonce proves the volume is new (and so
+  // made with the default driver and no options)
+  if (ins.status !== 0 || !v || v.Name !== name || labels["gate-runner.pid"] !== String(process.pid) || labels["gate-runner.nonce"] !== nonce) {
+    ctx.volumes.delete(name); // not ours: never removed by this run
+    stop(`a Docker volume named ${name} already existed or is not a plain local volume: refused`);
+  }
   return name;
 }
 function dropVolume(ctx, name) {
@@ -698,7 +713,7 @@ async function walkInVolume(ctx, vol, n) {
   try {
     fs.copyFileSync(path.join(FW, "scripts", "lib", "deps.mjs"), path.join(d, "deps.mjs"));
     fs.writeFileSync(path.join(d, "walk.mjs"), WALKER, { flag: "wx", mode: 0o644 });
-    const bytes = ctx.maxModulesMb << 20;
+    const bytes = ctx.maxModulesMb * 1048576; // not << 20: 2048 MB and up would overflow
     const r = await toolStep(ctx, "walk", `walk${n}`, [{ src: d, dst: "/walker", ro: true }, { vol, dst: "/nm", ro: true }], { HOME: "/home/agent", PATH: TOOL_PATH },
       ["node", "/walker/walk.mjs", String(bytes), String(MAX_FILES)], { limit: ctx.installTimeout });
     const last = r.code === 0 ? r.out.split(/\r?\n/).filter((l) => l.trim()).pop() : "";
@@ -761,7 +776,8 @@ async function npmInstall(ctx, pkgBuf, lockBuf, resolve) {
   if (bp) stop(bp);
   const lockSha = sha256hex(lb);
   const dir = fresh(`install-${n}`, lb, true);
-  const vol = newVolume(ctx, n);
+  let vol;
+  try { vol = newVolume(ctx, n); } catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw e; }
   const fail = (why) => { fs.rmSync(dir, { recursive: true, force: true }); dropVolume(ctx, vol); stop(why); };
   let r;
   try {
