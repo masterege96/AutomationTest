@@ -24,12 +24,13 @@ function word_start(ch) { return ch ~ /^[A-Za-z_]$/ || ch > "~" }
 function word_cont(ch)  { return word_start(ch) || ch ~ /^[0-9$]$/ }
 function tag_cont(ch)   { return word_start(ch) || ch ~ /^[0-9]$/ }
 function semi(ch)       { return ch == ";" ? " " : ch }
-function destructive(t,   B, E) {
+function destructive(t,   B, E, S, u) {
   B = "(^|[^a-z0-9_$])"; E = "([^a-z0-9_$]|$)"; S = "[^a-z0-9_$](.*[^a-z0-9_$])?"
   if (index(t, "\047") == 0 && index(t, "$") == 0 && t ~ /^ ?(grant|revoke|alter default privileges)([^a-z0-9_$]|$)/) return 0
   if (t ~ (B "(drop|truncate|lo_unlink|lo_truncate|lo_truncate64|lo_put|lowrite|lo_export|pg_file_write|pg_file_unlink|pg_file_rename|pg_drop_replication_slot)" E)) return 1
   if (t ~ (B "(set schema|detach partition|create( or replace)? rule|(to|from) program)" E)) return 1
-  if (t ~ (B "copy" S "to '")) return 1
+  # COPY ... TO anything but STDOUT writes a server file, whatever quote the name has
+  if (t ~ (B "copy" S "to" E)) { u = t; gsub(/(^|[^a-z0-9_$])to stdout([^a-z0-9_$]|$)/, " ", u); if (u ~ (B "copy" S "to" E)) return 1 }
   if (t ~ (B "delete from" E)) return 1
   if (t ~ (B "merge into" E)) return 1
   # a foreign key's ON UPDATE / ON DELETE action is not a data change, but only in a plain CREATE TABLE or ALTER TABLE
