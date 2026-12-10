@@ -15,7 +15,7 @@ import {
   BRANCH, BRIEF, CLAUDE_TOKEN, dockerCalls, INSTALL_IMAGE, lastLine, metrics, npmCalls, pub, RECORD, ready, REGISTRY_DEFAULT, remoteBranch, runTask, rxSetup, scratchDirs, testCalls,
   type Plan, type Rx, type RxOpts,
 } from "./run-task-fixture";
-import { checkMounts, hideToken, metricsProblem, parseBrief, redact } from "../../scripts/lib/runner.mjs";
+import { checkMounts, hideToken, labelLine, metricsProblem, parseBrief, redact } from "../../scripts/lib/runner.mjs";
 import {
   binProblem, depChanges, lockProblem, newDirectProblem, packageProblem, rangeOk, registryFacts, tarballUrl, testArgv, walkModules,
 } from "../../scripts/lib/deps.mjs";
@@ -659,6 +659,14 @@ describe("deps.mjs and the runner's 6d parts: pure", () => {
       expect(registryFacts(bad, "2.1.0", NOW), JSON.stringify(bad)).toEqual({ text: "registry facts: unreadable", young: false });
     }
     expect(registryFacts({ time: Object.assign(Object.create({ "2.1.0": "2026-09-01T08:00:00Z" }), { created: "2016-12-01T10:00:00Z" }) }, "2.1.0", NOW).text).toBe("registry facts: unreadable"); // own keys only
+  });
+
+  it("Z2 (c), 6d-1b: labelLine takes gate-check's label line for every printed file name, and nothing else", () => {
+    for (const n of ["package.json", ".npmrc", "node_modules", ".yarn", "pnpm-lock.yaml", "bun.lockb"]) {
+      expect(labelLine(`    |    |   FAIL  dependency change (${n} and maybe more) needs owner's risky-approved label, added after the last push: x`), n).toBe(true);
+    }
+    expect(labelLine("  FAIL  dependency change: GitHub's pushes, label events or labels can't be read (approval exit 2)")).toBe(false);
+    expect(labelLine("  FAIL  leak check: x")).toBe(false);
   });
 
   it("V1: testArgv maps the allowed forms to fixed argv and nothing else", () => {

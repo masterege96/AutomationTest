@@ -1886,11 +1886,13 @@ async function report(ctx, pass) {
   // line of gate-check is its dependency-change line, and gate-check ran (its last line is there)
   const fails = r.out.split(/\r?\n/).filter((l) => /^[\s|]*FAIL {2}/.test(l));
   ctx.labelOnly = pass && m && m[1] === "failure" && /gate-check: FAIL/.test(r.out) && /merge-gate failure posted on [0-9a-f]{12} \(gate-check exited 1\)/.test(r.out) && fails.length > 0
-    && fails.every((l) => /^[\s|]*FAIL {2}dependency change \([a-z.-]+ and maybe more\) needs [A-Za-z0-9-]+'s risky-approved label/.test(l));
+    && fails.every(labelLine);
   say(`run-task: report: merge-gate ${ctx.metrics.merge_gate || "NOT posted"} on ${ctx.prUrl}`);
   if (!m) stop(`gate-app.sh report posted nothing (exit ${r.code})`);
 }
 
+// labelLine (6d-1b): gate-check's FAIL line for a dependency change that only lacks the owner's risky-approved label
+export const labelLine = (l) => /^[\s|]*FAIL {2}dependency change \([a-z._-]+ and maybe more\) needs [A-Za-z0-9-]+'s risky-approved label/.test(l);
 // finish: the run's end once merge-gate is posted. Success: DONE. Only the person's risky-approved label missing
 // (6d-1b): WAITING, exit 0, and the one command that re-checks after the label. Anything else: a failure at report.
 function finish(ctx, wsArg, id) {

@@ -620,6 +620,10 @@ describe("AC4: gate-check in workspace mode", () => {
         [{ "bun.lock": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (bun.lock and maybe more)"],
         [{ "BUN.LOCKB": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (bun.lockb and maybe more)"],
         [{ "src/Node_Modules/evil/index.js": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "risky-approved\n", "", "PASS  dependency change (node_modules and maybe more)"],
+        [{ "node_modules": "../vendor\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (node_modules and maybe more)"],
+        [{ ".yarn/plugins/x.cjs": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (.yarn and maybe more)"],
+        [{ ".pnp.cjs": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (.pnp.cjs and maybe more)"],
+        [{ "bunfig.toml": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (bunfig.toml and maybe more)"],
         [{ "yarn.lock": "x\n" }, "{not json", "risky-approved\n", "", "FAIL  dependency change: GitHub's pushes, label events or labels can't be read (approval exit 2)"],
       ];
       for (const [files, events, labels, other, want] of cases) {

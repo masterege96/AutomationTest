@@ -383,13 +383,15 @@ ws_risky() {
   while IFS= read -r -d '' f; do
     b=${f##*/}; b=${b,,}
     case "$b" in
-      package.json|package-lock.json|npm-shrinkwrap.json|.npmrc|yarn.lock|.yarnrc|.yarnrc.yml|.pnpmfile.cjs|pnpm-lock.yaml|pnpm-workspace.yaml|bun.lock|bun.lockb)
+      package.json|package-lock.json|npm-shrinkwrap.json|.npmrc|yarn.lock|.yarnrc|.yarnrc.yml|.pnpmfile.cjs|.pnp.cjs|.pnp.loader.mjs|pnpm-lock.yaml|pnpm-workspace.yaml|bun.lock|bun.lockb|bunfig.toml)
         dep=$b; break ;;
     esac
     f=${f,,}
-    case "/$f" in */node_modules/*) dep=node_modules; break ;; esac
+    # a node_modules folder or a node_modules entry itself (a symlink to a committed folder), and yarn's .yarn/ folder
+    case "/$f" in */node_modules/*|*/node_modules) dep=node_modules; break ;; esac
+    case "/$f" in */.yarn/*) dep=.yarn; break ;; esac
   done < "$WS_T/names"
-  # only the file's own name (one of the list above, lower-cased) or "node_modules" is printed, never the PR's path
+  # only the file's own name (one of the list above, lower-cased), "node_modules" or ".yarn" is printed, never the PR's path
   if [ -z "$dep" ]; then echo "  PASS  dependency change: none (no npm, yarn, pnpm or bun manifest, lockfile or config file, nothing under node_modules)"; return; fi
   if ! gt=$(ws_secs "${GH_API_TIMEOUT:-60}"); then ws_bad "GH_API_TIMEOUT is not a number of seconds from 1 to 3600"; return; fi
   if ! [[ $PR_REF =~ ^[a-z]+/[0-9a-z]+(-[a-z0-9]+)+$ ]]; then ws_bad "dependency change: the PR's branch name can't be used in a query"; return; fi

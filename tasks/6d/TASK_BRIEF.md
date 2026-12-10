@@ -273,4 +273,8 @@ fails without it (checked by mutation: each fix reverted alone makes a test fail
   unreadable GitHub answer gets its own FAIL line, so it never reads as "waiting for the label"; WAITING also needs
   gate-app's reason to be "gate-check exited 1". Registry reads run four at a time. A second `--report` keeps the
   dependency counts. Round 6 Low 7 (live check of the activity list and `gh --jq` output) is carried: both fail closed.
+- **Gate round 7 Lows fixed:** a `node_modules` entry itself (a symlink to a committed folder) and yarn's `.yarn/`,
+  `.pnp.cjs`, `.pnp.loader.mjs` and `bunfig.toml` count too; the WAITING match takes `node_modules` and `.yarn`
+  (`labelLine`, unit-tested). Carried (messages only): gate-app reports only its first failure reason, so a broken
+  branch protection together with a missing label can still read WAITING; merge-gate stays red either way.
 
