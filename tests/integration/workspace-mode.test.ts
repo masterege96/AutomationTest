@@ -130,6 +130,8 @@ beforeAll(() => {
       'n=$(wc -l < "$d/calls" | tr -d " ")',
       '[ -f "$d/sleep" ] && sleep "$(cat "$d/sleep")"',
       '[ -f "$d/exit" ] && exit "$(cat "$d/exit")"',
+      '[ -f "$d/sleep-$n" ] && sleep "$(cat "$d/sleep-$n")"',
+      '[ -f "$d/exit-$n" ] && exit "$(cat "$d/exit-$n")"',
       'f="$d/resp-$n.json"; [ -f "$f" ] || f="$d/resp.json"',
       'cat "$f"',
       "",
@@ -583,10 +585,82 @@ describe("AC4: gate-check in workspace mode", () => {
         "  PASS  specs/1a/security-gate.md: PASS (bound to this app repo, PR, head commit and workspace)",
         "  PASS  specs/1a/review.md: APPROVE (bound to this app repo, PR, head commit and workspace)",
         "  PASS  leak check: the PR's commits, branch, title and body hold nothing of the person's side",
+        "  PASS  dependency change: none (no npm manifest, lockfile or config file changed)",
         "  PASS  merge-gate spoofing: no workflow at the head can report merge-gate",
         "  PASS  the PR's head, title and body are unchanged since the check started",
       ]);
       expect(readFileSync(join(gh, "calls"), "utf8")).toBe(`api repos/${APP_REPO}/pulls/7\napi repos/${APP_REPO}/pulls/7\n`);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "W2.10, Z2 (c) (6d-1b): a PR that changes an npm manifest, lockfile or .npmrc anywhere needs the app owner's risky-approved label added after GitHub's last push time; the API is asked for pushes, label events and labels",
+    () => {
+      const owner = APP_REPO.split("/")[0];
+      const lab = (login: string, at: string, type = "User") => JSON.stringify({ event: "labeled", label: { name: "risky-approved" }, actor: { login, type }, created_at: at });
+      const pushes = (h: string, at = "2026-12-07T10:00:00Z") => JSON.stringify([{ after: h, timestamp: at }]);
+      const cases: [Record<string, string>, string, string, string, string][] = [
+        [{ "package.json": "{}\n" }, lab(owner, "2026-12-07T10:05:00Z"), "risky-approved\n", "", "PASS  dependency change (package.json and maybe more): risky-approved by acme-co after the last push"],
+        [{ "web/.npmrc": "x=1\n" }, lab(owner, "2026-12-07T10:05:00Z"), "risky-approved\n", "", "PASS  dependency change (.npmrc and maybe more)"],
+        [{ "a/b/pnpm-lock.yaml": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (pnpm-lock.yaml and maybe more) needs acme-co's risky-approved label, added after the last push: risky-approved is not on the PR now"],
+        [{ "package-lock.json": "{}\n" }, lab("dev1", "2026-12-07T10:05:00Z"), "risky-approved\n", "", "risky-approved was not added by acme-co"],
+        [{ "package-lock.json": "{}\n" }, lab(owner, "2026-12-07T10:05:00Z", "Bot"), "risky-approved\n", "", "risky-approved was not added by acme-co"],
+        [{ "npm-shrinkwrap.json": "{}\n" }, lab(owner, "2026-12-07T09:00:00Z"), "risky-approved\n", "", "acme-co added risky-approved before the last push"],
+        [{ "yarn.lock": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "risky-approved\n", "other", "the newest push to the PR's branch is not the PR's head"],
+        [{ "yarn.lock": "x\n" }, "{not json", "risky-approved\n", "", "FAIL  dependency change (yarn.lock and maybe more) needs acme-co's risky-approved label, added after the last push: approval: the activity, events or labels file can't be read"],
+      ];
+      for (const [files, events, labels, other, want] of cases) {
+        const ws = makeWorkspace();
+        const a = makeApp();
+        commit(a.dir, files, "deps");
+        gates(ws, a);
+        const h = head(a);
+        const gh = ghDir(prJson(a), pushes(other ? "f".repeat(40) : h), events + "\n", labels, prJson(a));
+        const r = gate(ws, a, gh);
+        expect(r.out).toContain(want);
+        if (want.startsWith("PASS")) expectGatePass(r);
+        else expect(r.code, r.out).toBe(1);
+        expect(readFileSync(join(gh, "calls"), "utf8")).toBe([
+          `api repos/${APP_REPO}/pulls/7`,
+          `api repos/${APP_REPO}/activity?ref=refs/heads/${BRANCH}&per_page=100`,
+          `api --paginate repos/${APP_REPO}/issues/7/events?per_page=100 --jq .[]`,
+          `api --paginate repos/${APP_REPO}/issues/7/labels?per_page=100 --jq .[].name`,
+          `api repos/${APP_REPO}/pulls/7`, "",
+        ].join("\n"));
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "W2.10 (6d-1b): a dependency change with a PR branch name that can't go in a query, or gh failing or silent on the label reads: FAIL, never PASS",
+    () => {
+      const ws = makeWorkspace();
+      const a = makeApp();
+      commit(a.dir, { "package.json": "{}\n" }, "deps");
+      gates(ws, a);
+      const odd = gate(ws, a, ghDir(prJson(a, { ref: "feat/1a-cart&x=1" }), prJson(a, { ref: "feat/1a-cart&x=1" })));
+      expect(odd.code, odd.out).toBe(1);
+      expect(failLines(odd)).toContain("  FAIL  dependency change: the PR's branch name can't be used in a query");
+      const dead = gate(ws, a, ghDir(prJson(a), "[]", "", "", prJson(a)), { env: { GH_API_TIMEOUT: "0" } });
+      expect(dead.code, dead.out).toBe(1);
+      expect(dead.out).toContain("GH_API_TIMEOUT is not a number of seconds from 1 to 3600");
+      const none = gate(ws, a, ghDir(prJson(a), "[]", "", "", prJson(a)));
+      expect(none.code, none.out).toBe(1);
+      expect(none.out).toContain("GitHub lists no push to the PR's branch");
+      for (const n of [2, 3, 4]) {
+        const g = ghDir(prJson(a), "[]", "", "", prJson(a));
+        writeFileSync(join(g, `exit-${n}`), "4");
+        const r = gate(ws, a, g);
+        expect(r.code, r.out).toBe(1);
+        expect(failLines(r)).toContain("  FAIL  dependency change: could not read the PR's labels, label events or pushes from GitHub (gh exit 4)");
+      }
+      const s = ghDir(prJson(a), "[]", "", "", prJson(a));
+      writeFileSync(join(s, "sleep-3"), "5");
+      const late = gate(ws, a, s, { env: { GH_API_TIMEOUT: "1" } });
+      expect(late.code, late.out).toBe(1);
+      expect(failLines(late)).toContain("  FAIL  dependency change: no answer from GitHub within 1 s");
     },
     TIMEOUT,
   );

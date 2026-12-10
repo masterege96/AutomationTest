@@ -127,8 +127,11 @@ on the exact tree it commits, in a container with no network and no token, `node
 Docker volume of the run, never in a folder on your drive, and is removed when the run ends); a failing test
 stops the run before the commit, prints the last lines of the output and keeps the full output in `test.log` in the
 scratch folder. A change to the dependencies is listed (added, removed, changed, with install-script and new-command
-flags) in the run's output and in the PR's Checks section, and it is a risky change: read the list and add your
-`risky-approved` label before you merge (the runner's merge-gate doesn't check that label yet).
+flags, and for each new direct package its publish date and when the package first appeared, with NEW PACKAGE for one
+younger than 90 days) in the run's output and in the PR's Checks section. It is a risky change: the run ends
+`WAITING`, and merge-gate stays red until you, the app repo's owner, add the `risky-approved` label after the last push.
+Read the list, add the label, then run `bash scripts/run-task.sh --workspace <dir> --task <id> --report`: it re-checks
+the PR (no build, nothing pushed) and posts merge-gate success.
 
 - **Once:** Docker Desktop 4.28 or newer (Windows; WSL2 on) or Docker Engine 26.0.0 or newer (Linux; 25.0.5+ and
   23.0.11+ on those lines); older ones let a container on the runner's internal network send DNS queries out, and the

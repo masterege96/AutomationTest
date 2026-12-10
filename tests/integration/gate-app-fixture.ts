@@ -69,6 +69,8 @@ export interface Repo {
   protection: Record<string, unknown> | null; // GET shape
   rulesets: Record<string, unknown>[];
   pulls: Record<string, Record<string, unknown>>;
+  issueEvents?: Record<string, unknown[]>; // task 6d-1b: a PR's label events (GET issues/<n>/events)
+  issueLabels?: Record<string, string[]>; // and its label names now
 }
 export interface State {
   user: { login: string; id: number; plan: { name: string } };
@@ -86,6 +88,11 @@ export interface State {
   delays?: Record<string, number>; // "<METHOD> <path>" -> ms before the request is handled (dropped if the client left)
   nextId: number;
   bare?: string; // a bare git repo standing in for the app repo's git side: PRs (6c runner) read their heads from it
+  // task 6d-1b: npm registry documents by package name (a string: a redirect there); GitHub's push list per ref
+  // (else one push of the ref's tip at pushTime, or now)
+  npmDocs?: Record<string, unknown>;
+  activity?: Record<string, { after: string; timestamp: string }[]>;
+  pushTime?: string;
 }
 export function repo(full: string, over: Partial<Repo> = {}): Repo {
   const [login] = full.split("/");
@@ -149,6 +156,15 @@ const srv = http.createServer((req, res) => {
     const auth = req.headers.authorization || "";
     const u = new URL(req.url, "http://x"), p = u.pathname;
     let body = null; try { body = raw ? JSON.parse(raw) : null; } catch { body = "<not json>"; }
+    // task 6d-1b: the npm registry's package documents for the runner's dates (state npmDocs[name], else 404)
+    if (p.startsWith("/npm-registry/") && req.method === "GET") {
+      const name = decodeURIComponent(p.slice(14));
+      log({ registry: name });
+      const d = (S.npmDocs || {})[name];
+      if (typeof d === "string") { res.writeHead(302, { location: d }); return res.end(); } // a redirect: the runner never follows one
+      res.writeHead(d ? 200 : 404, { "content-type": "application/json" });
+      return res.end(JSON.stringify(d || { error: "Not found" }));
+    }
     let who = "none";
     if (auth === "person") who = "person";
     else if (auth.startsWith("Bearer ")) {
@@ -270,6 +286,16 @@ const srv = http.createServer((req, res) => {
       if (pr && S.bare && pr.html_url) { const h = refOf(S, "refs/heads/" + pr.head.ref); if (h) { pr.head.sha = h; save(S); } } // a push moves a runner PR's head
       return pr ? send(200, pr) : send(404, {});
     }
+    // task 6d-1b (gate-check's risky-approved check, the person's gh): the branch's pushes (state activity[ref], else one
+    // push of the ref's tip now, or at state pushTime), and a PR's label events and labels (repos[..].issueEvents/issueLabels)
+    if (rest === "/activity" && who === "person") {
+      const ref = u.searchParams.get("ref") || "";
+      if (S.activity && S.activity[ref]) return send(200, S.activity[ref]);
+      const tip = S.bare ? refOf(S, ref) : "";
+      return send(200, tip ? [{ id: 1, before: "0".repeat(40), after: tip, ref, timestamp: S.pushTime || new Date().toISOString().replace(/\.\d+Z$/, "Z"), activity_type: "push" }] : []);
+    }
+    if ((m = rest.match(/^\/issues\/(\d+)\/events$/)) && who === "person") return send(200, (R.issueEvents || {})[m[1]] || []);
+    if ((m = rest.match(/^\/issues\/(\d+)\/labels$/)) && who === "person") return send(200, ((R.issueLabels || {})[m[1]] || []).map((n) => ({ name: n })));
     // task 6c (the runner): open a PR with the push token, list the open PRs of a branch
     if (rest === "/pulls" && req.method === "POST" && who === "token") {
       if (tok.perms.pull_requests !== "write") return send(403, { message: "Resource not accessible by integration" });
@@ -306,11 +332,11 @@ const fs = require("fs"), http = require("http");
 const argv = process.argv.slice(2);
 fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify({ gh: argv }) + "\n");
 if (argv[0] !== "api") { process.stderr.write("fake gh: only api\n"); process.exit(3); }
-let method = "GET", path = "", input = false, inc = false;
+let method = "GET", path = "", input = false, inc = false, jq = "";
 for (let i = 1; i < argv.length; i++) {
   const a = argv[i];
   if (a === "--method") method = argv[++i]; else if (a === "-H") i++; else if (a === "--input") { input = true; i++; }
-  else if (a === "-i") inc = true; else path = a;
+  else if (a === "-i") inc = true; else if (a === "--paginate") {} else if (a === "--jq") jq = argv[++i]; else path = a;
 }
 const body = input ? fs.readFileSync(0, "utf8") : undefined;
 const u = new URL(process.env.GATE_TEST_API_URL + "/" + path);
@@ -321,6 +347,8 @@ const req = http.request(u, { method, headers: { authorization: "person", "conte
       for (const [k, v] of Object.entries(res.headers)) h += k + ": " + v + "\r\n";
       process.stdout.write(h + "\r\n");
     }
+    // --jq: the two forms gate-check uses, '.[]' (one JSON value per line) and '.[].name' (one raw name per line)
+    if (jq && res.statusCode < 400) { const a = JSON.parse(out); out = a.map((x) => (jq === ".[].name" ? x.name : JSON.stringify(x)) + "\n").join(""); }
     process.stdout.write(out);
     if (res.statusCode >= 400) process.stderr.write("gh: (HTTP " + res.statusCode + ")\n");
     process.exit(res.statusCode >= 400 ? 1 : 0);
@@ -442,7 +470,7 @@ export function baseEnv(fx: Fx, url: string, extra: Record<string, string | unde
   }
   Object.assign(env, GIT_ENV, {
     HOME: fx.home, PATH: `${fx.bin}:${process.env.PATH}`, TMPDIR: join(fx.tmp, "t"), OSTYPE: "linux-gnu", NO_PROXY: "127.0.0.1",
-    GATE_GITHUB_API: url, GATE_TEST_API_URL: url, GATE_TEST_LOG: fx.log, GATE_TEST_STATE: fx.stateFile, GATE_TEST_MANIFEST: fx.manifest,
+    GATE_GITHUB_API: url, RUNNER_NPM_REGISTRY_API: `${url}/npm-registry`, GATE_TEST_API_URL: url, GATE_TEST_LOG: fx.log, GATE_TEST_STATE: fx.stateFile, GATE_TEST_MANIFEST: fx.manifest,
   });
   for (const [k, v] of Object.entries(extra)) { if (v === undefined) delete env[k]; else env[k] = v; }
   return env;

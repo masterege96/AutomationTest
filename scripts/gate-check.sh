@@ -231,7 +231,7 @@ case $WS_ANY in
       esac; shift 2
     done ;;
 esac
-# ---------- Workspace mode (task 6a-2, AC4; threat model specs/6a W2.1-W2.9, W4, W5) ----------
+# ---------- Workspace mode (task 6a-2, AC4; threat model specs/6a W2.1-W2.9, W4, W5; W2.10 from 6d-1b) ----------
 # Every git call goes to the app clone with the safe options of scripts/lib/workspace.sh (W1.9, W4.5); no env input
 # (FRAMEWORK_*, PR_*, GITHUB_*) is read. The PR comes from `gh api repos/<app: line>/pulls/<n>`, never from the gate
 # file or the environment.
@@ -363,6 +363,37 @@ ws_gate() {
       124) ws_bad "leak check: no result within $tmo s" ;;
       *) ws_bad "leak check failed (exit $rc):"; sed 's/^/          /' "$WS_T/leak.out" ;;
     esac
+  fi
+  ws_risky
+}
+# W2.10 (task 6d-1b, threat model 6d Z2 (c)): a PR whose net change touches an npm manifest, lockfile or config file
+# (package.json, package-lock.json, npm-shrinkwrap.json, .npmrc, yarn.lock, pnpm-lock.yaml, at any depth) is a
+# dependency change: it passes only with the person's risky-approved label, added by the app repo's owner (the person:
+# onboarding takes only repos of their own account) strictly after GitHub recorded the push of the PR's head, and not
+# removed since (scripts/lib/approval.mjs gh mode; push times from the repo's activity list, never commit dates).
+ws_risky() {
+  local mb names dep gt rc who head_q
+  if ! mb=$(wsg -C "$WS_APP" merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null) || [ -z "$mb" ] \
+     || ! names=$(wsg -C "$WS_APP" diff --no-renames --name-only "$mb" "$PR_HEAD" -- 2>/dev/null); then
+    ws_bad "dependency change: the PR's changed files can't be listed"; return
+  fi
+  dep=$(printf '%s\n' "$names" | grep -E '(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|\.npmrc|yarn\.lock|pnpm-lock\.yaml)$' | head -n 1)
+  dep=${dep##*/} # only the file's own name (one of the six above) is printed, never the PR's path
+  if [ -z "$dep" ]; then echo "  PASS  dependency change: none (no npm manifest, lockfile or config file changed)"; return; fi
+  if ! gt=$(ws_secs "${GH_API_TIMEOUT:-60}"); then ws_bad "GH_API_TIMEOUT is not a number of seconds from 1 to 3600"; return; fi
+  if ! [[ $PR_REF =~ ^[a-z]+/[0-9a-z]+(-[a-z0-9]+)+$ ]]; then ws_bad "dependency change: the PR's branch name can't be used in a query"; return; fi
+  who=${WS_APP_REPO%%/*}
+  (unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
+    ws_timeout "$gt" "$WS_T/gha.err" ws_to_file "$WS_T/activity.json" gh api "repos/$WS_APP_REPO/activity?ref=refs/heads/$PR_REF&per_page=100" \
+    && ws_timeout "$gt" "$WS_T/ghe.err" ws_to_file "$WS_T/events.jsonl" gh api --paginate "repos/$WS_APP_REPO/issues/$PR_ARG/events?per_page=100" --jq '.[]' \
+    && ws_timeout "$gt" "$WS_T/ghl.err" ws_to_file "$WS_T/labels.txt" gh api --paginate "repos/$WS_APP_REPO/issues/$PR_ARG/labels?per_page=100" --jq '.[].name'); rc=$?
+  if [ $rc = 124 ]; then ws_bad "dependency change: no answer from GitHub within $gt s"; return; fi
+  if [ $rc != 0 ]; then ws_bad "dependency change: could not read the PR's labels, label events or pushes from GitHub (gh exit $rc)"; return; fi
+  head_q=$(node "$WS_FW/scripts/lib/approval.mjs" gh risky-approved "$who" "$PR_HEAD" "$WS_T/activity.json" "$WS_T/events.jsonl" "$WS_T/labels.txt" 2>&1); rc=$?
+  if [ $rc = 0 ] && [ "$head_q" = approved ]; then
+    echo "  PASS  dependency change ($dep and maybe more): risky-approved by $who after the last push"
+  else
+    ws_bad "dependency change ($dep and maybe more) needs $who's risky-approved label, added after the last push: ${head_q#not approved: }"
   fi
 }
 # W2.2: the head GitHub reports now must be the head that was checked.

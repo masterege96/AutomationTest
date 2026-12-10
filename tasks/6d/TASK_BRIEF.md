@@ -50,7 +50,7 @@ app is built and merged without hand-holding; every rough spot is a lesson with 
   required before commit; output is kept in the scratch folder and its last lines are printed on failure.
 - [ ] AC4: dependency changes are listed (added/removed/changed, name@version) in the step output and the metrics.
 - [ ] AC5: `setup` builds the install image and the registry proxy; preflight checks them.
-- [ ] AC6 (live, the person): a task that adds a dev dependency and a test passes end to end on runner-test. First
+- [x] AC6 (live, the person; passed 2026-12-10 after the Q6 fix, see the 6d-1b entry): a task that adds a dev dependency and a test passes end to end on runner-test. First
   step (review M-2): in an install container from the install image, with the runner's real argv and env (the
   `NPM_CONFIG_*` variables, `--userconfig /install/runner.npmrc --globalconfig /install/global.npmrc`), run
   `npm config ls` and check it exits 0 and shows `ignore-scripts = true`, the runner's registry and proxy and both
@@ -58,13 +58,13 @@ app is built and merged without hand-holding; every rough spot is a lesson with 
 
 ## Open items (must not be lost)
 
-- **Z2 (c) merge-gate enforcement of `risky-approved` (security gate M1, review S-3): a named follow-up, slice
+- **DONE in 6d-1b (2026-12-10), see the last entry.** Z2 (c) merge-gate enforcement of `risky-approved` (security gate M1, review S-3): a named follow-up, slice
   "6d-1b: risky-approved label check", built and gated before 6d-3 runs its first task.** The merge-gate must not
   post success on a dependency-changing PR until the person's own `labeled` event (after the last push) adds
   `risky-approved`, using the L1 reader in `scripts/lib/approval.mjs`. Until then the label is advisory: printed in
   the PR's Checks, the step line, the DONE line and the report summary. Build D1's registry facts (L4: publish date,
   package creation date) in the same slice.
-- **DONE (Q6, 2026-12-10): plan B is built; AC6 re-run on the person's PC pending.** The AC6 live run on the person's PC failed exactly here (`npm ci` EPERM at
+- **DONE (Q6, 2026-12-10): plan B is built; AC6 passed on the person's PC after it.** The AC6 live run on the person's PC failed exactly here (`npm ci` EPERM at
   `node_modules/.bin/esbuild` through the bind mount), so node_modules now lives in a per-run Docker volume. Lesson:
   when a known Windows risk has a safe design, build the safe design first, and run real Docker before the person does.
 - **Q6 gate carried test gaps (Low, Round 5):** no fixture mode for a volume create that makes the volume then exits 1;
@@ -247,3 +247,25 @@ fails without it (checked by mutation: each fix reverted alone makes a test fail
 - Security PASS, review APPROVE at 14dcaeb. Carried: M1/L4 as slice 6d-1b (before 6d-3); L7, L8 (hardening); L9
   lockfile keys equal when lower-cased (case-insensitive hosts); fixture nit: refuse a globalconfig collision from
   either the flag or the env (real npm 10.9.9 lets the env win for globalconfig).
+
+### devops-cicd + qa-test (builder), 2026-12-10, slice 6d-1b
+
+- **AC6 live result (the person's PC, Windows, Docker Desktop, after PR 61):** setup OK; task 1c installed 101
+  packages in the per-run volume, the walk ran in its container, vitest passed in 4 s with no network, security
+  PASS, review APPROVE, merge-gate success, cost about 0.22 USD. The person labelled and merged runner-test PR 3.
+- **Z2 (c) built (threat model section 12, R1-R4):** workspace-mode gate-check (W2.10) FAILs a PR that changes an
+  npm manifest, lockfile or `.npmrc` until the app repo's owner adds `risky-approved` after GitHub's last push time
+  (`approval.mjs` gh mode, `lastPush`). The runner then ends `WAITING` (exit 0) with the one command to run after the
+  label: `bash scripts/run-task.sh --workspace <ws> --task <id> --report`, which re-posts merge-gate for the branch's
+  current head and builds or pushes nothing. Logins are compared without case.
+- **D1 / L4 built (R5):** each added or changed direct package's line ends with its publish date and the package's
+  creation date from the npm registry, or `NEW PACKAGE: first published N day(s) ago` under 90 days, or
+  `registry facts: unreadable`.
+- **Tests:** run-task-deps 35/35, workspace-mode 29/29, approval-label 7/7, run-task 33/33, run-task-isolation 37/37,
+  gate-app 281/281, export-template 253/253, each file run alone. Lint clean. Mutation: 17 of 18 caught; the
+  survivor is the registry 64 MB cap (no test sends 64 MB).
+- **Known limit (R6):** an org-owned app repo's owner is the org, so the label never counts there; 6e must name the
+  approver in the workspace config before the company server uses org repos.
+- **Not done:** L7, L8, L9, the Q6 carried test gaps; the live check of WAITING then `--report` (the next task with a
+  dependency change shows it).
+

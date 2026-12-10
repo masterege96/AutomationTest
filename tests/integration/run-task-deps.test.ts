@@ -10,14 +10,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { REPO } from "./gate-app-fixture";
+import { REPO, type State } from "./gate-app-fixture";
 import {
   BRANCH, BRIEF, CLAUDE_TOKEN, dockerCalls, INSTALL_IMAGE, lastLine, metrics, npmCalls, pub, RECORD, ready, REGISTRY_DEFAULT, remoteBranch, runTask, rxSetup, scratchDirs, testCalls,
   type Plan, type Rx, type RxOpts,
 } from "./run-task-fixture";
 import { checkMounts, hideToken, metricsProblem, parseBrief, redact } from "../../scripts/lib/runner.mjs";
 import {
-  binProblem, depChanges, lockProblem, newDirectProblem, packageProblem, rangeOk, tarballUrl, testArgv, walkModules,
+  binProblem, depChanges, lockProblem, newDirectProblem, packageProblem, rangeOk, registryFacts, tarballUrl, testArgv, walkModules,
 } from "../../scripts/lib/deps.mjs";
 
 const TIMEOUT = 180_000;
@@ -37,13 +37,13 @@ const NEW_PKG = { ...PKG, devDependencies: { vitest: "^2.1.0" } };
 const ADD_VITEST: Plan = { build: { write: { "package.json": `${JSON.stringify(NEW_PKG, null, 2)}\n`, "src/app.test.ts": "test\n" } } };
 const ALLOWED = "src/**\npackage.json\npackage-lock.json";
 const DEPS_BRIEF = (rows = "| Dependencies | vitest |", allowed = ALLOWED) => BRIEF({ allowed }).replace("| Owner role |", `${rows}\n| Owner role |`);
-const app = (o: RxOpts = {}) => rxSetup(ready(), { appFiles: APP, brief: DEPS_BRIEF(), ...o });
+const app = (o: RxOpts = {}, st: (s: State) => void = () => {}) => rxSetup(ready(st), { appFiles: APP, brief: DEPS_BRIEF(), ...o });
 const blob = (rx: Rx, p: string) => spawnSync("git", ["--git-dir", rx.bare, "show", `refs/heads/${BRANCH}:${p}`], { encoding: "utf8" }).stdout;
 const pushed = (rx: Rx) => remoteBranch(rx) !== "";
 
 describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEOUT }, () => {
-  it("AC1-AC4, Z1, N1, N3, N4, N6, N7, Q1, X1-X5, V3, D1, D2, Z2: the agent adds a dev dependency; install before and after build in token-less registry-only containers; tests on the committed tree without network; dependency list in the step output, the PR's Checks and the DONE line; counts in metrics", async () => {
-    const rx = app();
+  it("AC1-AC4, Z1, N1, N3, N4, N6, N7, Q1, X1-X5, V3, D1, D2, Z2: the agent adds a dev dependency; install before and after build in token-less registry-only containers; tests on the committed tree without network; dependency list in the step output, the PR's Checks and the WAITING line; counts in metrics", async () => {
+    const rx = app({}, (st) => { st.npmDocs = { vitest: { time: { created: "2016-12-01T10:00:00.000Z", "2.1.0": "2026-09-01T08:00:00.000Z" } } }; });
     const r = await runTask(rx, {}, { ...ADD_VITEST, test: { write: { "src/app.ts": "changed by a test\n" } } });
     expect(r.code, r.out).toBe(0);
     const npm = npmCalls(r);
@@ -116,12 +116,17 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
       .toEqual({ "node_modules/leftpad": "1.0.0", "node_modules/vitest": "2.1.0", "node_modules/tinyspy": "1.0.0" });
     // D1, D3: the list in the step output (direct first); Z2 (c): the PR's Checks and the DONE line name the label
     expect(r.out).toContain("run-task: install: dependency change: 2 added, 0 removed, 0 changed (1 direct, 1 transitive; 0 with an install script, not run); a risky change: the PR needs your risky-approved label");
-    expect(r.out).toContain("   + vitest@2.1.0 (direct, dev; MIT; new bin: vitest)");
+    // D1, L4 (6d-1b): registry dates for the direct package only (one registry read, on the person's side)
+    expect(r.out).toContain("   + vitest@2.1.0 (direct, dev; MIT; new bin: vitest; published 2026-09-01; package since 2016-12-01)");
+    expect(r.calls.filter((c) => (c as { registry?: string }).registry).map((c) => (c as { registry: string }).registry)).toEqual(["vitest"]);
     expect(r.out.indexOf("+ vitest@2.1.0")).toBeLessThan(r.out.indexOf("+ tinyspy@1.0.0 (via vitest; MIT)"));
     expect(r.out).toContain("run-task: test: PASS (npm test,");
     const body = (r.state.repos[REPO].pulls["1"] as { body: string }).body;
-    expect(body).toContain("## Checks\n\nDependency change (a risky change: merge only after you add the risky-approved label):\n\n- + vitest@2.1.0 (direct, dev; MIT; new bin: vitest)\n- + tinyspy@1.0.0 (via vitest; MIT)");
-    expect(lastLine(r)).toContain("It changes dependencies (a risky change, listed in the PR's Checks): add your risky-approved label only after reading that list.");
+    expect(body).toContain("## Checks\n\nDependency change (a risky change: merge-gate stays red until the repo owner adds the risky-approved label after reading this list):\n\n- + vitest@2.1.0 (direct, dev; MIT; new bin: vitest; published 2026-09-01; package since 2016-12-01)\n- + tinyspy@1.0.0 (via vitest; MIT)");
+    // Z2 (c), 6d-1b: no label yet -> gate-check FAILs on that alone, merge-gate failure, the run ends WAITING (exit 0)
+    expect(r.out).toContain("FAIL  dependency change (package-lock.json and maybe more) needs owner's risky-approved label, added after the last push: risky-approved is not on the PR now");
+    expect(r.state.checkRuns.map((c) => c.conclusion)).toEqual(["failure"]);
+    expect(lastLine(r)).toBe(`run-task: WAITING: https://github.com/${REPO}/pull/1 is ready except your risky-approved label (it changes dependencies). Read the dependency list in the PR's Checks; if it is fine, add the label on GitHub, then run: bash scripts/run-task.sh --workspace ${rx.ws} --task 3 --report`);
     // D2, M1: counts, a word, an exit code and a hash; never a package name
     const m = metrics(rx)[0];
     expect(metricsProblem(m)).toBe("");
@@ -129,6 +134,105 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
       lockfile_sha256: createHash("sha256").update(blob(rx, "package-lock.json")).digest("hex") });
     expect(JSON.stringify(m)).not.toMatch(/vitest|tinyspy|leftpad/);
     expect((m.steps as { name: string }[]).map((s) => s.name)).toEqual(["preflight", "workspace", "clone", "install", "build", "import", "install", "test", "commit", "checks", "push", "pr", "security", "review", "gate-files", "report"]);
+    expect(m).toMatchObject({ result: "fail", failed_step: "report", merge_gate: "failure" });
+  });
+
+  it("Z2 (c), 6d-1b: --report after the owner's label (added after the push) -> merge-gate success, no build, nothing pushed; a label by someone else, before the push, removed, or a newer push -> still WAITING or FAIL", async () => {
+    const rx = app();
+    const r = await runTask(rx, {}, ADD_VITEST);
+    expect(lastLine(r)).toMatch(/^run-task: WAITING: /);
+    const head = remoteBranch(rx);
+    const lab = (login: string, at: string, type = "User", event = "labeled") => ({ event, label: { name: "risky-approved" }, actor: { login, type }, created_at: at });
+    const setLabels = (events: unknown[], labels: string[], more: (s: Record<string, unknown>) => void = () => {}) => {
+      const st = JSON.parse(readFileSync(rx.stateFile, "utf8"));
+      st.repos[REPO].issueEvents = { 1: events }; st.repos[REPO].issueLabels = { 1: labels };
+      st.pushTime = "2026-12-01T10:00:00Z"; delete st.activity;
+      more(st);
+      writeFileSync(rx.stateFile, JSON.stringify(st));
+    };
+    const report = () => runTask(rx, {}, {}, ["--workspace", rx.ws, "--task", "3", "--report"]);
+    const waits: [unknown[], string[], string, ((s: Record<string, unknown>) => void)?][] = [
+      [[lab("mallory", "2026-12-02T10:00:00Z")], ["risky-approved"], "risky-approved was not added by owner"],
+      [[lab("owner", "2026-12-02T10:00:00Z", "Bot")], ["risky-approved"], "risky-approved was not added by owner"],
+      [[lab("owner", "2026-11-30T10:00:00Z")], ["risky-approved"], "owner added risky-approved before the last push, or it was removed afterwards"],
+      [[lab("owner", "2026-12-01T10:00:00Z")], ["risky-approved"], "before the last push"], // same second: never counts
+      [[lab("owner", "2026-12-02T10:00:00Z"), lab("owner", "2026-12-03T10:00:00Z", "User", "unlabeled")], ["risky-approved"], "before the last push, or it was removed afterwards"],
+      [[lab("owner", "2026-12-02T10:00:00Z")], [], "risky-approved is not on the PR now"],
+      // a newer push than the PR's head in GitHub's list (or a lagging list): no push time, no approval
+      [[lab("owner", "2026-12-02T10:00:00Z")], ["risky-approved"], "the newest push to the PR's branch is not the PR's head",
+        (st) => { st.activity = { [`refs/heads/${BRANCH}`]: [{ after: head, timestamp: "2026-12-01T10:00:00Z" }, { after: "f".repeat(40), timestamp: "2026-12-01T11:00:00Z" }] }; }],
+    ];
+    for (const [ev, labels, want, more] of waits) {
+      setLabels(ev, labels, more);
+      const w = await report();
+      expect(w.code, w.out).toBe(0);
+      expect(w.out).toContain(want);
+      expect(lastLine(w)).toMatch(/^run-task: WAITING: /);
+      expect(w.state.checkRuns.at(-1)!.conclusion).toBe("failure");
+    }
+    // another gate-check FAIL next to the label line (the PR title now holds a deny value): a failure, never WAITING
+    setLabels([], [], (st) => { (st.repos as Record<string, { pulls: Record<string, { title: string }> }>)[REPO].pulls["1"].title += " zqcustomersecretvalue"; });
+    const two = await report();
+    expect(two.code, two.out).toBe(1);
+    expect(two.out).toContain("risky-approved is not on the PR now");
+    expect(lastLine(two)).toBe(`run-task: report: merge-gate is failure on https://github.com/${REPO}/pull/1`);
+    setLabels([lab("owner", "2026-12-02T10:00:00Z")], ["risky-approved"], (st) => {
+      const pr = (st.repos as Record<string, { pulls: Record<string, { title: string }> }>)[REPO].pulls["1"];
+      pr.title = pr.title.replace(" zqcustomersecretvalue", "");
+    });
+    const ok = await report();
+    expect(ok.code, ok.out).toBe(0);
+    expect(ok.out).toContain("run-task: report: re-checking https://github.com/owner/erp/pull/1 at " + head.slice(0, 12) + " (no build, nothing pushed)");
+    expect(ok.out).toContain("PASS  dependency change (package-lock.json and maybe more): risky-approved by owner after the last push");
+    expect(lastLine(ok)).toBe(`run-task: DONE: https://github.com/${REPO}/pull/1 has merge-gate success. Read the PR and merge it yourself; the runner never merges.`);
+    expect(ok.state.checkRuns.at(-1)).toMatchObject({ conclusion: "success", head_sha: head });
+    expect(creates(ok)).toEqual([]); // no container at all
+    expect(ok.calls.filter((c) => (c as { push?: unknown }).push)).toEqual([]);
+    expect(remoteBranch(rx)).toBe(head);
+    const last = metrics(rx).at(-1)!;
+    expect(metricsProblem(last)).toBe("");
+    expect(last).toMatchObject({ result: "pass", merge_gate: "success", pr: 1, head });
+    expect((last.steps as { name: string }[]).map((s) => s.name)).toEqual(["preflight", "workspace", "clone", "report"]);
+  });
+
+  it("6d-1b: --report with no run of the task at the branch's head, or no branch on GitHub -> FAIL at report, nothing posted; a bad 5th argument -> usage", async () => {
+    const rx = app();
+    const none = await runTask(rx, {}, {}, ["--workspace", rx.ws, "--task", "3", "--report"]);
+    expect(none.code, none.out).toBe(1);
+    expect(lastLine(none)).toContain("run-task: report: the task branch feat/3-add-feature is not on GitHub: run the task first (without --report)");
+    const r = await runTask(rx, {}, ADD_VITEST);
+    expect(lastLine(r)).toMatch(/^run-task: WAITING: /);
+    // a run record at another head does not count (the branch moved since): rewrite the record's head
+    for (const f of readdirSync(join(rx.ws, "runs", "3"))) {
+      const fp = join(rx.ws, "runs", "3", f);
+      writeFileSync(fp, JSON.stringify({ ...JSON.parse(readFileSync(fp, "utf8")), head: "0".repeat(40) }));
+    }
+    const moved = await runTask(rx, {}, {}, ["--workspace", rx.ws, "--task", "3", "--report"]);
+    expect(moved.code, moved.out).toBe(1);
+    expect(lastLine(moved)).toContain("no run of task 3 in this workspace (runs/3/) ended at the branch's head");
+    for (const f of readdirSync(join(rx.ws, "runs", "3"))) rmSync(join(rx.ws, "runs", "3", f));
+    const gone = await runTask(rx, {}, {}, ["--workspace", rx.ws, "--task", "3", "--report"]);
+    expect(gone.code, gone.out).toBe(1);
+    expect(lastLine(gone)).toContain("no run of task 3 in this workspace (runs/3/) ended at the branch's head");
+    expect(gone.state.checkRuns.map((c) => c.conclusion)).toEqual(["failure"]);
+    const bad = await runTask(rx, {}, {}, ["--workspace", rx.ws, "--task", "3", "--rep"]);
+    expect(bad.code).toBe(2);
+  });
+
+  it("D1, L4 (6d-1b): a direct package first published less than 90 days ago is called NEW PACKAGE; an unreadable registry answer says so and does not stop the run", async () => {
+    const young = new Date(Date.now() - 20 * 86400_000).toISOString();
+    const rx = app({}, (st) => { st.npmDocs = { vitest: { time: { created: young, "2.1.0": young } } }; });
+    const r = await runTask(rx, {}, ADD_VITEST);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain(`+ vitest@2.1.0 (direct, dev; MIT; new bin: vitest; published ${young.slice(0, 10)}; package since ${young.slice(0, 10)}; NEW PACKAGE: first published 20 day(s) ago)`);
+    const rd = app({}, (st) => { st.npmDocs = { vitest: "/npm-registry/good", good: { time: { created: young, "2.1.0": young } } }; });
+    const d = await runTask(rd, {}, ADD_VITEST);
+    expect(d.code, d.out).toBe(0);
+    expect(d.out).toContain("+ vitest@2.1.0 (direct, dev; MIT; new bin: vitest; registry facts: unreadable)");
+    const ux = app({}, (st) => { st.npmDocs = { vitest: { time: { created: "not a date" } } }; });
+    const u = await runTask(ux, {}, ADD_VITEST);
+    expect(u.code, u.out).toBe(0);
+    expect(u.out).toContain("+ vitest@2.1.0 (direct, dev; MIT; new bin: vitest; registry facts: unreadable)");
   });
 
   it("AC1, Q4: package.json unchanged -> one install (before build) serves the tests, never the agent's node_modules; a brief's Test row maps to its fixed argv", async () => {
@@ -140,7 +244,8 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     expect(testCalls(r)[0].nm).toEqual(["leftpad"]);
     expect(testCalls(r)[0].nmSrc).toMatch(/\/vol\/gate-run-[0-9a-z]+-nm1$/);
     expect(blob(rx, "node_modules/evil/index.js")).toBe("");
-    expect(r.out).not.toContain("dependency change");
+    expect(r.out).not.toContain("run-task: install: dependency change");
+    expect(r.out).toContain("PASS  dependency change: none (no npm manifest, lockfile or config file changed)");
     expect(metrics(rx)[0]).toMatchObject({ tests: "pass", deps_added: 0, deps_removed: 0, deps_changed: 0 });
     expect((r.state.repos[REPO].pulls["1"] as { body: string }).body).not.toContain("## Checks");
   });
@@ -154,7 +259,7 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     expect(r.code, r.out).toBe(0);
     expect(npmCalls(r).map((n) => n.npm[1])).toEqual(["install", "ci"]);
     expect(JSON.parse(blob(rx, "package-lock.json")).packages["node_modules/leftpad"].version).toBe("1.0.0");
-    expect(r.out).toContain("+ leftpad@1.0.0 (direct; MIT)");
+    expect(r.out).toContain("+ leftpad@1.0.0 (direct; MIT; registry facts: unreadable)");
     const no = rxSetup(ready(), { appFiles: files, registry: reg, brief: DEPS_BRIEF("| Dependencies | vitest |", "src/**\npackage.json") });
     const n = await runTask(no);
     expect(n.code, n.out).toBe(1);
@@ -299,7 +404,7 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     const r = await runTask(rx, {}, { build: { write: { "package.json": JSON.stringify(pkg) } } });
     expect(r.code, r.out).toBe(0);
     expect(existsSync(join(rx.dockerDir, "PWNED"))).toBe(false);
-    expect(r.out).toContain("+ vitest@2.1.0 (direct, dev; MIT; install script: skipped; new bin: vitest)");
+    expect(r.out).toContain("+ vitest@2.1.0 (direct, dev; MIT; install script: skipped; new bin: vitest; registry facts: unreadable)");
     expect(r.out).toContain("package.json scripts changed: prepare");
     expect(metrics(rx)[0]).toMatchObject({ install_script_pkgs: 1 });
   });
@@ -536,6 +641,24 @@ describe("deps.mjs and the runner's 6d parts: pure", () => {
     expect(d.lines).toContain("+ c@1.0.0 (via b; MIT)");
     expect(d.lines).toContain("- gone@1.0.0 (direct)");
     expect(d.pkgNotes).toEqual(["package.json scripts changed: test"]);
+    // 6d-1b: directNew points at the added or changed direct lines (never removed or transitive ones)
+    expect(d.directNew).toEqual([{ at: 1, name: "b", version: "2.0.0" }, { at: 2, name: "a", version: "1.1.0" }]);
+  });
+
+  it("D1, L4 (6d-1b): registryFacts gives the version's publish date and the package's creation date; under 90 days is NEW PACKAGE; anything odd is unreadable", () => {
+    const NOW = Date.parse("2026-12-10T12:00:00Z");
+    const doc = (created: unknown, v: unknown = "2026-09-01T08:00:00.000Z") => ({ time: { created, "2.1.0": v } });
+    expect(registryFacts(doc("2016-12-01T10:00:00.000Z"), "2.1.0", NOW)).toEqual({ text: "published 2026-09-01; package since 2016-12-01", young: false });
+    expect(registryFacts(doc("2026-09-11T12:00:00Z"), "2.1.0", NOW)).toEqual({ text: "published 2026-09-01; package since 2026-09-11", young: false }); // 90 days: not new
+    expect(registryFacts(doc("2026-09-11T12:00:01Z"), "2.1.0", NOW)).toEqual({ text: "published 2026-09-01; package since 2026-09-11; NEW PACKAGE: first published 89 day(s) ago", young: true });
+    expect(registryFacts(doc("2026-12-10T11:00:00Z"), "2.1.0", NOW).text).toContain("NEW PACKAGE: first published 0 day(s) ago");
+    expect(registryFacts(doc("2026-12-11T11:00:00Z"), "2.1.0", NOW).text).toContain("NEW PACKAGE: first published 0 day(s) ago"); // a clock ahead: never negative
+    expect(registryFacts(doc("2016-12-01T10:00:00Z"), "2.1.0", NOW, 5000).young).toBe(true);
+    for (const bad of [null, "x", {}, { time: null }, { time: "x" }, doc("not a date"), doc("2016-12-01"), doc("2016-12-01T10:00:00Z", 5), doc("2016-13-45T10:00:00Z"),
+      { time: { created: "2016-12-01T10:00:00Z" } }, doc("2016-12-01T10:00:00Z\n; NEW")]) {
+      expect(registryFacts(bad, "2.1.0", NOW), JSON.stringify(bad)).toEqual({ text: "registry facts: unreadable", young: false });
+    }
+    expect(registryFacts({ time: Object.assign(Object.create({ "2.1.0": "2026-09-01T08:00:00Z" }), { created: "2016-12-01T10:00:00Z" }) }, "2.1.0", NOW).text).toBe("registry facts: unreadable"); // own keys only
   });
 
   it("V1: testArgv maps the allowed forms to fixed argv and nothing else", () => {
