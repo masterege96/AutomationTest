@@ -1,5 +1,97 @@
 Result: APPROVE
 
+## Round 8 (30e70e6): Round 7 lows
+
+Scope: `git diff a66f9dd..30e70e6`.
+
+- `labelLine` is a small exported pure function, used by `report()` with `fails.every(labelLine)`; behaviour is the same as the inline regex apart from the wider name class. Unit-tested.
+- `ws_risky`: the new case patterns are correct and cover the new names; each has a W2.10 case that would fail without the change.
+- threat-model R1 and TASK_BRIEF updated to match.
+- Tests run: workspace-mode.test.ts 29/29, run-task-deps.test.ts `-t labelLine` 1/1.
+- Nits (optional): add a `.pnp.loader.mjs` case; a `.yarn` symlink entry is not counted.
+
+APPROVE.
+
+## Round 7 (a66f9dd): Round 6 fixes
+
+Scope: `git diff ac3d7bf..a66f9dd` (gate-check.sh `ws_risky`, runner.mjs registry reads, `--report` and `report()`,
+threat model R1/R4/R5, TASK_BRIEF, tests), plus `ws_risky` as a whole and `report()`. Test run here: workspace-mode
+(29 pass). The new name loop was also tried by hand on a scratch repo with the same `git diff -z` and `LC_ALL=C`.
+No High or Medium finding is open.
+
+### Round 6 findings
+1. Medium, quoted folders: **fixed.** `git -c core.quotePath=false diff -z` plus `read -r -d ''` sees every name as it
+   is. Tried: a name with a newline (`p<NL>q/PACKAGE.JSON`) is found; a name with a leading dash is only compared,
+   never passed to a command; git always ends the `-z` list with a NUL, so the last name is not lost. The script has
+   no `set -e`, and `read` failing at the end of the list just ends the loop. If git fails, the `if !` gives a FAIL.
+2. Medium, upper case: **fixed.** `${b,,}` under the script's `LC_ALL=C` (gate-check.sh:211) lower-cases ASCII only,
+   which is what Windows (NTFS) and Linux need. Because of `LC_ALL=C`, a Turkish locale can't turn `I` into a
+   dotless `ı`. `${x,,}` needs bash 4; the file already used it (line 966), and gate-app.sh requires bash 4.3.
+   Note, not a finding: a Kelvin sign (U+212A) in `pac<K>age.json` is not folded. Only macOS would treat that name as
+   `package.json`, and the README supports only Windows and Linux.
+3. Low, other package managers and node_modules: **mostly fixed.** yarn, pnpm and bun files and anything under
+   `node_modules/` now count. Still missed (Low, carried): yarn's `.yarn/` folder (releases, plugins, cache),
+   `.pnp.cjs`, and bun's `bunfig.toml`. They matter only if the app uses yarn 2+ or bun.
+4. Low, WAITING for the wrong failure: **fixed for the cases named.** An approval.mjs exit other than 1 now gets its
+   own FAIL line, and WAITING also needs gate-app's `(gate-check exited 1)`. Left over (messaging only): gate-app
+   shows the first reason only (gate-app.mjs:678, `g.why || fwBad || r3`), so a broken branch protection or a dirty
+   framework checkout behind a gate-check exit 1 can still read as WAITING.
+5. Low, registry memory: **fixed.** Four reads at a time (runner.mjs:1187-1192), so at most about 256 MB is held. The
+   64 MB cap is still untested (as the threat model says).
+6. Low, second `--report` lost counts: **fixed.** The six fields are copied from a run record that `metricsProblem`
+   already checked (runner.mjs:1489). The test checks the counts after two `--report` runs.
+7. Low (live check, carry): **carried**, as TASK_BRIEF says. Both fail closed.
+
+### New findings
+1. **Low (messaging): a `node_modules` dependency change is never WAITING.** runner.mjs:1889 matches the label line
+   with `\([a-z.-]+ and maybe more\)`, but gate-check now prints `(node_modules and maybe more)`, and `_` is not in
+   that class (checked with node: no match). A PR whose first dependency name in git's sorted order is under
+   `node_modules` ends as a failure at report, and the person is not told to add the label. Merge-gate is red either
+   way. Fix: `[a-z._-]+`, and add a runner test for the node_modules line.
+2. **Low: a `node_modules` symlink or file at the end of a path is not counted.** gate-check.sh:390 matches
+   `*/node_modules/*` only, so a PR that adds `node_modules` as a symlink to `vendor/nm/` (with `vendor/nm/express/...`)
+   prints `dependency change: none` (tried by hand). On a Linux checkout, node then loads those packages in place of
+   the real ones, with no package.json or lockfile change. On Windows, git makes symlinks plain files by default, and
+   the runner refuses symlinks on import, so this needs a push outside the runner and a Linux PC. The added files are
+   in the PR's diff in plain sight. Fix: `*/node_modules|*/node_modules/*)`, and a test case.
+
+## Round 6 (ac3d7bf): 6d-1b label check and registry facts
+
+Scope: `git diff db78cac..ac3d7bf -- . ':!tasks/**'`, against threat model section 12 (R1-R6) and the 6d-1b entry
+in tasks/6d/TASK_BRIEF.md. Tests run: approval-label (7 pass), workspace-mode (29 pass), run-task-deps (35 pass).
+The design is sound and well tested: GitHub's own push time, the head check, the strict time compare, fail-closed gh
+reads, the WAITING end with exit 0, and `--report` with no build and no push. Two detection gaps (findings 1 and 2)
+must be fixed before merge; details and reproduction are in security-gate.md Round 6.
+
+1. **Must fix (security Medium 1): quoted paths are missed.** gate-check.sh:377-380. A dependency file under a folder
+   whose name git quotes (non-ASCII or control characters), e.g. `pkgs/é/package.json`, gives
+   `PASS  dependency change: none`. Use `-c core.quotePath=false` with `-z` and `grep -z`, or FAIL on any path that
+   starts with `"`. Add a test case.
+
+2. **Must fix (security Medium 2): case variants are missed.** gate-check.sh:380. `.NPMRC` or `packages/x/Package.json`
+   pass as "none", but npm on the person's Windows or macOS checkout reads them. Use `grep -Ei`. Add test cases.
+
+3. **Low: other package-manager files.** gate-check.sh:380. `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs` (already in the
+   runner's N3 list at runner.mjs:1550), `pnpm-workspace.yaml`, `bun.lock(b)` and files under `node_modules/` are not
+   counted. Suggest adding them and updating threat model R1.
+
+4. **Low: WAITING for a failure the label won't fix.** runner.mjs:1881-1882. A gate-app failure outside gate-check
+   (branch protection, framework not clean) or approval.mjs exit 2 (unreadable GitHub data) still prints WAITING.
+   Require gate-app's reason `gate-check exited 1`, and give approval rc 2 its own line in ws_risky. A test should
+   cover one of these.
+
+5. **Low: a second `--report` drops the dependency line from the check summary.** runner.mjs:1482. A `--report` run
+   writes its own `runs/<id>/` record with `deps_added: null` (it never copies `m.deps_*` into `ctx.metrics`). The
+   next `--report` picks that newer record at the same head, so `depsRisky` is false and the summary loses
+   "dependency change: yes". Fix: copy `deps_added`, `deps_removed`, `deps_changed` and `install_script_pkgs` from
+   `m` into `ctx.metrics` in report mode, and add a test with two `--report` runs.
+
+6. **Low: registry reads run 50 at a time with a 64 MB cap each.** runner.mjs:192, 201, 1187. Limit concurrency,
+   lower the cap and cancel the body on overflow (security-gate.md Round 6, finding 5).
+
+7. **Low (carry): live checks.** The real activity endpoint (pushes by the App token listed with the right `after`)
+   and the real `gh --jq` line format are only faked in tests. Both fail closed. Check once live before 6d-3.
+
 ## Round 5 (db78cac): Round 4 lows fixed
 
 Scope: `git diff 30b9a34..db78cac`. Every Round 4 finding is fixed or carried over as Low. Details, mutations and the real-Docker check are in security-gate.md Round 5.
