@@ -14,7 +14,7 @@
 // The planted deny value is built at run time; every run asserts that it never appears in the output (W3.14 style).
 // Deterministic: fixed identities (test@example.com) and dates, system and global git config ignored. Offline. POSIX.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -588,7 +588,7 @@ describe("AC4: gate-check in workspace mode", () => {
         "  PASS  specs/1a/review.md: APPROVE (bound to this app repo, PR, head commit and workspace)",
         "  PASS  leak check: the PR's commits, branch, title and body hold nothing of the person's side",
         "  PASS  dependency change: none (no npm, yarn, pnpm or bun manifest, lockfile or config file, nothing under node_modules)",
-        "  PASS  destructive change: none (no file deleted, emptied or retyped; no DROP, TRUNCATE, DELETE, UPDATE or ALTER ... RENAME/TYPE in a changed .sql file)",
+        "  PASS  destructive change: none (no file deleted, emptied or retyped, no symlink or submodule changed; no DROP, TRUNCATE, DELETE, MERGE, UPDATE, upsert or ALTER ... RENAME/TYPE in a changed .sql file)",
         "  PASS  merge-gate spoofing: no workflow at the head can report merge-gate",
         "  PASS  the PR's head, title and body are unchanged since the check started",
       ]);
@@ -659,7 +659,7 @@ describe("AC4: gate-check in workspace mode", () => {
       const owner = APP_REPO.split("/")[0];
       const lab = (login: string, at: string, name = "destructive-approved") => JSON.stringify({ event: "labeled", label: { name }, actor: { login, type: "User" }, created_at: at });
       const pushes = (h: string) => JSON.stringify([{ after: h, timestamp: "2026-12-07T10:00:00Z" }]);
-      const NONE = "  PASS  destructive change: none (no file deleted, emptied or retyped; no DROP, TRUNCATE, DELETE, UPDATE or ALTER ... RENAME/TYPE in a changed .sql file)";
+      const NONE = "  PASS  destructive change: none (no file deleted, emptied or retyped, no symlink or submodule changed; no DROP, TRUNCATE, DELETE, MERGE, UPDATE, upsert or ALTER ... RENAME/TYPE in a changed .sql file)";
       const cases: [Record<string, string | null>, string, string, string][] = [
         [{ "README.md": null }, lab("acme-dev", "2026-12-07T10:05:00Z"), "destructive-approved\n", "PASS  destructive change (a deleted file): destructive-approved by the customer after the last push"],
         [{ "README.md": null }, lab(OPERATOR, "2026-12-07T10:05:00Z"), "destructive-approved\n", "FAIL  destructive change (a deleted file) needs the customer's destructive-approved label, added after the last push: destructive-approved was added by the operator, which never counts"],
@@ -682,6 +682,11 @@ describe("AC4: gate-check in workspace mode", () => {
         [{ "db/m14.sql": "alter table t alter column\"c\"type text using null;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
         [{ "db/m15.sql": "alter type ty alter attribute a type text cascade;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
         [{ "db/m16.sql": "do $$ begin execute E'\\x64rop table t'; end $$;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        // gate round 4: a name ending in "on" before UPDATE in a function body, "" and U& names, lo_unlink
+        [{ "db/m17.sql": "create view cascade as select * from users;\ndo $$ begin set local enable_seqscan = on; update cascade set email = null; end $$;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m18.sql": "alter table t alter column \"a\"\"b\" type text;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m19.sql": "alter table t alter column U&\"c\" type text;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m20.sql": "select lo_unlink(oid) from pg_largeobject_metadata;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
         [{ "README.md": "" }, "", "", "FAIL  destructive change (an emptied file) needs the customer's destructive-approved label"],
       ];
       for (const [files, events, labels, want] of cases) {
@@ -697,7 +702,7 @@ describe("AC4: gate-check in workspace mode", () => {
         expect(r.out).toContain("PASS  dependency change: none");
       }
       for (const files of [{ "README.md": null, "docs/README.md": "# Shop\n" }, { "db/ok.sql": "create table t (id int); -- drop it later\ninsert into t values (1);\n" }, { "src/dropdown.ts": "export const dropdown = 1;\n" },
-        { "db/fk.sql": "/* drop table x */ create table t (a int references u(id) on update set null on delete cascade, b int references u(id) on update cascade on delete set null);\ngrant select, update, delete on t to authenticated;\ncreate policy p on t for update using (true);\n" }] as Record<string, string | null>[]) {
+        { "db/fk.sql": "/* drop table x */ create table t (a int references u(id) on update set null on delete cascade, b int references u(id) on update cascade on delete set null, c int references u(id) on delete cascade on update set null);\ngrant select, update, delete on t to authenticated;\ncreate policy p on t for update using (true);\n" }] as Record<string, string | null>[]) {
         const ws = makeWorkspace();
         const a = makeApp();
         commit(a.dir, files, "safe");
@@ -709,17 +714,20 @@ describe("AC4: gate-check in workspace mode", () => {
       // a .sql path that is a symlink (git follows nothing: its blob is the link's target path), a renamed .sql file,
       // and a file turned into a symlink (type change) need the label too
       const odd: [(d: string) => void, string][] = [
-        [(d) => { writeFileSync(join(d, "notes.txt"), "drop table users;\n"); symlinkSync("../notes.txt", join(d, "db", "005.sql")); }, "a .sql path that is not a regular file"],
+        [(d) => { writeFileSync(join(d, "notes.txt"), "drop table users;\n"); symlinkSync("../notes.txt", join(d, "db", "005.sql")); }, "a changed symlink or submodule"],
         [(d) => { git(d, ["mv", "db/base.sql", "db/base.sql.bak"]); }, "a renamed .sql file"],
         [(d) => { rmSync(join(d, "src", "cart.ts")); symlinkSync("../README.md", join(d, "src", "cart.ts")); }, "a file whose type changed"],
         // gate round 3: the .sql symlink was already on the base; the PR changes only the file it points to
-        [(d) => { writeFileSync(join(d, "db", "target.txt"), "drop table users;\n"); }, "a .sql path that is not a regular file"],
+        [(d) => { writeFileSync(join(d, "db", "target.txt"), "drop table users;\n"); }, "a .sql path in the repo that is not a regular file"],
+        // gate round 4: a symlink that is not .sql (a migrations folder) pointed elsewhere
+        [(d) => { unlinkSync(join(d, "migrations")); symlinkSync("src", join(d, "migrations")); }, "a changed symlink or submodule"],
       ];
       for (const [change, why] of odd) {
         const ws = makeWorkspace();
         const a = makeApp();
         commit(a.dir, { "db/base.sql": "create table t (id int);\n", "db/target.txt": "select 1;\n" }, "base sql");
         symlinkSync("target.txt", join(a.dir, "db", "006.sql"));
+        symlinkSync("db", join(a.dir, "migrations"));
         commit(a.dir, {}, "a .sql symlink");
         a.base = head(a);
         change(a.dir);

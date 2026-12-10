@@ -9,8 +9,9 @@
 #   - a file Postgres could read two ways (an odd run of backslashes before a quote in a plain '...' string) or that
 #     ends inside a string, identifier or comment is "yes" without a scan.
 # A statement is destructive when it has the word DROP or TRUNCATE; DELETE FROM; MERGE INTO; UPDATE and later SET
-# (INSERT ... ON CONFLICT DO UPDATE SET too; a foreign key's ON UPDATE/ON DELETE action doesn't count); ALTER and later
-# RENAME; ALTER [COLUMN|ATTRIBUTE] x [SET DATA] TYPE; or EXECUTE in a file that has a backslash or a U&'...' string
+# (INSERT ... ON CONFLICT DO UPDATE SET too; a foreign key's ON UPDATE/ON DELETE action in a plain CREATE or ALTER
+# TABLE doesn't count); ALTER and later
+# RENAME; ALTER and later TYPE (not the name of an ALTER TYPE statement); LO_UNLINK; or EXECUTE in a file that has a backslash or a U&'...' string
 # anywhere (escapes can spell a word). A "..." identifier counts as a word of its own ("c"type). GRANT,
 # REVOKE and ALTER DEFAULT PRIVILEGES statements with no ' and no $ are skipped (a privilege named TRUNCATE).
 # Not seen: SQL built from pieces at run time (EXECUTE 'DR' || 'OP ...'), SQL outside .sql files. The security and
@@ -22,16 +23,21 @@ function semi(ch)       { return ch == ";" ? " " : ch }
 function destructive(t,   B, E) {
   B = "(^|[^a-z0-9_$])"; E = "([^a-z0-9_$]|$)"
   if (index(t, "\047") == 0 && index(t, "$") == 0 && t ~ /^ ?(grant|revoke|alter default privileges)([^a-z0-9_$]|$)/) return 0
-  if (t ~ (B "(drop|truncate)" E)) return 1
+  if (t ~ (B "(drop|truncate|lo_unlink)" E)) return 1
   if (t ~ (B "delete from" E)) return 1
   if (t ~ (B "merge into" E)) return 1
   if (esc && t ~ (B "execute" E)) return 1
-  # a foreign key's ON UPDATE / ON DELETE action is not a data change
-  gsub(/(^|[^a-z0-9_$])on (update|delete) (cascade|restrict|no action|set null|set default)([^a-z0-9_$]|$)/, " fk ", t)
+  # a foreign key's ON UPDATE / ON DELETE action is not a data change, but only in a plain CREATE TABLE or ALTER TABLE
+  # statement with no string or dollar quote (a function body could hide "... on" + "update cascade set ...")
+  if (t ~ /^ ?(create|alter) table / && index(t, "\047") == 0 && index(t, "$") == 0)
+    while (gsub(/(^|[^a-z0-9_$])on (update|delete) (cascade|restrict|no action|set null|set default)([^a-z0-9_$]|$)/, " fk ", t)) ;
   S = "[^a-z0-9_$](.*[^a-z0-9_$])?"
   if (t ~ (B "update" S "set" E)) return 1
   if (t ~ (B "alter" S "rename" E)) return 1
-  if (t ~ (B "alter (column |attribute )?(\"[^\"]*\"|[^ ]+) (set data )?type" E)) return 1
+  # a type change: ALTER [COLUMN|ATTRIBUTE] ... TYPE, whatever the name looks like (U&"...", "a""b", UESCAPE); an
+  # ALTER TYPE statement's own name doesn't count
+  sub(/^ ?alter type /, " ", t)
+  if (t ~ (B "alter" S "type" E)) return 1
   return 0
 }
 {
@@ -66,6 +72,7 @@ function destructive(t,   B, E) {
       out = out semi(c); i++; continue
     }
     if (q == "\"") {
+      if (c == "\"" && nx == "\"") { out = out c nx; i += 2; continue }   # "" inside a name
       if (c == "\"") { q = ""; out = out c " "; i++; continue }
       out = out semi(c); i++; continue
     }

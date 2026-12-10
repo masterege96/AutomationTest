@@ -1975,7 +1975,7 @@ async function report(ctx, pass) {
 
 // labelLine (6d-1b; 6fix): gate-check's FAIL line for a dependency change that only lacks the customer's risky-approved
 // label, or for a destructive change (gate-check's fixed phrases: a deleted file, destructive SQL, ...) that only lacks their destructive-approved label
-export const labelLine = (l) => /^[\s|]*FAIL {2}(dependency change \([a-z._-]+ and maybe more\) needs the customer's risky-approved label|destructive change \((a deleted file|a file whose type changed|a renamed \.sql file|a change git can't classify|an emptied file|a \.sql path that is not a regular file|a \.sql statement that deletes or rewrites data)\) needs the customer's destructive-approved label)/.test(l);
+export const labelLine = (l) => /^[\s|]*FAIL {2}(dependency change \([a-z._-]+ and maybe more\) needs the customer's risky-approved label|destructive change \((a deleted file|a file whose type changed|a renamed \.sql file|a change git can't classify|an emptied file|a changed symlink or submodule|a \.sql path in the repo that is not a regular file|a \.sql statement that deletes or rewrites data)\) needs the customer's destructive-approved label)/.test(l);
 // finish: the run's end once merge-gate is posted. Success: DONE. Only the customer's risky-approved label missing
 // (6d-1b): WAITING, exit 0, and the one command that re-checks after the label. Anything else: a failure at report.
 function finish(ctx, wsArg, id) {

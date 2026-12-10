@@ -213,6 +213,18 @@ describe.concurrent("onboard-customer.sh", { timeout: TIMEOUT }, () => {
     expect(r.out).toContain("[REQUIRED] Block force pushes to 'main'");
   });
 
+  it("6fix (gate round 4): a ruleset whose details can't be read stops onboarding (fail closed), nothing recorded", async () => {
+    for (const body of [[], null]) {
+      const s = ready(); s.repos[REPO].rulesets = [mgRuleset(APP_ID)];
+      s.routes["GET /repos/owner/erp/rulesets/80"] = { status: 200, body };
+      const fx = fresh(s);
+      const r = await onboard(fx);
+      expect(r.code, r.out).not.toBe(0);
+      expect(r.out).toMatch(/STOPPED: (GET \/repos\/owner\/erp\/rulesets\/80: the answer is not a JSON object|a ruleset can't be read)/);
+      expect(recorded(fx)).toBeNull();
+    }
+  });
+
   it("P4: a ruleset letting an Integration bypass the default branch's PR rule -> REQUIRED, not recorded; elsewhere -> WARN only", async () => {
     let s = ready(); s.repos[REPO].rulesets = [mgRuleset(APP_ID, { id: 81, name: "bypassed", bypass_actors: [{ actor_type: "Integration", actor_id: 1, bypass_mode: "always" }] })];
     let r = await onboard(fresh(s));
