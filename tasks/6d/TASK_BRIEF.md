@@ -64,6 +64,12 @@ app is built and merged without hand-holding; every rough spot is a lesson with 
   `risky-approved`, using the L1 reader in `scripts/lib/approval.mjs`. Until then the label is advisory: printed in
   the PR's Checks, the step line, the DONE line and the report summary. Build D1's registry facts (L4: publish date,
   package creation date) in the same slice.
+- **DONE (Q6, 2026-12-10): plan B is built; AC6 re-run on the person's PC pending.** The AC6 live run on the person's PC failed exactly here (`npm ci` EPERM at
+  `node_modules/.bin/esbuild` through the bind mount), so node_modules now lives in a per-run Docker volume. Lesson:
+  when a known Windows risk has a safe design, build the safe design first, and run real Docker before the person does.
+- **Q6 gate carried test gaps (Low, Round 5):** no fixture mode for a volume create that makes the volume then exits 1;
+  no test for the walk-timeout message or the modules cap at 4096 MB; M14 (empty mount point), M17 (volumes dropped on
+  a signal), M18 (first volume dropped on re-install) have backups but no test of their own.
 - **Plan B for Windows `.bin` symlinks on a bind mount (review S-2).** If AC6 on the person's PC shows that npm can't
   create its `.bin` links through the Docker Desktop bind mount (`npm ci` fails), or that they read back on the host
   as something other than relative symlinks (WSL reparse points that `lstat` reports as regular files, so the Q3 walk
