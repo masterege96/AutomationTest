@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tokenPosts } from "./gate-app-fixture";
 import {
-  CLAUDE_TOKEN, dockerCalls, engineCalls, gitCalls, IMAGE, lastLine, metrics, remoteBranch, ready, runTask, rxSetup, scratchDirs, type Rx,
+  CLAUDE_TOKEN, dockerCalls, engineCalls, gitCalls, IMAGE, lastLine, RECORD, metrics, remoteBranch, ready, runTask, rxSetup, scratchDirs, type Rx,
 } from "./run-task-fixture";
 import {
   checkMounts, diffSize, dockerVersionProblem, globRe, HELPER, modelFor, modelRowProblem, parseBrief, pathProblem, redact, removeIfSame, sameHost, SMALL_DIFF, unsafeName,
@@ -278,7 +278,7 @@ describe.concurrent("run-task.sh: the Claude token (C1-C4)", { timeout: TIMEOUT 
     }
   });
 
-  it("C1: a token file that holds no sk-ant- token -> FAIL; setup limits a 644 file to the person (POSIX) and records the image", async () => {
+  it("C1, AC5 (6d), N4, N8: a token file that holds no sk-ant- token -> FAIL; setup limits a 644 file to the person (POSIX), builds the engine, install and both proxy images, makes two internal networks and records them with the filter hashes", async () => {
     const rx = rxSetup(ready(), { token: "hello" });
     const r = await runTask(rx);
     expect(r.code, r.out).toBe(1);
@@ -287,13 +287,22 @@ describe.concurrent("run-task.sh: the Claude token (C1-C4)", { timeout: TIMEOUT 
     const s = await runTask(sx, {}, {}, ["setup"]);
     expect(s.code, s.out).toBe(0);
     expect(spawnSync("stat", ["-c", "%a", sx.tokenFile], { encoding: "utf8" }).stdout.trim()).toBe("600");
-    expect(JSON.parse(readFileSync(join(sx.runnerDir, "engine.json"), "utf8"))).toMatchObject({ image: IMAGE, network: "gate-runner-net", proxy: "gate-runner-egress" });
+    const rec = RECORD();
+    expect(JSON.parse(readFileSync(join(sx.runnerDir, "engine.json"), "utf8"))).toMatchObject({ image: IMAGE, network: "gate-runner-net", proxy: "gate-runner-egress",
+      installImage: IMAGE, npmNetwork: "gate-runner-npm-net", npmProxy: "gate-runner-npm-egress", filters: rec.filters });
     const builds = dockerCalls(s).filter((d) => d[0] === "build");
-    expect(builds.map((b) => b[b.length - 1])).toEqual([join(sx.fw, "scripts", "lib", "engine"), join(sx.fw, "scripts", "lib", "engine", "egress")]);
+    const eng = join(sx.fw, "scripts", "lib", "engine");
+    expect(builds.map((b) => b[b.length - 1])).toEqual([eng, join(eng, "egress"), join(eng, "install"), join(eng, "npm-egress")]);
     expect(dockerCalls(s)).toContainEqual(["network", "create", "--internal", "gate-runner-net"]);
-    const proxyRun = dockerCalls(s).find((d) => d[0] === "run")!;
-    expect(proxyRun).toEqual(expect.arrayContaining(["--cap-drop", "ALL", "--read-only", "--network", "bridge"]));
+    expect(dockerCalls(s)).toContainEqual(["network", "create", "--internal", "gate-runner-npm-net"]);
+    const proxyRuns = dockerCalls(s).filter((d) => d[0] === "run");
+    expect(proxyRuns.map((p) => p[p.indexOf("--name") + 1])).toEqual(["gate-runner-egress", "gate-runner-npm-egress"]);
+    for (const p of proxyRuns) expect(p).toEqual(expect.arrayContaining(["--cap-drop", "ALL", "--read-only", "--network", "bridge"]));
     expect(dockerCalls(s)).toContainEqual(["network", "connect", "gate-runner-net", "gate-runner-egress"]);
+    expect(dockerCalls(s)).toContainEqual(["network", "connect", "gate-runner-npm-net", "gate-runner-npm-egress"]);
+    // N4: the engine proxy never joins the registry network, nor the registry proxy the engine's
+    expect(dockerCalls(s)).not.toContainEqual(["network", "connect", "gate-runner-npm-net", "gate-runner-egress"]);
+    expect(dockerCalls(s)).not.toContainEqual(["network", "connect", "gate-runner-net", "gate-runner-npm-egress"]);
   });
 
   it("C1: a token file with a UTF-8 byte-order mark or a CRLF line end -> a run refuses it clearly; setup rewrites it as the token and one LF", async () => {
@@ -600,5 +609,16 @@ describe("runner.mjs and the claude adapter: pure parts", () => {
     expect(e).toContain("< /run/secrets/claude");
     expect(e).toContain("< /in/prompt.md");
     expect(readFileSync("scripts/lib/engine/egress/filter", "utf8").trim()).toBe("^api\\.anthropic\\.com$");
+    // 6d N4, N8: the install image on the same pinned base, no Claude CLI, no token logic, scripts off; the registry
+    // proxy filter is exactly registry.npmjs.org
+    const i = readFileSync("scripts/lib/engine/install/Dockerfile", "utf8");
+    expect(i).toMatch(/^FROM node:[0-9.]+-bookworm-slim@sha256:[0-9a-f]{64}$/m);
+    expect(i.split("\n").find((l) => l.startsWith("FROM"))).toBe(d.split("\n").find((l) => l.startsWith("FROM")));
+    expect(i).not.toMatch(/@anthropic-ai|claude-code|run\/secrets|apt-get install|gate-engine/i);
+    expect(i).toMatch(/^USER 10001:10001$/m);
+    expect(i).toContain("NPM_CONFIG_IGNORE_SCRIPTS=true");
+    expect(readFileSync("scripts/lib/engine/npm-egress/Dockerfile", "utf8")).toMatch(/^FROM alpine:[0-9.]+@sha256:[0-9a-f]{64}$/m);
+    expect(readFileSync("scripts/lib/engine/npm-egress/filter", "utf8")).toBe("^registry\\.npmjs\\.org$\n");
+    expect(readFileSync("scripts/lib/engine/npm-egress/tinyproxy.conf", "utf8")).toMatch(/^FilterDefaultDeny Yes$[\s\S]*^ConnectPort 443$/m);
   });
 });

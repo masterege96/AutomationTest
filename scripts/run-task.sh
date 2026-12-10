@@ -5,12 +5,13 @@
 # specs/6c). It never merges: the person reads the PR and merges.
 #
 #   bash scripts/run-task.sh setup
-#       checks Docker and the Claude token file, builds the engine image and the egress proxy, and records the image
-#       id next to the token file (engine.json). Run it once, and again after a framework update that changes
+#       checks Docker and the Claude token file, builds the engine image and the egress proxy, the install image and
+#       the registry proxy (task 6d), and records the image ids next to the token file (engine.json). Run it once, and again after a framework update that changes
 #       scripts/lib/engine/.
 #   bash scripts/run-task.sh --workspace <workspace dir> --task <id>
 #       reads tasks/<id>/TASK_BRIEF.md from the workspace's main (fetched fresh), clones the app repo into a scratch
-#       folder, runs the build step, checks the result (Allowed paths, no workflow, symlink or submodule, leak check,
+#       folder, installs the app's npm dependencies (no token, registry only, scripts off), runs the build step,
+#       runs the brief's Test command in a no-network container, checks the result (Allowed paths, no workflow, symlink or submodule, leak check,
 #       gitleaks), commits under the runner's neutral identity, pushes with a one-hour App token, opens the PR, runs
 #       the security and review steps, commits their gate files to the workspace and runs `gate-app.sh report`.
 #       A rerun of the same task resumes from the task branch on GitHub.
@@ -20,12 +21,15 @@
 # Settings (environment): RUNNER_CLAUDE_TOKEN_FILE (absolute; default ~/.gate-runner/claude-token, made with
 # `claude setup-token`, readable by you only), RUNNER_SCRATCH_ROOT (absolute; default ~/.gate-runner/scratch),
 # RUNNER_STEP_TIMEOUT (seconds per engine step, default 1800), RUNNER_MAX_COST (US dollars per run, default 20),
-# RUNNER_ENGINE (default claude), GATE_APP_KEY_FILE (as gate-app.sh). Needs node, git, docker, gitleaks.
+# RUNNER_ENGINE (default claude), RUNNER_INSTALL_TIMEOUT / RUNNER_TEST_TIMEOUT (seconds, default 900 / 600),
+# RUNNER_DEP_MIN_AGE_DAYS (newest version the runner resolves, default 7), RUNNER_MODULES_MAX_MB, RUNNER_TEST_MAX_MB
+# (default 1024 each), RUNNER_TEST_MAX_FILES (files the tests may make, default 100000), GATE_APP_KEY_FILE
+# (as gate-app.sh). Needs node, git, docker, gitleaks.
 # Exit codes: 0 PR open with merge-gate success, 1 a step failed (one line says which and why), 2 usage or unsafe setup.
 case $- in *x*) echo "run-task: refusing to run with xtrace (bash -x / set -x): it could print a secret" >&2; exit 2 ;; esac
 set -uo pipefail
 
-usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )) \
   || { echo "run-task: needs bash 4.3 or newer" >&2; exit 2; }
 case "${1-}" in
@@ -61,6 +65,7 @@ for v in $(compgen -e); do
     PROGRAMFILES|COMPUTERNAME|USERDOMAIN|MSYSTEM|XDG_CONFIG_HOME|GH_CONFIG_DIR|HTTPS_PROXY|HTTP_PROXY|NO_PROXY) ;;
     DOCKER_HOST|DOCKER_CONTEXT|DOCKER_CONFIG|DOCKER_CERT_PATH|DOCKER_TLS_VERIFY) ;;
     RUNNER_SCRATCH_ROOT|RUNNER_STEP_TIMEOUT|RUNNER_MAX_COST|RUNNER_ENGINE) ;;
+    RUNNER_INSTALL_TIMEOUT|RUNNER_TEST_TIMEOUT|RUNNER_DEP_MIN_AGE_DAYS|RUNNER_MODULES_MAX_MB|RUNNER_TEST_MAX_MB|RUNNER_TEST_MAX_FILES) ;;
     GATE_GITHUB_API|GATE_API_TIMEOUT|GATE_CHECK_TIMEOUT|GH_API_TIMEOUT|LEAK_CHECK_TIMEOUT|GATE_TEST_*) ;;
     *) export -n "$v" 2>/dev/null ;;
   esac

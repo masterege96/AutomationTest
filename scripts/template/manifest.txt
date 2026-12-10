@@ -152,3 +152,4 @@ P scripts/run-task.sh
 P tests/integration/run-task-fixture.ts
 P tests/integration/run-task.test.ts
 P tests/integration/run-task-isolation.test.ts
+P tests/integration/run-task-deps.test.ts

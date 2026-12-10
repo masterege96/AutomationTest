@@ -67,7 +67,10 @@ describe.concurrent("run-task.sh: brief to PR", { timeout: TIMEOUT }, () => {
     expect(m).toHaveLength(1);
     expect(metricsProblem(m[0])).toBe("");
     expect(m[0]).toMatchObject({ task: "3", result: "pass", failed_step: null, pr: 1, head, merge_gate: "success", engine: "claude", cost_usd: 0.75 });
-    expect((m[0].steps as { name: string }[]).map((s) => s.name)).toEqual(["preflight", "workspace", "clone", "build", "import", "commit", "checks", "push", "pr", "security", "review", "gate-files", "report"]);
+    // 6d V3: an app without package.json has no install step and its test step is SKIPPED, never silently
+    expect(m[0]).toMatchObject({ tests: "skipped", test_exit: null, deps_added: null, lockfile_sha256: null });
+    expect(r.out).toContain("run-task: test: SKIPPED (no package.json)");
+    expect((m[0].steps as { name: string }[]).map((s) => s.name)).toEqual(["preflight", "workspace", "clone", "build", "import", "test", "commit", "checks", "push", "pr", "security", "review", "gate-files", "report"]);
     // S4: the scratch folder is gone after a pass; the lock is released
     expect(scratchDirs(rx)).toEqual([]);
     expect(readdirSync(join(rx.runnerDir, "locks"))).toEqual([]);
@@ -93,7 +96,7 @@ describe.concurrent("run-task.sh: brief to PR", { timeout: TIMEOUT }, () => {
     expect(metricsProblem(m)).toBe("");
     const steps = m.steps as { name: string; cost_usd: number; model: string | null }[];
     expect(steps.find((s) => s.name === "build")).toMatchObject({ cost_usd: 0.0416123, model: "sonnet" });
-    expect(steps.filter((s) => s.model === null).map((s) => s.name)).toEqual(["preflight", "workspace", "clone", "import", "commit", "checks", "push", "pr", "gate-files", "report"]);
+    expect(steps.filter((s) => s.model === null).map((s) => s.name)).toEqual(["preflight", "workspace", "clone", "import", "test", "commit", "checks", "push", "pr", "gate-files", "report"]);
     expect(m.cost_usd).toBeCloseTo(0.1108123, 12);
   });
 
