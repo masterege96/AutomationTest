@@ -260,3 +260,9 @@ No. New scripts only. Rollback: revert the PR.
   fails). Lint clean.
 - **Live, next run on the PC:** the step lines should show `model sonnet` for build and `model haiku` for small
   gates; compare the cost with AC9's 0.11 USD.
+
+### orchestrator, 2026-12-10 (follow-up gates)
+
+- Security PASS, review APPROVE at 1ac3abb. Carried (Low): L-1 the small-diff tier counts lines, not bytes (cap the
+  patch size too); L-2 the N-1 loosening lets `/deny.txt`, `file:specs/...`, `path=tasks/...` through
+  prTextProblem (file names only, never values; add `:` and `=` as start characters). Next: the 6f dispatcher role.

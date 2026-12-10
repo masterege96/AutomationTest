@@ -1,4 +1,72 @@
 Result: PASS
+# Task 6c security gate: follow-up fix/6c-followup (head 1ac3abb)
+
+Date: 2026-12-10. Scope: `git diff origin/main..HEAD` (model per step / dispatcher rules, cost output, round-2
+carried items M-1b, S-1, L-6, L-7, L-8, N-1, N-2, N-5). No Critical, High or Medium finding.
+
+## Questions asked
+
+- **Brief rows into argv:** no injection path. Three layers: `parseBrief` accepts only `^[a-z0-9][a-z0-9.-]{0,40}$`
+  values (or `build|security|review=<same>` pairs, each step once; a second row is refused); `modelRowProblem`
+  then allows only the tiers or the adapter's own names (`haiku`, `sonnet`, `opus`) and stops at `workspace`
+  before any clone; `claude.args` throws on any value not in `models`. argv goes to `docker` as an array (no
+  shell). The adapter's own map is checked by `modelsProblem` (plain names, all three tiers) at preflight.
+- **Weaker model on the gates:** "small" is computed on the same range the gates see and the runner pushes
+  (`ctx.mb..ctx.head`, `--numstat --no-renames --no-ext-diff --no-textconv`): a rename counts as delete + add
+  (full line counts), a binary file forces the default tier. A brief can force `strong` per step. The gate steps
+  still run in full, and the deterministic checks (Allowed paths, leak-check, gitleaks, pre-push leak-check) and
+  the person's own merge are unchanged, so a cheaper reviewer is a weaker second opinion, not a bypass. Accepted,
+  with L-1 below.
+- **N-1 and PR text:** leak-check still runs on the PR text with the deny list (`--pr-text`, both in `checks` and
+  in the pre-push hook) and `scanSecret` still runs on it. The loosening lets a few workspace *names* through
+  (L-2), no values.
+- **Lock and signals:** race-free enough; see N-1/N-2 below.
+- **Metrics schema 2:** adds only `model` per step (null or `MODEL_NAME_RE`, checked by `metricsProblem`) and
+  unrounded costs. Nothing new leaks.
+
+## Findings
+
+### Low
+
+- **L-1 (small diff is line-based, not byte-based).** `diffSize` counts numstat lines, so one file with a single
+  300 KB minified line is "1 file(s), 1 line(s)" and both gates run on `haiku` (checked:
+  `modelFor("security", ..., diffSize("1\t0\tsrc/huge.min.js\n"))` -> small). The build engine (which reads
+  untrusted app content) can shape this. Not a bypass (see above), but it defeats the intent "small = easy to
+  review". Suggest also requiring the patch to be small in bytes (e.g. `diff.length <= 8000` before the
+  400 000 cut) for the small tier. Follow-up, not blocking.
+- **L-2 (N-1 loosens more than routes and URLs).** Now passing, and the last two were caught on main:
+  `file:specs/6c/x.md`, `path=tasks/6c/notes`, `see specs/6c` (no trailing `/`), `/deny.txt`,
+  `C:\ws\deny.txt`. Only workspace file names, never values; the person writes the Summary and leak-check still
+  runs. Suggest adding `:` and `=` to the start set, and dropping `/` from the deny.txt exclusion (or
+  accepting it only after an app-looking folder). Follow-up, not blocking.
+
+### Notes
+
+- **N-1 (removeIfSame window).** Between the rename aside and the link back, a third run can create the lock, so
+  the live run whose lock was moved aside keeps running without one (link back then fails, by design). Needs a dead
+  PID plus three runs within microseconds for one customer; `releaseLock` compares content, so no run deletes
+  another's lock. Accepted.
+- **N-2 (name check is ws-<customer> only).** A workspace repo renamed away from `ws-<customer>` is no longer
+  matched by its real name; the folder-path check and leak-check remain. Accepted (new-workspace.sh fixes the name).
+- **N-3.** A signal after merge-gate success exits 130 while the metrics keep `result: pass` (failed_step stays
+  null). Correct as data; the exit code says it was stopped.
+- S-1 (revoke chained on `ctx.revoking`), L-7 (SIGHUP 129; second signal releases the lock and exits; `ACTIVE`
+  cleared only after the final revoke, then synchronous to exit), N-5 (`ctx.stopping` guard before the PR POST),
+  L-8 (backslashes normalised first) and M-1b (25.0.5 floor, 26.0.0 pre-releases refused) are correct as written.
+
+## What I ran
+
+- `git diff origin/main..HEAD` read in full (runner.mjs, claude.mjs, READMEs, brief, tests, fixtures).
+- `bash scripts/db-lock.sh run -- npx vitest run tests/integration/run-task-isolation.test.ts`: 37 passed.
+- `bash scripts/db-lock.sh run -- npx vitest run tests/integration/run-task.test.ts`: 33 passed.
+- `npx eslint scripts/lib/runner.mjs scripts/lib/engine/claude.mjs tests/integration/run-task*.ts tests/integration/gate-app-fixture.ts`: clean.
+- Probes with node on `prTextProblem`, `diffSize` and `modelFor` (results above).
+- Mutations, each restored (tree clean after): `removeIfSame` without the link back, `modelRowProblem` allowing
+  anything: each failed its test (L-6 test, parseBrief Size/Model test).
+
+## Earlier gates
+
+Result: PASS
 # Task 6c security gate: slice 6c-1 (head 39290cc), round 2
 
 Reviewer: security, 2026-12-09. Repo detached at `39290cc` (branch `feat/6c-runner`). I reviewed the round-1 diff
