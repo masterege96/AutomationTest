@@ -736,7 +736,7 @@ describe("gate.yml and gate-check.sh static checks (task 4c AC22, AC23, AC25-AC2
   // framework checkout, never the PR's files), which reads the customer's approval label in workspace mode
   it("AC32: gate-check.sh uses no new tool (no YAML parser, no python/node/jq/yq/perl) but the framework's approval reader", () => {
     const lines = readLF("scripts", "gate-check.sh").split("\n").filter((l) => !/^\s*#/.test(l));
-    const approvalLine = /^\s*head_q=\$\(node "\$WS_FW\/scripts\/lib\/approval\.mjs" gh risky-approved /;
+    const approvalLine = /^\s*head_q=\$\(node "\$WS_FW\/scripts\/lib\/approval\.mjs" gh "\$lab" /;
     expect(lines.filter((l) => approvalLine.test(l))).toHaveLength(1);
     // gh's own --jq filter (built into gh, no jq program) reads the label events and names in workspace mode
     const code = lines.filter((l) => !approvalLine.test(l)).join("\n").replace(/ gh api --paginate "[^"]*" --jq '[^']*'/g, " gh api");

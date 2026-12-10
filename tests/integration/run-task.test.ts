@@ -11,7 +11,7 @@ import { apiCalls, deletes, git, REPO, tokenPosts, writeTokenPosts, type State }
 import {
   BRANCH, BRIEF, CLAUDE_TOKEN, dockerCalls, engineCalls, gitCalls, killWhen, lastLine, metrics, remoteBranch, ready, runTask, rxSetup, scratchDirs, type Rx,
 } from "./run-task-fixture";
-import { metricsProblem, noRewrite, PR_NEXT, prTextProblem } from "../../scripts/lib/runner.mjs";
+import { metricsProblem, noRewrite, PR_NEXT, prTextProblem, taskHistory } from "../../scripts/lib/runner.mjs";
 
 const TIMEOUT = 180_000;
 const show = (rx: Rx, ref: string, p: string) => spawnSync("git", ["--git-dir", rx.wsBare, "show", `${ref}:${p}`], { encoding: "utf8" }).stdout;
@@ -218,9 +218,24 @@ describe.concurrent("run-task.sh: brief to PR", { timeout: TIMEOUT }, () => {
     }
   });
 
+  it("6fix: the task's earlier runs count: a rerun after the Fix rounds are used up is refused before any engine", async () => {
+    const rx = rxSetup(ready(), { brief: BRIEF({ rounds: "0", spend: "5" }) });
+    const r1 = await runTask(rx, {}, { review: { result: "Result: CHANGES\nno" } });
+    expect(r1.code, r1.out).toBe(1);
+    const r2 = await runTask(rx);
+    expect(r2.code, r2.out).toBe(1);
+    expect(lastLine(r2)).toBe("run-task: workspace: no fix rounds left: earlier runs of task 3 were rejected 1 time(s) and the brief's Fix rounds is 0 (the customer raises it to go on)");
+    expect(engineCalls(r2)).toEqual([]);
+    expect(taskHistory(rx.ws, "3")).toEqual({ rounds: 1, spent: 0.75 });
+  });
+
   it("AC7: a rerun with new work adds one commit on top of the branch on GitHub (no force push)", async () => {
-    const rx = rxSetup();
-    await runTask(rx, {}, { review: { result: "Result: CHANGES\nAdd a test." } });
+    // the first run fails after its push (GitHub refuses the check run), not by a rejection: a rejection is a fix
+    // round, and with the brief's Fix rounds 0 a rerun after one is refused (6fix, next test)
+    const rx = rxSetup(ready((s) => { s.routes["POST /repos/owner/erp/check-runs"] = { status: 500, body: {} }; }));
+    const r0 = await runTask(rx);
+    expect(r0.code, r0.out).toBe(1);
+    const st = JSON.parse(readFileSync(rx.stateFile, "utf8")); st.routes = {}; writeFileSync(rx.stateFile, JSON.stringify(st));
     const first = remoteBranch(rx);
     const r = await runTask(rx, {}, { build: { write: { "src/feature.test.ts": "test\n" } } });
     expect(r.code, r.out).toBe(0);

@@ -588,6 +588,7 @@ describe("AC4: gate-check in workspace mode", () => {
         "  PASS  specs/1a/review.md: APPROVE (bound to this app repo, PR, head commit and workspace)",
         "  PASS  leak check: the PR's commits, branch, title and body hold nothing of the person's side",
         "  PASS  dependency change: none (no npm, yarn, pnpm or bun manifest, lockfile or config file, nothing under node_modules)",
+        "  PASS  destructive change: none (no file deleted; no DROP, TRUNCATE, DELETE or ALTER ... DROP in a changed .sql file)",
         "  PASS  merge-gate spoofing: no workflow at the head can report merge-gate",
         "  PASS  the PR's head, title and body are unchanged since the check started",
       ]);
@@ -647,6 +648,46 @@ describe("AC4: gate-check in workspace mode", () => {
           `api --paginate repos/${APP_REPO}/issues/7/labels?per_page=100 --jq .[].name`,
           `api repos/${APP_REPO}/pulls/7`, "",
         ].join("\n"));
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "6fix (answer 4): a PR that deletes a file or adds destructive SQL needs the customer's destructive-approved label (never the operator's); a rename, safe SQL or a DROP in a comment don't",
+    () => {
+      const owner = APP_REPO.split("/")[0];
+      const lab = (login: string, at: string, name = "destructive-approved") => JSON.stringify({ event: "labeled", label: { name }, actor: { login, type: "User" }, created_at: at });
+      const pushes = (h: string) => JSON.stringify([{ after: h, timestamp: "2026-12-07T10:00:00Z" }]);
+      const NONE = "  PASS  destructive change: none (no file deleted; no DROP, TRUNCATE, DELETE or ALTER ... DROP in a changed .sql file)";
+      const cases: [Record<string, string | null>, string, string, string][] = [
+        [{ "README.md": null }, lab("acme-dev", "2026-12-07T10:05:00Z"), "destructive-approved\n", "PASS  destructive change (a deleted file): destructive-approved by the customer after the last push"],
+        [{ "README.md": null }, lab(OPERATOR, "2026-12-07T10:05:00Z"), "destructive-approved\n", "FAIL  destructive change (a deleted file) needs the customer's destructive-approved label, added after the last push: destructive-approved was added by the operator, which never counts"],
+        [{ "README.md": null }, lab(owner, "2026-12-07T10:05:00Z", "risky-approved"), "risky-approved\n", "FAIL  destructive change (a deleted file) needs the customer's destructive-approved label, added after the last push: destructive-approved is not on the PR now"],
+        [{ "db/m1.sql": "alter table todos drop column title;\n" }, lab(owner, "2026-12-07T09:00:00Z"), "destructive-approved\n", "FAIL  destructive change (DROP, TRUNCATE, DELETE or ALTER ... DROP in a .sql file) needs the customer's destructive-approved label, added after the last push: destructive-approved was added before the last push"],
+        [{ "db/M2.SQL": "Delete  From todos;\n" }, "", "", "FAIL  destructive change (DROP, TRUNCATE, DELETE or ALTER ... DROP in a .sql file) needs the customer's"],
+        [{ "db/m3.sql": "TRUNCATE todos;\n" }, "", "", "FAIL  destructive change (DROP, TRUNCATE"],
+      ];
+      for (const [files, events, labels, want] of cases) {
+        const ws = makeWorkspace();
+        const a = makeApp();
+        commit(a.dir, files, "change");
+        gates(ws, a);
+        const h = head(a);
+        const r = gate(ws, a, ghDir(prJson(a), pushes(h), events + "\n", labels, prJson(a)));
+        expect(r.out).toContain(want);
+        if (want.startsWith("PASS")) expectGatePass(r);
+        else expect(r.code, r.out).toBe(1);
+        expect(r.out).toContain("PASS  dependency change: none");
+      }
+      for (const files of [{ "README.md": null, "docs/README.md": "# Shop\n" }, { "db/ok.sql": "create table t (id int); -- drop it later\ninsert into t values (1);\n" }, { "src/dropdown.ts": "export const dropdown = 1;\n" }] as Record<string, string | null>[]) {
+        const ws = makeWorkspace();
+        const a = makeApp();
+        commit(a.dir, files, "safe");
+        gates(ws, a);
+        const r = gate(ws, a, ghDir(prJson(a), prJson(a)));
+        expectGatePass(r);
+        expect(passLines(r)).toContain(NONE);
       }
     },
     TIMEOUT,

@@ -76,6 +76,16 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
     expect(r.state.repos[REPO].pulls["7"].state).toBe("open");
   });
 
+  it("6fix: automatic merging is skipped when a default-branch ruleset lets the App bypass the customer's rules (read again at merge time)", async () => {
+    const r = await report(auto(ready((s) => {
+      s.repos[REPO].rulesets = [{ id: 80, name: "main rules", target: "branch", enforcement: "active", current_user_can_bypass: "always", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }, rules: [] }];
+    })));
+    expect(r.code, r.out).toBe(0);
+    expect(merges(r)).toEqual([]);
+    expect(r.out).toContain("automatic merge not done (Take this App off the bypass list of the ruleset 'main rules'");
+    expect(Object.values(r.state.tokens).every((t) => t.revoked)).toBe(true);
+  });
+
   it("6fix: manual merging (the default), or a merge-gate failure -> no merge call ever", async () => {
     let r = await report(setup(ready()));
     expect(r.code, r.out).toBe(0);
@@ -232,9 +242,9 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
   it("T5: report's gate token (checks write) and read token are revoked after the POST and never printed", async () => {
     const r = await report(setup(ready()));
     expect(r.code, r.out).toBe(0);
-    expect(deletes(r).map((c) => c.kind).sort()).toEqual(["gate", "read"]);
+    expect(deletes(r).map((c) => c.kind).sort()).toEqual(["gate", "read", "read"]);
     const kinds = Object.values(r.state.tokens).map((t) => Object.keys(t.perms).sort().join(","));
-    expect(kinds.sort()).toEqual(["checks,metadata", "contents,metadata,pull_requests"]);
+    expect(kinds.sort()).toEqual(["checks,metadata", "contents,metadata,pull_requests", "contents,metadata,pull_requests"]); // 6fix: a fresh read token after gate-check
     expect(r.out).not.toContain("ghs_");
   });
 
@@ -242,7 +252,7 @@ describe.concurrent("gate-app.sh report", { timeout: TIMEOUT }, () => {
     const s = ready(); s.routes[`GET /repos/${REPO}/commits/${HEAD}/check-runs`] = { status: 500, body: {} };
     const r = await report(setup(s));
     expect(r.code, r.out).toBe(1);
-    expect(deletes(r).map((c) => c.kind).sort()).toEqual(["gate", "read"]);
+    expect(deletes(r).map((c) => c.kind).sort()).toEqual(["gate", "read", "read"]);
   });
 
   it("AC4: a workspace naming another app repo, or a repo never onboarded -> exit 2/1, nothing posted, gate-check not run", async () => {

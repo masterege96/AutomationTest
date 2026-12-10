@@ -111,7 +111,8 @@ the App (`gate-app.sh token read`), so a private customer repo needs no login of
 **Fix rounds and spend cap (task 6fix).** When the security step says FAIL or the review asks for changes, the runner
 sends the work back to the build step with the findings, as a new round on the same task branch, up to the brief's
 `| Fix rounds | 2 |` row (0-10, default 2), while the whole task's engine cost stays under its `| Spend cap | 15 |` row
-(USD; default and upper bound the plan's `RUNNER_MAX_COST`). The customer chooses both.
+(USD; default and upper bound the plan's `RUNNER_MAX_COST`). The customer chooses both. Earlier runs of the same task
+since its last pass count toward both limits.
 
 **Which model each step uses** (fixed rules, no AI; each step line prints the model and its cost, and the metrics
 file records the model per step). The runner picks a tier (small, default, strong) and the engine maps it to its own
@@ -149,7 +150,8 @@ scratch folder. A change to the dependencies is listed (added, removed, changed,
 flags, and for each new direct package its publish date and when the package first appeared, with NEW PACKAGE for one
 younger than 90 days) in the run's output and in the PR's Checks section. It is a risky change: the run ends
 `WAITING`, and merge-gate stays red until the customer adds the `risky-approved` label after the last push (the
-operator's label never counts). The customer reads the list and adds the label; then run `bash scripts/run-task.sh --workspace <dir> --task <id> --report`: it re-checks
+operator's label never counts). The same holds for a PR that deletes a file or adds destructive SQL (DROP, TRUNCATE,
+DELETE, ALTER ... DROP in a .sql file): it needs the customer's `destructive-approved` label (task 6fix). The customer reads the list and adds the label; then run `bash scripts/run-task.sh --workspace <dir> --task <id> --report`: it re-checks
 the PR (no build, nothing pushed) and posts merge-gate success.
 
 - **Once:** Docker Desktop 4.28 or newer (Windows; WSL2 on) or Docker Engine 26.0.0 or newer (Linux; 25.0.5+ and

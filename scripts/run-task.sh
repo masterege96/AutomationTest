@@ -14,8 +14,9 @@
 #       runs the brief's Test command in a no-network container, checks the result (Allowed paths, no workflow, symlink or submodule, leak check,
 #       gitleaks), commits under the runner's neutral identity, pushes with a one-hour App token, opens the PR, runs
 #       the security and review steps, commits their gate files to the workspace and runs `gate-app.sh report`.
-#       A rerun of the same task resumes from the task branch on GitHub. A PR that changes dependencies ends WAITING:
-#       merge-gate stays red until you add the risky-approved label (task 6d-1b), then:
+#       A rerun of the same task resumes from the task branch on GitHub. A PR that changes dependencies, or deletes
+#       files or data, ends WAITING: merge-gate stays red until the customer adds risky-approved or destructive-approved
+#       on their PR (tasks 6d-1b, 6fix; the operator's label never counts), then:
 #   bash scripts/run-task.sh --workspace <workspace dir> --task <id> --report
 #       re-checks the task's open PR at its branch's head (no build, nothing pushed) and posts merge-gate again.
 #   bash scripts/run-task.sh --list-scratch
@@ -28,11 +29,11 @@
 # RUNNER_DEP_MIN_AGE_DAYS (newest version the runner resolves, default 7), RUNNER_MODULES_MAX_MB, RUNNER_TEST_MAX_MB
 # (default 1024 each), RUNNER_TEST_MAX_FILES (files the tests may make, default 100000), GATE_APP_KEY_FILE
 # (as gate-app.sh). Needs node, git, docker, gitleaks.
-# Exit codes: 0 PR open with merge-gate success (or WAITING for your risky-approved label), 1 a step failed (one line says which and why), 2 usage or unsafe setup.
+# Exit codes: 0 PR open with merge-gate success (or WAITING for the customer's approval label), 1 a step failed (one line says which and why), 2 usage or unsafe setup.
 case $- in *x*) echo "run-task: refusing to run with xtrace (bash -x / set -x): it could print a secret" >&2; exit 2 ;; esac
 set -uo pipefail
 
-usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )) \
   || { echo "run-task: needs bash 4.3 or newer" >&2; exit 2; }
 case "${1-}" in
@@ -64,7 +65,8 @@ unset GATE_APP_KEY_FILE RUNNER_CLAUDE_TOKEN_FILE
 # I3, K5: node starts with an allow-listed environment. Every other exported variable is taken out (`export -n`: not
 # passed on, the shell keeps its value): GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK, GIT_ASKPASS, GIT_* overrides,
 # NODE_OPTIONS and the like never reach the runner, so they can't reach an engine container either (which gets a
-# fixed environment of its own). gh (gate-check's PR read) uses your stored gh login, not GH_TOKEN.
+# fixed environment of its own). gate-check reads the customer's PR with a short-lived App read token that gate-app.sh
+# report gives it as GH_TOKEN (task 6fix), never with your own login.
 for v in $(compgen -e); do
   case "${v^^}" in
     PATH|HOME|USER|USERNAME|LOGNAME|LANG|LANGUAGE|LC_ALL|LC_CTYPE|LC_MESSAGES|TERM|TZ|TMPDIR|TEMP|TMP|SHELL) ;;

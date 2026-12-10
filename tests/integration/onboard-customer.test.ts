@@ -25,7 +25,7 @@ function ready(s: State = freshState(), name = REPO): State {
   return s;
 }
 const mgRuleset = (integration: number, over: Record<string, unknown> = {}) => ({
-  id: 80, name: "main rules", target: "branch", enforcement: "active", bypass_actors: [], conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
+  id: 80, name: "main rules", target: "branch", enforcement: "active", bypass_actors: [], current_user_can_bypass: "never", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
   rules: [{ type: "pull_request", parameters: {} }, { type: "non_fast_forward" }, { type: "deletion" },
     { type: "required_status_checks", parameters: { required_status_checks: [{ context: "merge-gate", integration_id: integration }], strict_required_status_checks_policy: true } }],
   ...over,
@@ -70,7 +70,8 @@ describe.concurrent("onboard-customer.sh", { timeout: TIMEOUT }, () => {
     expect(r.out).toContain("[REQUIRED] Create the label 'destructive-approved'");
     expect(r.out).toContain("[REQUIRED] Create the label 'risky-approved'");
     expect(r.out).toContain("it counts only from you, never from the operator or a bot");
-    expect(r.out).toContain("3 required items of the customer's checklist are missing: owner/erp is not recorded");
+    expect(r.out).toContain("[REQUIRED] Block force pushes to 'main' (in the ruleset: 'Block force pushes')"); // no branch protection rule
+    expect(r.out).toContain("4 required items of the customer's checklist are missing: owner/erp is not recorded");
     expect(recorded(fx)).toBeNull();
     expect(repoWrites(r)).toEqual([]);
     expect(Object.values(r.state.tokens).every((t) => t.revoked)).toBe(true);
@@ -82,7 +83,8 @@ describe.concurrent("onboard-customer.sh", { timeout: TIMEOUT }, () => {
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("ok: main: merge-gate required from App 777 only");
     expect(r.out).toContain("ok: main: changes only through a pull request (ruleset)");
-    expect(r.out).toContain("ok: main: no force push, no deletion (ruleset)");
+    expect(r.out).toContain("ok: main: no force push (ruleset)");
+    expect(r.out).toContain("ok: main: no deletion (ruleset)");
     for (const other of [15368, 0]) {
       s = ready(); s.repos[REPO].protection = null; s.repos[REPO].rulesets = [mgRuleset(other)];
       r = await onboard(fresh(s));
@@ -175,6 +177,22 @@ describe.concurrent("onboard-customer.sh", { timeout: TIMEOUT }, () => {
     expect(tokenPosts(r).map((c) => c.body)).toEqual([{ permissions: { metadata: "read" } },
       { repository_ids: [REPO_ID], permissions: { contents: "read", pull_requests: "read" } }, { permissions: { contents: "read" } }]);
     expect(Object.values(r.state.tokens).map((t) => t.revoked), r.out).toEqual([true, true, true]);
+  });
+
+  it("6fix, P4: a default-branch ruleset this App may bypass (GitHub's current_user_can_bypass not 'never', or missing as the App can't read it) -> REQUIRED; a ruleset pin without force-push blocking -> REQUIRED", async () => {
+    for (const [can, want] of [["always", "can bypass it: always"], ["pull_requests_only", "can bypass it: pull_requests_only"], [undefined, "may bypass it: the answer can't be read"]] as const) {
+      const s = ready(); s.repos[REPO].rulesets = [mgRuleset(APP_ID, { current_user_can_bypass: can, bypass_actors: undefined })];
+      const fx = fresh(s);
+      const r = await onboard(fx);
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain(`[REQUIRED] Take this App off the bypass list of the ruleset 'main rules' on 'main' (GitHub says the App ${want})`);
+      expect(recorded(fx)).toBeNull();
+    }
+    const s = ready(); s.repos[REPO].protection = null;
+    s.repos[REPO].rulesets = [mgRuleset(APP_ID, { rules: (mgRuleset(APP_ID).rules as { type: string }[]).filter((x) => x.type !== "non_fast_forward") })];
+    const r = await onboard(fresh(s));
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("[REQUIRED] Block force pushes to 'main'");
   });
 
   it("P4: a ruleset letting an Integration bypass the default branch's PR rule -> REQUIRED, not recorded; elsewhere -> WARN only", async () => {

@@ -30,11 +30,18 @@ spec for this task. He asked for ONE PR that fixes everything, at the lowest cos
   the last push, never from a bot and never from the operator (unless the operator owns the app repo, their own test
   repo). gate-check gets the operator's login from report (`GATE_OPERATOR`) and FAILs without it. PR 62's dependency
   risk list and package dates are kept, with the customer as the approver.
+- [x] AC3b (answer 4, review round 1): a PR that deletes a file (a rename is not a deletion) or adds or changes a .sql
+  file with DROP, TRUNCATE, DELETE FROM or ALTER TABLE ... DROP/RENAME needs the customer's `destructive-approved`
+  label, with the same rules as risky-approved; merge-gate stays red without it and an automatic merge never happens.
 - [x] AC4: the runner clones, fetches and reads the customer's repo with a read token of the App (`gate-app.sh token
   read`), so a private customer repo needs no login of the operator's; gate-check reads the PR with an App read token.
 - [x] AC5 (answer 9): a security FAIL or review CHANGES goes back to the build step with the findings, as a new round on
   the task branch, up to the brief's `Fix rounds` (0-10, default 2) while the task's total cost stays under its
-  `Spend cap` (default and upper bound RUNNER_MAX_COST).
+  `Spend cap` (default and upper bound RUNNER_MAX_COST). Earlier runs of the same task count (their metrics since the
+  task's last pass), so running it again can't go past either limit; an engine that crashed is not a rejection.
+- [x] AC5b (security round 1): onboarding requires that no active default-branch ruleset lets the App bypass it
+  (GitHub's `current_user_can_bypass` must be `never`; missing counts as a problem) and, without a branch protection
+  rule, that the ruleset blocks force pushes; report re-reads the bypass answer right before an automatic merge.
 - [x] AC6 (answer 10): the PR body ends with a plain "What happens next" note for the customer; every runner line,
   PR text and report summary names the customer, not the operator, as the one who approves and merges.
 - [x] AC7: Halit's answers are recorded as his decision; `tasks/6/PLAN.md` and the 2026-12-07 decision are corrected;
@@ -47,12 +54,22 @@ spec for this task. He asked for ONE PR that fixes everything, at the lowest cos
   approval read), `GET /repos/{r}/rules/branches/{b}`, rulesets and labels (onboarding), and `PUT .../merge` works with
   contents and pull requests write (automatic merge).
 - Onboarding of a repo in a real organization the App is installed on.
+- GitHub returns `current_user_can_bypass` on `GET /repos/{r}/rulesets/{id}` to the App's read token (if it doesn't,
+  onboarding fails closed and lists every default-branch ruleset as REQUIRED: then the check needs another source).
+
+## Known limits (accepted, Low)
+
+- Until the apps exist (6g), the customer's merge choice (`--merge`) is typed by the operator on the customer's word;
+  the apps take it from the customer directly.
+- The customer can remove an approval label in the seconds between gate-check and an automatic merge; the merge still
+  happens. Closing that window needs a label read with the merge token right before the merge (6g).
 
 ## Scope
 
 **Allowed paths** (`tasks/**` and this task's gate files are always allowed):
 
 ```
+specs/6fix/threat-model.md
 scripts/gate-app.sh
 scripts/gate-check.sh
 scripts/onboard-customer.sh

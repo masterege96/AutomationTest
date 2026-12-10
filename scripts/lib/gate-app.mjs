@@ -650,6 +650,24 @@ async function pinProblem(auth, repo, branch, appId) {
   if (r.status !== 404 && rulesPin(r.json, appId)) return "";
   return `the default branch '${branch}' doesn't require the merge-gate check from this App (branch protection or a ruleset)`;
 }
+// bypassProblems (task 6fix): an active branch ruleset on the default branch that THIS App may bypass would let the
+// agents' push token, or an automatic merge, skip merge-gate and the customer's other rules. GitHub tells any reader
+// whether the caller (here the App's token) can bypass a ruleset (current_user_can_bypass); anything but "never",
+// a missing answer included, is a problem (fail closed).
+async function bypassProblems(auth, repo, branch) {
+  const out = [];
+  const sets = await allPages((q) => api("GET", q, { auth }), `/repos/${repo}/rulesets?includes_parents=true`, (j) => j);
+  for (const s of sets) {
+    if (!s || !isId(s.id)) stop("a ruleset entry is malformed");
+    const { json: d } = await api("GET", `/repos/${repo}/rulesets/${s.id}`, { auth });
+    const inc = (d.conditions && d.conditions.ref_name && Array.isArray(d.conditions.ref_name.include)) ? d.conditions.ref_name.include : [];
+    const onDefault = d.target === "branch" && inc.some((x) => x === "~DEFAULT_BRANCH" || x === "~ALL" || x === `refs/heads/${branch}`);
+    if (!onDefault || d.enforcement !== "active") continue;
+    const can = d.current_user_can_bypass;
+    if (can !== "never") out.push(`Take this App off the bypass list of the ruleset '${esc(d.name)}' on '${branch}' (GitHub says the App ${typeof can === "string" ? `can bypass it: ${esc(can)}` : "may bypass it: the answer can't be read"}), so nothing skips merge-gate (Settings > Rules > Rulesets)`);
+  }
+  return out;
+}
 async function report(o, a) {
   apiBase();
   // arguments: <owner>/<repo> <head-sha> pass|fail <summary-file> --workspace <dir> --app <dir> --pr <n>
@@ -694,10 +712,14 @@ async function report(o, a) {
     const inst = await installationOf(jwt, rec, repo);
     const readTok = await mint(jwt, inst, "read", repoId, repo);
     tokens.push(readTok);
-    const auth = `token ${readTok}`;
     say(`gate-app: running gate-check for ${repo} PR ${fl["--pr"]} (head ${head.slice(0, 12)})`);
     const g = await runGate(o, fl["--workspace"], fl["--app"], fl["--pr"], head, readTok, rec.owner);
     process.stderr.write(g.out.split(/\r?\n/).map((l) => `   | ${esc(l)}`).join("\n") + "\n");
+    // gate-check may run longer than a token lives (GATE_CHECK_TIMEOUT up to 2 hours): a fresh read token for the rest
+    await revoke(tokens.pop());
+    const readTok2 = await mint(jwt, inst, "read", repoId, repo);
+    tokens.push(readTok2);
+    const auth = `token ${readTok2}`;
     // R2, R3: right before posting, the PR still has this head, is open, not from a fork, aimed at the default branch
     const { json: r } = await api("GET", `/repos/${repo}`, { auth });
     if (r.id !== repoId || r.full_name !== repo) stop(`${repo} is not the repo that was onboarded (its id or name changed): not reported`);
@@ -741,6 +763,12 @@ async function report(o, a) {
     // (their required checks and reviews); a refusal leaves the PR open for the customer, it is not a failure.
     if (mergeMode(place.dir, repo) === "auto") {
       await revoke(tokens.pop());
+      // the App merges only where no ruleset lets it skip the customer's rules (read again now, not at onboarding)
+      const rt = await mint(jwt, inst, "read", repoId, repo);
+      tokens.push(rt);
+      const bp = await bypassProblems(`token ${rt}`, repo, r.default_branch);
+      await revoke(tokens.pop());
+      if (bp.length) { say(`gate-app: automatic merge not done (${bp[0]}); the PR stays open for the customer`); return 0; }
       const mergeTok = await mint(jwt, inst, "merge", repoId, repo);
       tokens.push(mergeTok);
       let merged = "";
@@ -872,14 +900,23 @@ async function onboard(o, a) {
     const classic = !!(bj && bj.protected === true);
     if (on.has("pull_request")) ok(`${branch}: changes only through a pull request (ruleset)`);
     else advice.push(`Require a pull request before merging into '${branch}' (in the same ruleset or branch rule)${classic ? "; if your branch protection rule already does, ignore this" : ""}`);
-    if (on.has("non_fast_forward") && on.has("deletion")) ok(`${branch}: no force push, no deletion (ruleset)`);
-    else advice.push(`Block force pushes and deletion of '${branch}'${classic ? " (a branch protection rule blocks both unless you allowed them)" : ""}`);
+    // a force push could put back an older commit that already had merge-gate success: required where no branch
+    // protection rule is there (a classic rule blocks it unless the customer allowed it, which the App can't read)
+    if (on.has("non_fast_forward")) ok(`${branch}: no force push (ruleset)`);
+    else if (classic) advice.push(`Block force pushes to '${branch}' (a branch protection rule blocks them unless you allowed them; check it)`);
+    else need.push(`Block force pushes to '${branch}' (in the ruleset: 'Block force pushes')`);
+    if (on.has("deletion")) ok(`${branch}: no deletion (ruleset)`);
+    else advice.push(`Restrict deletion of '${branch}'${classic ? " (a branch protection rule blocks it unless you allowed it)" : ""}`);
+    advice.push(`Require branches to be up to date before merging into '${branch}' (most important with automatic merging)`);
     // a ruleset whose bypass list lets an app or a role skip the pull request rule on the default branch
+    for (const b of await bypassProblems(auth, repo, branch)) need.push(b);
     const sets = await allPages((q) => api("GET", q, { auth }), `/repos/${repo}/rulesets?includes_parents=true`, (j) => j);
     let tagRule = false;
     for (const s of sets) {
       if (!s || !isId(s.id)) stop("a ruleset entry is malformed");
       const { json: d } = await api("GET", `/repos/${repo}/rulesets/${s.id}`, { auth });
+      // bypass_actors is shown only to a caller who may edit the ruleset (never this App): a list read here is a
+      // bonus check; current_user_can_bypass (bypassProblems) is the one that always applies
       const by = (Array.isArray(d.bypass_actors) ? d.bypass_actors : []).filter((b) => b && (b.actor_type === "Integration" || b.actor_type === "RepositoryRole"));
       const inc = (d.conditions && d.conditions.ref_name && Array.isArray(d.conditions.ref_name.include)) ? d.conditions.ref_name.include : [];
       const onDefault = d.target === "branch" && inc.some((x) => x === "~DEFAULT_BRANCH" || x === "~ALL" || x === `refs/heads/${branch}`);
