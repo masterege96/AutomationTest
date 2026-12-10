@@ -268,4 +268,9 @@ fails without it (checked by mutation: each fix reverted alone makes a test fail
   approver in the workspace config before the company server uses org repos.
 - **Not done:** L7, L8, L9, the Q6 carried test gaps; the live check of WAITING then `--report` (the next task with a
   dependency change shows it).
+- **Gate round 6 fixes:** dependency files are now found in folders git would quote (non-ASCII, tabs: `git diff -z`),
+  in any case (`Package.json`, `.NPMRC`), for yarn, pnpm and bun too, and anywhere under `node_modules`. An
+  unreadable GitHub answer gets its own FAIL line, so it never reads as "waiting for the label"; WAITING also needs
+  gate-app's reason to be "gate-check exited 1". Registry reads run four at a time. A second `--report` keeps the
+  dependency counts. Round 6 Low 7 (live check of the activity list and `gh --jq` output) is carried: both fail closed.
 

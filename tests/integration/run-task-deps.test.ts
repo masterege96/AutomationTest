@@ -191,7 +191,7 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     expect(remoteBranch(rx)).toBe(head);
     const last = metrics(rx).at(-1)!;
     expect(metricsProblem(last)).toBe("");
-    expect(last).toMatchObject({ result: "pass", merge_gate: "success", pr: 1, head });
+    expect(last).toMatchObject({ result: "pass", merge_gate: "success", pr: 1, head, deps_added: 2, deps_removed: 0, deps_changed: 0 }); // carried through every --report
     expect((last.steps as { name: string }[]).map((s) => s.name)).toEqual(["preflight", "workspace", "clone", "report"]);
   });
 
@@ -245,7 +245,7 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     expect(testCalls(r)[0].nmSrc).toMatch(/\/vol\/gate-run-[0-9a-z]+-nm1$/);
     expect(blob(rx, "node_modules/evil/index.js")).toBe("");
     expect(r.out).not.toContain("run-task: install: dependency change");
-    expect(r.out).toContain("PASS  dependency change: none (no npm manifest, lockfile or config file changed)");
+    expect(r.out).toContain("PASS  dependency change: none (no npm, yarn, pnpm or bun manifest, lockfile or config file, nothing under node_modules)");
     expect(metrics(rx)[0]).toMatchObject({ tests: "pass", deps_added: 0, deps_removed: 0, deps_changed: 0 });
     expect((r.state.repos[REPO].pulls["1"] as { body: string }).body).not.toContain("## Checks");
   });

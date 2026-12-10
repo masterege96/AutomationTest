@@ -1184,7 +1184,12 @@ async function installAfterImport(ctx, changed, wsDir) {
       const newPkg = packageProblem(finalPkg).pkg;
       const d = depChanges(ctx.baseEntries || null, ctx.inst.entries, ctx.basePkgJson ? ctx.basePkgJson.pkg : null, newPkg);
       // D1, L4: each added or changed direct package's publish and creation dates (a young package is called out)
-      const facts = await Promise.all(d.directNew.slice(0, 50).map(async (x) => ({ x, f: registryFacts(await registryDoc(x.name), x.version, Date.now()) })));
+      // four reads at a time, so at most 4 x 64 MB is held at once
+      const facts = [];
+      const want = d.directNew.slice(0, 50);
+      for (let i = 0; i < want.length; i += 4) {
+        facts.push(...await Promise.all(want.slice(i, i + 4).map(async (x) => ({ x, f: registryFacts(await registryDoc(x.name), x.version, Date.now()) }))));
+      }
       for (const { x, f } of facts) d.lines[x.at] = `${d.lines[x.at].replace(/\)$/, "")}; ${f.text})`;
       ctx.deps = d;
       Object.assign(ctx.metrics, { deps_added: d.counts.added, deps_removed: d.counts.removed, deps_changed: d.counts.changed, install_script_pkgs: d.counts.installScripts });
@@ -1480,6 +1485,8 @@ async function run(o, a) {
         ctx.verdicts = { security: first("security-gate.md"), review: first("review.md") };
         ctx.metrics.tests = m.tests;
         ctx.depsRisky = m.deps_added !== null && m.deps_added + m.deps_removed + m.deps_changed > 0;
+        // the run's dependency counts carry into this record, so a second --report still knows them
+        for (const k of ["deps_added", "deps_removed", "deps_changed", "install_script_pkgs", "lockfile_sha256", "test_exit"]) ctx.metrics[k] = m[k];
         say(`run-task: report: re-checking ${ctx.prUrl} at ${ctx.head.slice(0, 12)} (no build, nothing pushed)`);
         await report(ctx, true);
       });
@@ -1878,7 +1885,7 @@ async function report(ctx, pass) {
   // 6d-1b (Z2 (c)): merge-gate failed only because the person's risky-approved label is not there (yet): every FAIL
   // line of gate-check is its dependency-change line, and gate-check ran (its last line is there)
   const fails = r.out.split(/\r?\n/).filter((l) => /^[\s|]*FAIL {2}/.test(l));
-  ctx.labelOnly = pass && m && m[1] === "failure" && /gate-check: FAIL/.test(r.out) && fails.length > 0
+  ctx.labelOnly = pass && m && m[1] === "failure" && /gate-check: FAIL/.test(r.out) && /merge-gate failure posted on [0-9a-f]{12} \(gate-check exited 1\)/.test(r.out) && fails.length > 0
     && fails.every((l) => /^[\s|]*FAIL {2}dependency change \([a-z.-]+ and maybe more\) needs [A-Za-z0-9-]+'s risky-approved label/.test(l));
   say(`run-task: report: merge-gate ${ctx.metrics.merge_gate || "NOT posted"} on ${ctx.prUrl}`);
   if (!m) stop(`gate-app.sh report posted nothing (exit ${r.code})`);

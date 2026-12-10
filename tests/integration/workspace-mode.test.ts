@@ -585,7 +585,7 @@ describe("AC4: gate-check in workspace mode", () => {
         "  PASS  specs/1a/security-gate.md: PASS (bound to this app repo, PR, head commit and workspace)",
         "  PASS  specs/1a/review.md: APPROVE (bound to this app repo, PR, head commit and workspace)",
         "  PASS  leak check: the PR's commits, branch, title and body hold nothing of the person's side",
-        "  PASS  dependency change: none (no npm manifest, lockfile or config file changed)",
+        "  PASS  dependency change: none (no npm, yarn, pnpm or bun manifest, lockfile or config file, nothing under node_modules)",
         "  PASS  merge-gate spoofing: no workflow at the head can report merge-gate",
         "  PASS  the PR's head, title and body are unchanged since the check started",
       ]);
@@ -608,7 +608,19 @@ describe("AC4: gate-check in workspace mode", () => {
         [{ "package-lock.json": "{}\n" }, lab(owner, "2026-12-07T10:05:00Z", "Bot"), "risky-approved\n", "", "risky-approved was not added by acme-co"],
         [{ "npm-shrinkwrap.json": "{}\n" }, lab(owner, "2026-12-07T09:00:00Z"), "risky-approved\n", "", "acme-co added risky-approved before the last push"],
         [{ "yarn.lock": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "risky-approved\n", "other", "the newest push to the PR's branch is not the PR's head"],
-        [{ "yarn.lock": "x\n" }, "{not json", "risky-approved\n", "", "FAIL  dependency change (yarn.lock and maybe more) needs acme-co's risky-approved label, added after the last push: approval: the activity, events or labels file can't be read"],
+        // round 6: a folder git would quote (non-ASCII, a tab), any case, the other package managers' files, node_modules
+        [{ "pkgs/\u00e9/package.json": "{}\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (package.json and maybe more) needs acme-co's"],
+        [{ "a\tb/x/package-lock.json": "{}\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (package-lock.json and maybe more)"],
+        [{ "packages/x/Package.json": "{}\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (package.json and maybe more)"],
+        [{ ".NPMRC": "x=1\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (.npmrc and maybe more)"],
+        [{ ".yarnrc.yml": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (.yarnrc.yml and maybe more)"],
+        [{ ".yarnrc": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (.yarnrc and maybe more)"],
+        [{ ".pnpmfile.cjs": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (.pnpmfile.cjs and maybe more)"],
+        [{ "pnpm-workspace.yaml": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (pnpm-workspace.yaml and maybe more)"],
+        [{ "bun.lock": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (bun.lock and maybe more)"],
+        [{ "BUN.LOCKB": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "", "", "FAIL  dependency change (bun.lockb and maybe more)"],
+        [{ "src/Node_Modules/evil/index.js": "x\n" }, lab(owner, "2026-12-07T10:05:00Z"), "risky-approved\n", "", "PASS  dependency change (node_modules and maybe more)"],
+        [{ "yarn.lock": "x\n" }, "{not json", "risky-approved\n", "", "FAIL  dependency change: GitHub's pushes, label events or labels can't be read (approval exit 2)"],
       ];
       for (const [files, events, labels, other, want] of cases) {
         const ws = makeWorkspace();

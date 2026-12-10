@@ -366,20 +366,31 @@ ws_gate() {
   fi
   ws_risky
 }
-# W2.10 (task 6d-1b, threat model 6d Z2 (c)): a PR whose net change touches an npm manifest, lockfile or config file
-# (package.json, package-lock.json, npm-shrinkwrap.json, .npmrc, yarn.lock, pnpm-lock.yaml, at any depth) is a
+# W2.10 (task 6d-1b, threat model 6d Z2 (c)): a PR whose net change touches a package manifest, lockfile or config file
+# (the list in ws_risky, at any depth, any case) or a file under a node_modules folder is a
 # dependency change: it passes only with the person's risky-approved label, added by the app repo's owner (the person:
 # onboarding takes only repos of their own account) strictly after GitHub recorded the push of the PR's head, and not
 # removed since (scripts/lib/approval.mjs gh mode; push times from the repo's activity list, never commit dates).
 ws_risky() {
-  local mb names dep gt rc who head_q
+  local mb dep="" f b gt rc who head_q
+  # Names come NUL-separated and unquoted (-z, core.quotePath=false), so a folder with non-ASCII or control characters
+  # can't hide a file; names match without case (Windows and macOS checkouts ignore it, and npm reads them there);
+  # npm's, yarn's, pnpm's and bun's manifests, lockfiles and config, and any file under a node_modules folder, count.
   if ! mb=$(wsg -C "$WS_APP" merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null) || [ -z "$mb" ] \
-     || ! names=$(wsg -C "$WS_APP" diff --no-renames --name-only "$mb" "$PR_HEAD" -- 2>/dev/null); then
+     || ! wsg -C "$WS_APP" -c core.quotePath=false diff -z --no-renames --name-only "$mb" "$PR_HEAD" -- > "$WS_T/names" 2>/dev/null; then
     ws_bad "dependency change: the PR's changed files can't be listed"; return
   fi
-  dep=$(printf '%s\n' "$names" | grep -E '(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|\.npmrc|yarn\.lock|pnpm-lock\.yaml)$' | head -n 1)
-  dep=${dep##*/} # only the file's own name (one of the six above) is printed, never the PR's path
-  if [ -z "$dep" ]; then echo "  PASS  dependency change: none (no npm manifest, lockfile or config file changed)"; return; fi
+  while IFS= read -r -d '' f; do
+    b=${f##*/}; b=${b,,}
+    case "$b" in
+      package.json|package-lock.json|npm-shrinkwrap.json|.npmrc|yarn.lock|.yarnrc|.yarnrc.yml|.pnpmfile.cjs|pnpm-lock.yaml|pnpm-workspace.yaml|bun.lock|bun.lockb)
+        dep=$b; break ;;
+    esac
+    f=${f,,}
+    case "/$f" in */node_modules/*) dep=node_modules; break ;; esac
+  done < "$WS_T/names"
+  # only the file's own name (one of the list above, lower-cased) or "node_modules" is printed, never the PR's path
+  if [ -z "$dep" ]; then echo "  PASS  dependency change: none (no npm, yarn, pnpm or bun manifest, lockfile or config file, nothing under node_modules)"; return; fi
   if ! gt=$(ws_secs "${GH_API_TIMEOUT:-60}"); then ws_bad "GH_API_TIMEOUT is not a number of seconds from 1 to 3600"; return; fi
   if ! [[ $PR_REF =~ ^[a-z]+/[0-9a-z]+(-[a-z0-9]+)+$ ]]; then ws_bad "dependency change: the PR's branch name can't be used in a query"; return; fi
   who=${WS_APP_REPO%%/*}
@@ -392,6 +403,9 @@ ws_risky() {
   head_q=$(node "$WS_FW/scripts/lib/approval.mjs" gh risky-approved "$who" "$PR_HEAD" "$WS_T/activity.json" "$WS_T/events.jsonl" "$WS_T/labels.txt" 2>&1); rc=$?
   if [ $rc = 0 ] && [ "$head_q" = approved ]; then
     echo "  PASS  dependency change ($dep and maybe more): risky-approved by $who after the last push"
+  elif [ $rc != 1 ]; then
+    # not a missing label: GitHub's answer can't be read (a label would not help, so this is not the label line)
+    ws_bad "dependency change: GitHub's pushes, label events or labels can't be read (approval exit $rc)"
   else
     ws_bad "dependency change ($dep and maybe more) needs $who's risky-approved label, added after the last push: ${head_q#not approved: }"
   fi
