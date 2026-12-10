@@ -1,4 +1,42 @@
 Result: APPROVE
+## Review: follow-up (1ac3abb, branch fix/6c-followup)
+
+Date: 2026-12-10. Scope: `git diff origin/main..HEAD`. The change does what the brief's follow-up entry says; the
+dispatcher rules match the README table; the carried items are fixed and tested. No blocking finding.
+
+### Findings
+
+- **Correctness, fine:** `modelFor` (build by Size, gates by numstat of `mb..head`, Model row wins, tier recovered
+  for a named model); `diffSize` (binary forces default); `usd()` only in output, metrics keep full precision and
+  `metricsProblem` checks schema 2 and the per-step `model`; `step()` resets `ctx.stepModel` so non-engine steps
+  record null; `revokeAll` chains on the in-flight call; `releaseLock` only removes this run's line; second signal
+  releases the lock; `SIGNAL_CODE` drives both the handlers and the exit codes.
+- **Minor 1 (same as security L-1):** "small diff" counts lines, not bytes: a one-line 300 KB file is small. A
+  byte cap on the patch would match the README's intent ("a one-file fix").
+- **Minor 2 (same as security L-2):** `prTextProblem` now passes `/deny.txt`, `C:\ws\deny.txt`, `file:specs/6c/x.md`,
+  `path=tasks/6c/notes`; the N-1 test only covers the intended negatives. Add `:`/`=` to the start set and a
+  test for these.
+- **Nit:** the `Size`/`Model` row match is anywhere in the brief, so an unrelated table with a `| Size | ... |` row
+  stops the run. Strict by design and the message names the row; fine.
+- **Nit:** the brief's M-1 bullet now reads "25.0.4+ [25.0.5+ since the follow-up, M-1b]"; correct but awkward.
+- **README accuracy:** the model table, the Model/Size rules ("stops the run at `workspace`, before anything is
+  cloned": parseBrief and modelRowProblem run in the `workspace` step, before `clone`), the 25.0.5 floor, the
+  second Ctrl+C text and runs/README (full-precision cost, model) all match the code.
+- **Tests really fail on mutations:** checked two myself (removeIfSame without link back -> L-6 test fails;
+  modelRowProblem allowing anything -> parseBrief Size/Model test fails); the builder's S-1/L-7/N-5 mutations are
+  plausible from the tests read (slow DELETE, `killWhen` with `again`/`group`, no PR POST asserted).
+
+### What I ran
+
+- Read the full diff.
+- `bash scripts/db-lock.sh run -- npx vitest run tests/integration/run-task-isolation.test.ts`: 37 passed.
+- `bash scripts/db-lock.sh run -- npx vitest run tests/integration/run-task.test.ts`: 33 passed.
+- `npx eslint` on runner.mjs, claude.mjs, run-task*.ts, gate-app-fixture.ts: clean.
+- The two mutations above, restored (`git status` clean for scripts/).
+
+## Earlier reviews
+
+Result: APPROVE
 ## Review round 2 (39290cc, branch feat/6c-runner, slice 6c-1)
 
 Reviewer: code review, round 2. Scope: the fix commit 39290cc on top of f07e1c7 (`scripts/lib/runner.mjs`,

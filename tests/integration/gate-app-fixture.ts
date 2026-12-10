@@ -6,7 +6,8 @@
 //   - the fake API (FAKE_API, its own node process): keeps a small GitHub in a JSON state file (GATE_TEST_STATE), answers
 //     the App's calls (JWT checked against the throwaway public key), installation-token calls and the person's calls
 //     (from the fake gh), and logs every request as one JSON line (GATE_TEST_LOG): {method, url, who, body, kind}.
-//     state.routes["<METHOD> <url or path>"] overrides one answer ({status, body, raw, hang, headers}).
+//     state.routes["<METHOD> <url or path>"] overrides one answer ({status, body, raw, hang, headers});
+//     state.delays["<METHOD> <path>"] handles it that many ms late (dropped if the client is gone by then).
 //   - the fake gh (bin/gh): `gh api -i --method M ... <path> [--input -]` -> the fake API with who=person, printed
 //     like `gh api -i` (status line, headers, blank line, body); it logs {gh: argv} first.
 //   - the fake browser (bin/xdg-open): opens the local manifest page, keeps the manifest (GATE_TEST_MANIFEST), then sends
@@ -82,6 +83,7 @@ export interface State {
   listLag?: number; // how many check-run list reads still leave out the runs posted by report (GitHub's lag)
   readBack: Record<string, unknown> | null; // protection answered after a PUT, instead of what was written
   routes: Record<string, { status?: number; body?: unknown; raw?: string; hang?: boolean; headers?: Record<string, string>; who?: string }>;
+  delays?: Record<string, number>; // "<METHOD> <path>" -> ms before the request is handled (dropped if the client left)
   nextId: number;
   bare?: string; // a bare git repo standing in for the app repo's git side: PRs (6c runner) read their heads from it
 }
@@ -133,7 +135,16 @@ const kindOf = (p) => { const k = Object.keys(p || {}).filter((x) => x !== "meta
   return { "contents,pull_requests": p && p.contents === "write" ? "push" : "read", checks: "gate", "": "list" }[k] || "other"; };
 const srv = http.createServer((req, res) => {
   let raw = "";
+  // state.delays["<METHOD> <path>"]: the request is handled that many ms late, as over a slow network; if the client
+  // is gone by then, it is logged as {dropped: true} and never handled (it never "arrived")
   req.on("data", (d) => (raw += d)).on("end", () => {
+    const wait = (load().delays || {})[req.method + " " + new URL(req.url, "http://x").pathname];
+    if (!wait) return handle();
+    let gone = false;
+    res.on("close", () => { if (!res.writableEnded) gone = true; });
+    setTimeout(() => (gone ? log({ method: req.method, url: req.url, dropped: true }) : handle()), wait);
+  });
+  const handle = () => {
     const S = load();
     const auth = req.headers.authorization || "";
     const u = new URL(req.url, "http://x"), p = u.pathname;
@@ -285,7 +296,7 @@ const srv = http.createServer((req, res) => {
       return send(200, { total_count: runs.length, check_runs: runs });
     }
     send(404, { message: "no route" });
-  });
+  };
 });
 srv.listen(0, "127.0.0.1", () => console.log(srv.address().port));
 `;

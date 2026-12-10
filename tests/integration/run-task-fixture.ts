@@ -227,10 +227,14 @@ export function runTask(rx: Rx, extra: Record<string, string | undefined> = {}, 
     GATE_TEST_DOCKER_DIR: rx.dockerDir, GATE_TEST_ENGINE: rx.engine, GATE_TEST_IMAGE: IMAGE, GATE_TEST_PLAN: JSON.stringify(plan), ...extra,
   }, wrap, 180_000);
 }
-// killWhen: a wrap for runTask that sends <signal> to the runner (run-task.sh execs node) once the log holds <text>
-export const killWhen = (log: string, text: string, signal = "TERM") => (cmd: string[]) => ["bash", "-c",
-  'L=$1 K=$2 S=$3; shift 3; set -m; "$@" & p=$!; exec 2>/dev/null; for i in $(seq 1 900); do grep -qF -- "$K" "$L" && break; sleep 0.1; done; kill -"$S" "$p"; wait "$p"',
-  "kill-when", log, text, signal, ...cmd];
+// killWhen: a wrap for runTask that sends <signal> to the runner (run-task.sh execs node) once the log holds <text>;
+// with group, to its whole process group (as Ctrl+C in a terminal does: git and other children get it too). With
+// again (seconds), the same signal is sent a second time that long after the first.
+export const killWhen = (log: string, text: string, signal = "TERM", o: { group?: boolean; again?: number } = {}) => (cmd: string[]) => ["bash", "-c",
+  'L=$1 K=$2 S=$3 G=$4 A=$5; shift 5; set -m; "$@" & p=$!; exec 2>/dev/null; t=$p; [ "$G" = 1 ] && t=-$p; '
+  + 'for i in $(seq 1 900); do grep -qF -- "$K" "$L" && break; sleep 0.1; done; kill -"$S" -- "$t"; '
+  + 'if [ "$A" != 0 ]; then sleep "$A"; kill -"$S" -- "$t"; fi; wait "$p"',
+  "kill-when", log, text, signal, o.group ? "1" : "0", String(o.again ?? 0), ...cmd];
 export const dockerCalls = (r: Run) => r.calls.filter((c) => (c as { docker?: string[] }).docker).map((c) => (c as { docker: string[] }).docker);
 export const engineCalls = (r: Run) => r.calls.filter((c) => (c as { engine?: string }).engine) as unknown as { engine: string; workRw: string; secretOk: boolean; env: string[] }[];
 export const gitCalls = (r: Run) => r.calls.filter((c) => (c as { git?: string[] }).git) as unknown as { git: string[]; tokEnv: boolean; nosys: string | null }[];

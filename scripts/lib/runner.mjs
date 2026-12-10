@@ -12,7 +12,8 @@
 //               WORKSPACE); brief (tasks/<id>/TASK_BRIEF.md, regular file on main) and deny.txt read as data (P4)
 //   clone       a --no-checkout clone of https://github.com/<app>.git; the task branch is resumed if it is on GitHub
 //   build       the engine in a fresh container: the scratch copy (no .git) at /work rw, the prompt at /in ro, the
-//               token file at /run/secrets/claude ro, nothing else (I1-I6, E1-E3)
+//               token file at /run/secrets/claude ro, nothing else (I1-I6, E1-E3); every engine step runs with the
+//               model the dispatcher rules pick (modelFor: a tier from the brief and the diff, the adapter's name for it)
 //   import      only regular files come back (no symlink, FIFO, device, hard link; any .git skipped), size-capped,
 //               each path inside the brief's Allowed paths, no .github/**, .gitmodules, lfs pointer or filter (U1,
 //               S2); the token never in them (C3). Written into the runner's own clone with plumbing only: the
@@ -28,7 +29,8 @@
 //               and the runner writes the gate file with its own header (G1, G2)
 //   gate-files  both gate files committed on the workspace's main and pushed (G3)
 //   report      `gate-app.sh report ... pass|fail` (pass only when every step passed, G4). The runner never merges.
-// Metrics (AC8, M1, M2): <workspace>/runs/<id>/<UTC time>.json, numbers and fixed words only, pass or fail.
+// Metrics (AC8, M1, M2): <workspace>/runs/<id>/<UTC time>.json, numbers and fixed words only (each engine step's
+// model name too), pass or fail.
 // A failure prints one line, leaves the PR open and the scratch folder in place (AC7); a rerun resumes.
 // Exit codes: 0 merge-gate success, 1 a step failed, 2 usage or unsafe setup.
 import { spawn, spawnSync } from "node:child_process";
@@ -325,7 +327,8 @@ function dockerReady() {
   if (bad) stop(`${bad}: update Docker (an older one lets a container on an --internal network send DNS queries out, CVE-2024-29018)`);
   return ver;
 }
-// M-1 (CVE-2024-29018): Docker Engine 26.0.0+, 25.0.4+ or 23.0.11+ on those lines; Docker Desktop 4.28+
+// M-1, M-1b (CVE-2024-29018): Docker Engine 26.0.0+ (not its release candidates), 25.0.5+ or 23.0.11+ on those
+// lines; Docker Desktop 4.28+ (the advisory lists 25.0.0 to 25.0.4 as affected)
 export function dockerVersionProblem(ver, platform = "") {
   const num = (s) => { const m = /^([0-9]+)\.([0-9]+)(?:\.([0-9]+))?/.exec(s || ""); return m ? [Number(m[1]), Number(m[2]), Number(m[3] || 0)] : null; };
   const atLeast = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i]; return true; };
@@ -335,9 +338,10 @@ export function dockerVersionProblem(ver, platform = "") {
     return d && atLeast(d, [4, 28, 0]) ? "" : `Docker Desktop ${desk[1]} is older than 4.28`;
   }
   const v = num(ver);
+  if (v && /^26\.0\.0-(rc|beta|alpha)/i.test(ver)) return `Docker Engine ${esc(String(ver).slice(0, 40))} is a pre-release of 26.0.0`;
   if (!v) return `the Docker Engine version (${esc(String(ver).slice(0, 40))}) can't be read`;
-  const ok = atLeast(v, [26, 0, 0]) || (v[0] === 25 && atLeast(v, [25, 0, 4])) || (v[0] === 23 && atLeast(v, [23, 0, 11]));
-  return ok ? "" : `Docker Engine ${v.join(".")} is older than 26.0.0 (or 25.0.4, 23.0.11)`;
+  const ok = atLeast(v, [26, 0, 0]) || (v[0] === 25 && atLeast(v, [25, 0, 5])) || (v[0] === 23 && atLeast(v, [23, 0, 11]));
+  return ok ? "" : `Docker Engine ${v.join(".")} is older than 26.0.0 (or 25.0.5, 23.0.11)`;
 }
 // leftover containers of runs that were killed (Ctrl+C in Git Bash ends node without cleanup): each container carries
 // the runner's PID; one whose runner is gone is removed. Another customer's live run keeps its own.
@@ -453,8 +457,9 @@ function dockerStart(id, limit) {
     c.on("close", (code) => { clearTimeout(t); resolve({ code, out, err, timedOut }); });
   });
 }
-// engineStep: one engine call in a fresh container (I1-I6, E1-E3). Returns { code, cost, text }.
-async function engineStep(ctx, step, workDir, workRw, inDir) {
+// engineStep: one engine call in a fresh container (I1-I6, E1-E3) with the model modelFor picked. Returns
+// { code, cost, text }.
+async function engineStep(ctx, step, workDir, workRw, inDir, pick) {
   const mounts = [
     { src: workDir, dst: "/work", ro: !workRw },
     { src: inDir, dst: "/in", ro: true },
@@ -474,7 +479,8 @@ async function engineStep(ctx, step, workDir, workRw, inDir) {
     "--pids-limit", "512", "--memory", "4g", "--cpus", "2", "--network", ctx.rec.network, "--workdir", "/work",
     ...mounts.flatMap((m) => ["--mount", `type=bind,source=${dockerSrc(m.src)},target=${m.dst}${m.ro ? ",readonly" : ""}`]),
     ...Object.entries(envs).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
-    ctx.rec.image, ...ctx.adapter.args({ budget: left.toFixed(2) })];
+    ctx.rec.image, ...ctx.adapter.args({ budget: left.toFixed(2), model: pick.model })];
+  ctx.stepModel = pick.model;
   const made = docker(argv);
   const id = made.stdout.trim().split(/\r?\n/).pop();
   if (!/^[0-9a-f]{12,64}$/.test(id)) { docker(["rm", "-f", cname], { soft: true }); stop("docker create gave no container id"); }
@@ -485,18 +491,18 @@ async function engineStep(ctx, step, workDir, workRw, inDir) {
     try { j = JSON.parse(ins.stdout); } catch { j = null; }
     const bad = ins.status !== 0 ? "docker inspect failed" : inspectProblem(ctx, j, mounts);
     if (bad) stop(`${bad}: the container was removed before it started`);
-    say(`run-task: ${step}: engine ${ctx.adapter.name} running in container ${id.slice(0, 12)} (limit ${ctx.timeout} s)`);
+    say(`run-task: ${step}: engine ${ctx.adapter.name} running in container ${id.slice(0, 12)} (model ${pick.model}: ${pick.why}; limit ${ctx.timeout} s)`);
     const r = await dockerStart(id, ctx.timeout);
     if (r.timedOut) stop(`the engine ran longer than ${ctx.timeout} s: the container was stopped`);
     const res = ctx.adapter.parse(r.out, r.code);
     const cost = typeof res.cost === "number" && Number.isFinite(res.cost) && res.cost >= 0 ? res.cost : 0;
-    ctx.metrics.cost_usd = Math.round((ctx.metrics.cost_usd + cost) * 10000) / 10000;
+    ctx.metrics.cost_usd += cost; // full precision here; lines print usd() (4 decimals)
     ctx.stepCost = cost;
     if (res.code !== 0) {
       if (r.err) passOn(r.err.split(/\r?\n/).slice(-10).join("\n"));
       stop(`the engine failed: ${res.why || "no result"}`);
     }
-    if (ctx.metrics.cost_usd > ctx.maxCost) stop(`the engine has cost ${ctx.metrics.cost_usd} USD in this run, over RUNNER_MAX_COST ${ctx.maxCost}`);
+    if (ctx.metrics.cost_usd > ctx.maxCost) stop(`the engine has cost ${usd(ctx.metrics.cost_usd)} USD in this run, over RUNNER_MAX_COST ${ctx.maxCost}`);
     return res;
   } finally {
     docker(["rm", "-f", id], { soft: true });
@@ -528,6 +534,28 @@ export function parseBrief(text, id) {
     branch = `feat/${id}-${slug || "task"}`;
   }
   if (branch.length > 100 || !new RegExp(`^[a-z]{2,12}/${id}-[a-z0-9]+(-[a-z0-9]+)*$`).test(branch)) return { err: `the brief's Branch is not <type>/${id}-<name> (lower-case letters, digits and '-')` };
+  // the dispatcher's rows (modelFor): Size (small, normal or large) and Model (one tier or model name for every
+  // engine step, or step=name pairs); strict, so a typo stops the run instead of quietly using another model
+  const row = (name) => { const r = lines.map((l) => new RegExp(`^\\|\\s*${name}\\s*\\|(.*?)\\|\\s*$`).exec(l)).filter(Boolean); return r.length ? { n: r.length, v: r[0][1].replace(/`/g, "").trim() } : null; };
+  const sz = row("Size");
+  let size = "normal";
+  if (sz) {
+    if (sz.n > 1 || !/^(small|normal|large)$/.test(sz.v)) return { err: "the brief's Size row is not one of small, normal, large" };
+    size = sz.v;
+  }
+  const mo = row("Model");
+  const model = {};
+  if (mo) {
+    const word = /^[a-z0-9][a-z0-9.-]{0,40}$/;
+    if (mo.n > 1) return { err: "the brief has more than one Model row" };
+    if (word.test(mo.v)) { for (const st of MODEL_STEPS) model[st] = mo.v; } else {
+      for (const part of mo.v.split(",")) {
+        const m = /^\s*(build|security|review)\s*=\s*([^\s,]*)\s*$/.exec(part);
+        if (!m || !word.test(m[2]) || model[m[1]]) return { err: "the brief's Model row is not one name or step=name pairs (build, security, review), each step once" };
+        model[m[1]] = m[2];
+      }
+    }
+  }
   const ro = lines.map((l) => /^\|\s*Owner role\s*\|(.*)\|/.exec(l)).find(Boolean);
   const role = (ro && BUILD_ROLES.find((r) => new RegExp(`(^|[^a-z-])${r}([^a-z-]|$)`).test(ro[1]))) || "backend-dev";
   const at = lines.findIndex((l) => /\*\*Allowed paths\*\*/.test(l));
@@ -552,22 +580,82 @@ export function parseBrief(text, id) {
   // U5: the PR body is the brief's ## Summary (written for the customer) or, without one, the title only; ## Why and
   // the rest of the brief are workspace notes and never leave the workspace
   const summary = section("Summary").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").slice(0, 3000);
-  return { title, branch, role, allowed, summary };
+  return { title, branch, role, allowed, summary, size, model };
 }
 
-// prTextProblem (U5): PR text naming the workspace: one of its files (specs/<id>/, tasks/<id>/, runs/<id>/,
-// TASK_BRIEF.md, deny.txt), its folder on this computer or its repository name. leak-check checks values; this
-// checks the workspace's own names. Returns what was found, or "".
+// prTextProblem (U5): PR text naming the workspace: one of its files (specs/<id>/..., tasks/<id>/..., runs/<id>/...,
+// TASK_BRIEF.md, deny.txt), its folder on this computer or its repository name (ws-<customer>). leak-check checks
+// values; this checks the workspace's own names. Backslash forms (specs\6c\x.md) count as slashes (L-8). A path
+// counts only where it starts (start of text, a space, a quote, a bracket), so app routes and URLs ("GET
+// /api/tasks/42", "https://example.com/tasks/7") and words ("runs/2 page", "deny.txt-like") pass (N-1).
+// Returns what was found, or "".
 /** @param {string} text @param {{ paths?: string[], name?: string }} [where] */
 export function prTextProblem(text, { paths = [], name = "" } = {}) {
-  const t = String(text);
-  if (/(^|[^A-Za-z0-9_.-])(specs|tasks|runs)\/[0-9]+[a-z0-9]*(\/|\b)/i.test(t)) return "a workspace path (specs/<id>/, tasks/<id>/ or runs/<id>/)";
-  if (/TASK_BRIEF\.md|(^|[^A-Za-z0-9_-])deny\.txt/i.test(t)) return "a workspace file name (TASK_BRIEF.md or deny.txt)";
-  const low = t.replace(/\\/g, "/").toLowerCase();
+  const t = String(text).replace(/\\/g, "/");
+  if (/(^|[\s`'"(<[{])(\.\/)?(specs|tasks|runs)\/[0-9]+[a-z0-9]*\//i.test(t)) return "a workspace path (specs/<id>/, tasks/<id>/ or runs/<id>/)";
+  if (/TASK_BRIEF\.md|(^|[^A-Za-z0-9_/-])deny\.txt(?![A-Za-z0-9_-])/i.test(t)) return "a workspace file name (TASK_BRIEF.md or deny.txt)";
+  const low = t.toLowerCase();
   for (const p of paths) if (p && p.length > 3 && low.includes(p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase())) return "the workspace's folder on this computer";
   if (name && name.length >= 3 && new RegExp(`(^|[^A-Za-z0-9_.-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^A-Za-z0-9_-])`, "i").test(t)) return "the workspace's repository name";
   return "";
 }
+
+// ---------------------------------------------------------------- the model per engine step (dispatcher rules, no AI)
+// The runner picks a tier per engine step with these fixed rules; the engine adapter maps each tier to one of its own
+// models (adapter.models: claude maps small/default/strong to haiku/sonnet/opus), so 6f's adapters need no change here.
+//   build             default; small when the brief's Size row says small; strong when it says large
+//   security, review  default; small when the PR's diff is small: at most SMALL_DIFF.files files and SMALL_DIFF.lines
+//                     changed lines (added + removed), and no binary file
+//   the brief's Model row wins for the steps it names: `| Model | sonnet |` (every engine step) or
+//   `| Model | build=opus, review=haiku |`; each value is a tier name or one of the adapter's model names, nothing else
+export const TIERS = ["small", "default", "strong"];
+export const MODEL_STEPS = ["build", "security", "review"];
+export const SMALL_DIFF = Object.freeze({ files: 3, lines: 60 });
+const MODEL_NAME_RE = /^[a-z0-9][a-z0-9.-]{0,40}$/;
+// modelsProblem: the adapter's tier map is complete and plain
+export function modelsProblem(models) {
+  if (!models || typeof models !== "object") return "it has no models map";
+  for (const t of TIERS) if (typeof models[t] !== "string" || !MODEL_NAME_RE.test(models[t])) return `its model for the ${t} tier is not a plain name`;
+  return "";
+}
+// modelRowProblem: every value of the brief's Model row is a tier or one of the adapter's names (the allow-list)
+export function modelRowProblem(model, models) {
+  const names = [...new Set(Object.values(models))];
+  for (const [st, v] of Object.entries(model || {})) {
+    if (!TIERS.includes(v) && !names.includes(v)) return `the brief's Model row names ${esc(v)} for ${st}: allowed are ${names.join(", ")} (or the tiers ${TIERS.join(", ")})`;
+  }
+  return "";
+}
+// diffSize: files and changed lines of `git diff --numstat` output; a binary file counts as not small
+export function diffSize(numstat) {
+  let files = 0, lines = 0, binary = false;
+  for (const l of String(numstat).split(/\r?\n/)) {
+    const m = /^(-|[0-9]+)\t(-|[0-9]+)\t/.exec(l);
+    if (!m) continue;
+    files++;
+    if (m[1] === "-" || m[2] === "-") binary = true; else lines += Number(m[1]) + Number(m[2]);
+  }
+  return { files, lines, binary };
+}
+// modelFor: { tier, model, why } for one engine step
+/** @param {string} step @param {{ size?: string, model?: Record<string, string> }} brief @param {Record<string, string>} models
+ *  @param {{ files: number, lines: number, binary: boolean } | null} [diff] */
+export function modelFor(step, brief, models, diff = null) {
+  const set = brief.model && brief.model[step];
+  if (set) {
+    const tier = TIERS.includes(set) ? set : TIERS.find((t) => models[t] === set) || "default";
+    return { tier, model: TIERS.includes(set) ? models[set] : set, why: "the brief's Model row" };
+  }
+  let tier = "default", why = "default";
+  if (step === "build") {
+    if (brief.size === "small") { tier = "small"; why = "brief Size small"; }
+    if (brief.size === "large") { tier = "strong"; why = "brief Size large"; }
+  } else if (diff && diff.files <= SMALL_DIFF.files && diff.lines <= SMALL_DIFF.lines && !diff.binary) {
+    tier = "small"; why = `small diff: ${diff.files} file(s), ${diff.lines} line(s)`;
+  } else if (diff) why = `diff: ${diff.files} file(s), ${diff.lines} line(s)${diff.binary ? ", binary" : ""}`;
+  return { tier, model: models[tier], why };
+}
+export const usd = (x) => (Number.isFinite(x) ? x : 0).toFixed(4);
 
 // ---------------------------------------------------------------- files out of and into the scratch copy
 function catBatch(repo, oids) {
@@ -721,7 +809,8 @@ async function step(ctx, name, fn) {
   if (ctx.stopping) await new Promise(() => {}); // stopped by a signal: nothing new starts
   ctx.step = name;
   ctx.stepCost = 0;
-  const s = { name, result: "fail", started: now(), ended: null, cost_usd: 0 };
+  ctx.stepModel = null;
+  const s = { name, result: "fail", started: now(), ended: null, cost_usd: 0, model: null };
   ctx.metrics.steps.push(s);
   try {
     const r = await fn();
@@ -730,6 +819,7 @@ async function step(ctx, name, fn) {
   } finally {
     s.ended = now();
     s.cost_usd = ctx.stepCost;
+    s.model = ctx.stepModel;
   }
 }
 
@@ -739,7 +829,7 @@ async function run(o, a) {
   if (!TASK_RE.test(id) || id.length > 20) stop("--task must look like 6c or 42", 2);
   const ctx = {
     o, id, step: "preflight", stepCost: 0, runDir: "", lock: "", tokens: [], wsReal: "",
-    metrics: { schema: 1, task: id, started: now(), ended: null, result: "fail", failed_step: null, steps: [], fix_loops: 0, cost_usd: 0, pr: null, head: null, merge_gate: null, engine: null, image: null },
+    metrics: { schema: 2, task: id, started: now(), ended: null, result: "fail", failed_step: null, steps: [], fix_loops: 0, cost_usd: 0, pr: null, head: null, merge_gate: null, engine: null, image: null },
   };
   let wsDir = "", code = 1, keep = false, last = "";
   ACTIVE = { ctx, wsDir: () => wsDir };
@@ -758,6 +848,8 @@ async function run(o, a) {
       const ad = await import(pathToFileURL(path.join(ENGINES, `${engine}.mjs`)).href);
       if (ad.isolated !== "docker") stop(`the engine adapter ${engine} is not isolated=docker: refused (an engine never runs on this computer directly)`, 2);
       if (ad.name !== engine || typeof ad.env !== "function" || typeof ad.args !== "function" || typeof ad.parse !== "function") stop(`the engine adapter ${engine} doesn't follow the adapter contract`, 2);
+      const mp = modelsProblem(ad.models);
+      if (mp) stop(`the engine adapter ${engine} doesn't follow the adapter contract: ${mp}`, 2);
       ctx.adapter = ad;
       ctx.metrics.engine = engine;
       // the workspace folder the person named (only read: its origin and WORKSPACE)
@@ -789,20 +881,22 @@ async function run(o, a) {
       const locks = path.join(ctx.token.dir, "locks");
       fs.mkdirSync(locks, { recursive: true, mode: 0o700 });
       const lock = path.join(locks, `${ctx.customer}.lock`);
+      const mine = `${process.pid} ${now()}\n`;
       for (let attempt = 1; !ctx.lock; attempt++) {
         try {
           const fd = fs.openSync(lock, "wx", 0o600);
-          fs.writeSync(fd, `${process.pid} ${now()}\n`);
+          fs.writeSync(fd, mine);
           fs.closeSync(fd);
           ctx.lock = lock;
+          ctx.lockText = mine;
         } catch {
-          let pid = 0, since = "";
-          try { [pid, since] = fs.readFileSync(lock, "utf8").trim().split(" "); pid = /^[0-9]{1,10}$/.test(pid) ? Number(pid) : 0; } catch { /* unreadable */ }
+          let raw = "", pid = 0, since = "";
+          try { raw = fs.readFileSync(lock, "utf8"); [pid, since] = raw.trim().split(" "); pid = /^[0-9]{1,10}$/.test(pid) ? Number(pid) : 0; } catch { /* unreadable */ }
           const alive = pid > 0 && pidAlive(pid);
-          // a lock whose run was killed (Ctrl+C, a closed window): its PID is gone, so it is removed once
+          // a lock whose run was killed (Ctrl+C, a closed window): its PID is gone, so it is removed once, and only
+          // if it still holds what was read (L-6: another run may have replaced it meanwhile)
           if (pid > 0 && !alive && attempt === 1) {
-            fs.rmSync(lock, { force: true });
-            say(`run-task: preflight: removed the lock of a stopped run for ${ctx.customer} (pid ${pid} since ${esc(since || "?")})`);
+            if (removeIfSame(lock, raw)) say(`run-task: preflight: removed the lock of a stopped run for ${ctx.customer} (pid ${pid} since ${esc(since || "?")})`);
             continue;
           }
           stop(alive || !pid ? `another run for ${ctx.customer} is running (pid ${pid || "?"} since ${esc(since || "?")}); one task per customer at a time`
@@ -838,6 +932,8 @@ async function run(o, a) {
       ctx.briefText = b.buf.toString("utf8");
       const brief = parseBrief(ctx.briefText, id);
       if (brief.err) stop(brief.err);
+      const mr = modelRowProblem(brief.model, ctx.adapter.models);
+      if (mr) stop(mr);
       ctx.brief = brief;
       ctx.allowedRes = brief.allowed.map(globRe);
       const ck = git(null, ["check-ref-format", "--branch", brief.branch]);
@@ -848,8 +944,8 @@ async function run(o, a) {
       fs.writeFileSync(ctx.deny, d.buf, { flag: "wx", mode: 0o600 });
       ctx.prTitle = brief.title;
       ctx.prBody = `${brief.summary || brief.title}\n\nTask ${id}.\n`;
-      const wsName = (/([^/\\:]+?)(\.git)?\/*$/.exec(url) || [])[1] || "";
-      const named = prTextProblem(`${ctx.prTitle}\n${ctx.prBody}`, { paths: [wsDir, ctx.wsReal], name: wsName });
+      // N-2: the workspace's repository name is ws-<customer> (new-workspace.sh), whatever its origin URL's last part
+      const named = prTextProblem(`${ctx.prTitle}\n${ctx.prBody}`, { paths: [wsDir, ctx.wsReal], name: `ws-${ctx.customer}` });
       if (named) stop(`the PR text (the brief's title or ## Summary) names ${named}: nothing was pushed; write the Summary for the customer`);
       ctx.prText = path.join(ctx.runDir, "pr-text.txt");
       fs.writeFileSync(ctx.prText, `${ctx.prTitle}\n\n${ctx.prBody}\n`, { flag: "wx", mode: 0o600 });
@@ -885,8 +981,9 @@ async function run(o, a) {
       if (ctx.user === "10001:10001" && typeof process.getuid === "function" && process.getuid() === 0) {
         for (const d of [ctx.work]) spawnSync("chown", ["-R", "10001:10001", "--", d]);
       }
-      await engineStep(ctx, "build", ctx.work, true, inDir);
-      say(`run-task: build: ok (cost ${ctx.stepCost} USD)`);
+      const pick = modelFor("build", ctx.brief, ctx.adapter.models);
+      await engineStep(ctx, "build", ctx.work, true, inDir, pick);
+      say(`run-task: build: ok (model ${pick.model}, cost ${usd(ctx.stepCost)} USD)`);
     });
 
     let changed = [];
@@ -1046,6 +1143,7 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
           if (pr && pr.head && pr.head.sha === ctx.head) break;
         }
       } else {
+        if (ctx.stopping) await new Promise(() => {}); // stopped by a signal: no new PR is opened
         pr = await api("POST", `/repos/${ctx.app}/pulls`, auth, { ok: [201], body: { title: ctx.prTitle, head: ctx.brief.branch, base: ctx.defaultBranch, body: ctx.prBody, maintainer_can_modify: false, draft: false } });
       }
       const n = pr && pr.number;
@@ -1068,12 +1166,16 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
     if (d.status !== 0) stop("the PR's diff can't be made");
     let diff = d.out.toString("utf8");
     if (diff.length > 400_000) diff = `${diff.slice(0, 400_000)}\n[diff cut at 400000 characters; read the files in /work]\n`;
+    const ns = git(ctx.repo, ["diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "--end-of-options", ctx.mb, ctx.head], { max: 64 << 20 });
+    if (ns.status !== 0) stop("the PR's diff size can't be read");
+    const size = diffSize(ns.out.toString("utf8"));
     ctx.verdicts = {};
     for (const [name, role, ok, no] of [["security", "security", "PASS", "FAIL"], ["review", "code-reviewer", "APPROVE", "CHANGES"]]) {
       await step(ctx, name, async () => {
         const inDir = path.join(ctx.runDir, `in-${name}`);
         writeIn(inDir, { "prompt.md": `${GATE_PREAMBLE(name, ok, no)}${fwText(`roles/${role}.md`)}\n`, "brief.md": ctx.briefText, "diff.patch": diff });
-        const r = await engineStep(ctx, name, headDir, false, inDir);
+        const pick = modelFor(name, ctx.brief, ctx.adapter.models, size);
+        const r = await engineStep(ctx, name, headDir, false, inDir, pick);
         scanSecret(r.text, `the ${name} step's answer`);
         const lines = r.text.split(/\r?\n/);
         const first = lines.findIndex((l) => l.trim() !== "");
@@ -1086,7 +1188,7 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
         ctx.gateFiles = ctx.gateFiles || {};
         ctx.gateFiles[name === "security" ? "security-gate.md" : "review.md"] = `Result: ${verdict}\nApp-Repo: ${ctx.app}\nPR: ${ctx.pr}\nHead: ${ctx.head}\nWorkspace: ${ctx.customer}\n\n`
           + `${name} step of the runner (engine ${ctx.adapter.name}, image ${ctx.rec.image}), task ${id}.${valid ? "" : "\nThe engine's answer did not begin with a valid Result line: counted as " + no + "."}\n\n${body}\n`;
-        say(`run-task: ${name}: ${verdict} (cost ${ctx.stepCost} USD)`);
+        say(`run-task: ${name}: ${verdict} (model ${pick.model}, cost ${usd(ctx.stepCost)} USD)`);
       });
     }
 
@@ -1143,11 +1245,12 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
     last = `run-task: ${ctx.metrics.failed_step}: ${e.message}`; // AC7: the last line says which step and why
   } finally {
     if (ctx.stopping) await new Promise(() => {});
-    ACTIVE = null;
     await revokeAll(ctx).catch(() => {});
+    if (ctx.stopping) await new Promise(() => {}); // a signal during that revoke: the handler finishes the run
+    ACTIVE = null; // from here to the exit nothing waits, so a signal can't land between the metrics and the lock
     ctx.metrics.ended = now();
     writeMetrics(ctx, wsDir);
-    if (ctx.lock) { try { fs.unlinkSync(ctx.lock); } catch { /* gone */ } }
+    releaseLock(ctx);
     if (!keep && ctx.runDir) fs.rmSync(ctx.runDir, { recursive: true, force: true });
     if (last) say(last);
   }
@@ -1164,33 +1267,60 @@ function mintPushToken(ctx) {
   ctx.tokens.push(tok);
   return tok;
 }
-// Ctrl+C or a kill (SIGINT, SIGTERM): the engine container is removed, the push token revoked, the metrics file
-// written and the lock released before the runner exits. (Where node is ended without a signal, as Ctrl+C in a
-// mintty window can do, the next run's preflight removes the dead run's lock and container.)
+// Ctrl+C, a closed window or a kill (SIGINT, SIGHUP, SIGTERM): the engine container is removed, the push token
+// revoked (a revoke already on its way is waited for, S-1), the metrics file written and the lock released before the
+// runner exits. A second signal while that runs exits at once, still releasing the lock (L-7). (Where node is ended
+// without a signal, as Ctrl+C in a mintty window can do, the next run's preflight removes the dead run's lock and
+// container.)
 let ACTIVE = null;
+export const SIGNAL_CODE = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 function onSignal(sig) {
-  const code = sig === "SIGINT" ? 130 : 143;
+  const code = SIGNAL_CODE[sig] || 1;
   const a = ACTIVE;
-  if (!a || a.ctx.stopping) process.exit(code);
+  if (!a) process.exit(code);
   const ctx = a.ctx;
+  if (ctx.stopping) { releaseLock(ctx); say(`run-task: ${sig} again: stopped at once (the lock is released; a push token still being revoked expires within an hour)`); process.exit(code); }
   ctx.stopping = true;
   const failed = STEPS.includes(ctx.step) ? ctx.step : "preflight";
   try { if (ctx.container) docker(["rm", "-f", ctx.container], { soft: true, timeout: 60_000 }); } catch { /* the next preflight removes it */ }
   revokeAll(ctx).catch(() => {}).finally(() => {
-    ctx.metrics.failed_step = failed;
+    if (ctx.metrics.result !== "pass") ctx.metrics.failed_step = failed;
     ctx.metrics.ended = now();
     try { writeMetrics(ctx, a.wsDir()); } catch { /* said by writeMetrics */ }
-    if (ctx.lock) { try { fs.unlinkSync(ctx.lock); } catch { /* gone */ } }
+    releaseLock(ctx);
     if (ctx.runDir) say(`run-task: scratch kept for inspection: ${ctx.runDir}${ctx.prUrl ? `; the PR stays open: ${ctx.prUrl}` : ""}`);
     say(`run-task: ${failed}: stopped by ${sig}${ctx.prUrl ? " (no merge-gate posted; run again to finish)" : ""}`);
     process.exit(code);
   });
 }
-async function revokeAll(ctx) {
-  while (ctx.tokens.length) {
-    const t = ctx.tokens.pop();
-    try { await api("DELETE", "/installation/token", `token ${t}`, { ok: [204] }); } catch { say("   note: a push token could not be revoked; it expires within an hour"); }
-  }
+// revokeAll: every push token is revoked; a call while another revoke is on its way waits for that one first (S-1:
+// the signal handler never exits while a DELETE is still in flight)
+function revokeAll(ctx) {
+  const next = (ctx.revoking || Promise.resolve()).then(async () => {
+    while (ctx.tokens.length) {
+      const t = ctx.tokens.pop();
+      try { await api("DELETE", "/installation/token", `token ${t}`, { ok: [204] }); } catch { say("   note: a push token could not be revoked; it expires within an hour"); }
+    }
+  });
+  ctx.revoking = next.catch(() => {});
+  return next;
+}
+// releaseLock: the customer's lock is removed only while it still holds this run's line
+function releaseLock(ctx) {
+  if (!ctx.lock) return;
+  try { if (fs.readFileSync(ctx.lock, "utf8") === ctx.lockText) fs.unlinkSync(ctx.lock); } catch { /* gone */ }
+  ctx.lock = "";
+}
+// removeIfSame (L-6): a stale lock is moved aside under a unique name, then removed only if it still holds what was
+// read; another run's fresh lock moved aside by mistake is put back (never over a newer one)
+export function removeIfSame(lock, raw) {
+  const aside = `${lock}.${process.pid}.${randomBytes(4).toString("hex")}.stale`;
+  try { fs.renameSync(lock, aside); } catch { return false; } // gone already: another run took it over
+  let got = null;
+  try { got = fs.readFileSync(aside, "utf8"); } catch { got = null; }
+  if (got !== raw) { try { fs.linkSync(aside, lock); } catch { /* a newer lock is there */ } }
+  fs.rmSync(aside, { force: true });
+  return got === raw;
 }
 async function report(ctx, pass) {
   const f = path.join(ctx.runDir, `summary-${pass ? "pass" : "fail"}-${Date.now()}.md`);
@@ -1222,9 +1352,10 @@ export function metricsProblem(m) {
   const num = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
   const keys = ["schema", "task", "started", "ended", "result", "failed_step", "steps", "fix_loops", "cost_usd", "pr", "head", "merge_gate", "engine", "image"];
   if (!m || Object.keys(m).join() !== keys.join()) return "fields";
-  if (m.schema !== 1 || !TASK_RE.test(m.task) || !iso(m.started) || !iso(m.ended) || !["pass", "fail"].includes(m.result)) return "head fields";
+  if (m.schema !== 2 || !TASK_RE.test(m.task) || !iso(m.started) || !iso(m.ended) || !["pass", "fail"].includes(m.result)) return "head fields";
   if (m.failed_step !== null && !STEPS.includes(m.failed_step)) return "failed_step";
-  if (!Array.isArray(m.steps) || m.steps.some((s) => !s || Object.keys(s).join() !== "name,result,started,ended,cost_usd" || !STEPS.includes(s.name) || !["pass", "fail"].includes(s.result) || !iso(s.started) || !iso(s.ended) || !num(s.cost_usd))) return "steps";
+  if (!Array.isArray(m.steps) || m.steps.some((s) => !s || Object.keys(s).join() !== "name,result,started,ended,cost_usd,model" || !STEPS.includes(s.name) || !["pass", "fail"].includes(s.result) || !iso(s.started) || !iso(s.ended) || !num(s.cost_usd)
+    || !(s.model === null || (typeof s.model === "string" && MODEL_NAME_RE.test(s.model))))) return "steps";
   if (!Number.isInteger(m.fix_loops) || !num(m.cost_usd)) return "numbers";
   if (m.pr !== null && !(Number.isSafeInteger(m.pr) && m.pr > 0)) return "pr";
   if (m.head !== null && !SHA_RE.test(m.head)) return "head";
@@ -1319,8 +1450,7 @@ async function main(argv) {
   const rest = argv.slice(i + 1);
   if (!["windows", "posix"].includes(o.os) || !["0", "1"].includes(o.keySet) || !["0", "1"].includes(o.tokenSet) || typeof o.key !== "string" || typeof o.token !== "string" || !o.bash) stop("run this through scripts/run-task.sh", 2);
   if (cmd === "run") {
-    process.on("SIGINT", () => onSignal("SIGINT"));
-    process.on("SIGTERM", () => onSignal("SIGTERM"));
+    for (const sig of Object.keys(SIGNAL_CODE)) process.on(sig, () => onSignal(sig));
     return run(o, rest);
   }
   if (cmd === "setup" && !rest.length) return setup(o);

@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readd
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { apiCalls, deletes, git, REPO, tokenPosts } from "./gate-app-fixture";
+import { apiCalls, deletes, git, REPO, tokenPosts, type State } from "./gate-app-fixture";
 import {
   BRANCH, BRIEF, CLAUDE_TOKEN, dockerCalls, engineCalls, gitCalls, killWhen, lastLine, metrics, remoteBranch, ready, runTask, rxSetup, scratchDirs, type Rx,
 } from "./run-task-fixture";
@@ -17,6 +17,8 @@ const TIMEOUT = 180_000;
 const show = (rx: Rx, ref: string, p: string) => spawnSync("git", ["--git-dir", rx.wsBare, "show", `${ref}:${p}`], { encoding: "utf8" }).stdout;
 const bareLog = (rx: Rx, fmt: string) => spawnSync("git", ["--git-dir", rx.bare, "log", "-1", `--format=${fmt}`, `refs/heads/${BRANCH}`], { encoding: "utf8" }).stdout.trim();
 const pushed = (rx: Rx) => remoteBranch(rx) !== "";
+const creates = (r: { calls: unknown[] }) => dockerCalls(r as never).filter((d) => d[0] === "create");
+const slowDelete = (ms: number) => ready((s: State) => { s.delays = { "DELETE /installation/token": ms }; });
 const everything = (rx: Rx, r: { out: string }) => {
   // the run's output, every file left in the scratch root and the workspace's runs/ folder, as one text
   const texts = [r.out];
@@ -71,6 +73,62 @@ describe.concurrent("run-task.sh: brief to PR", { timeout: TIMEOUT }, () => {
     expect(readdirSync(join(rx.runnerDir, "locks"))).toEqual([]);
     // the engine ran three times: build on a writable copy, the gates on read-only copies; the token as a file
     expect(engineCalls(r).map((e) => [e.engine, e.workRw, e.secretOk])).toEqual([["build", "true", true], ["security", "false", true], ["review", "false", true]]);
+    // the dispatcher: build on the default tier, the gates on the small one (a one-line diff); recorded per step
+    expect((m[0].steps as { name: string; model: string | null }[]).map((s) => [s.name, s.model]).filter(([, x]) => x !== null))
+      .toEqual([["build", "sonnet"], ["security", "haiku"], ["review", "haiku"]]);
+  });
+
+  it("dispatcher: --model per step from the rules, printed in the step lines with the cost to 4 decimals; metrics keep full precision", async () => {
+    const rx = rxSetup();
+    const r = await runTask(rx, {}, { build: { cost: 0.0416123, write: { "src/feature.ts": "export const feature = 1;\n" } }, security: { cost: 0.0392, result: "Result: PASS\nok" }, review: { cost: 0.03, result: "Result: APPROVE\nok" } });
+    expect(r.code, r.out).toBe(0);
+    const models = creates(r).map((c) => c[c.indexOf("--model") + 1]);
+    expect(models).toEqual(["sonnet", "haiku", "haiku"]);
+    expect(r.out).toContain("(model sonnet: default; limit 1800 s)");
+    expect(r.out).toContain("(model haiku: small diff: 1 file(s), 1 line(s); limit 1800 s)");
+    expect(r.out).toContain("run-task: build: ok (model sonnet, cost 0.0416 USD)");
+    expect(r.out).toContain("run-task: security: PASS (model haiku, cost 0.0392 USD)");
+    expect(r.out).toContain("run-task: review: APPROVE (model haiku, cost 0.0300 USD)");
+    const m = metrics(rx)[0];
+    expect(metricsProblem(m)).toBe("");
+    const steps = m.steps as { name: string; cost_usd: number; model: string | null }[];
+    expect(steps.find((s) => s.name === "build")).toMatchObject({ cost_usd: 0.0416123, model: "sonnet" });
+    expect(steps.filter((s) => s.model === null).map((s) => s.name)).toEqual(["preflight", "workspace", "clone", "import", "commit", "checks", "push", "pr", "gate-files", "report"]);
+    expect(m.cost_usd).toBeCloseTo(0.1108123, 12);
+  });
+
+  it("dispatcher: a brief with Size small builds on haiku, Size large on opus; a Model row wins per step; a big diff puts the gates on sonnet", async () => {
+    const run = async (rows: string, plan = {}) => {
+      const rx = rxSetup(ready(), { brief: BRIEF().replace("| Owner role |", `${rows}\n| Owner role |`) });
+      const r = await runTask(rx, {}, plan);
+      expect(r.code, r.out).toBe(0);
+      return creates(r).map((c) => c[c.indexOf("--model") + 1]);
+    };
+    const four = { build: { write: { "src/a.ts": "a\n", "src/b.ts": "b\n", "src/c.ts": "c\n", "src/d.ts": "d\n" } } };
+    const [small, large, row, all, big] = await Promise.all([
+      run("| Size | small |"), run("| Size | large |"), run("| Size | small |\n| Model | build=opus, review=sonnet |"), run("| Model | strong |"), run("", four),
+    ]);
+    expect(small).toEqual(["haiku", "haiku", "haiku"]);
+    expect(large).toEqual(["opus", "haiku", "haiku"]);
+    expect(row).toEqual(["opus", "haiku", "sonnet"]);
+    expect(all).toEqual(["opus", "opus", "opus"]);
+    expect(big).toEqual(["sonnet", "sonnet", "sonnet"]);
+  });
+
+  it("dispatcher: a Model row naming a dated id, another engine's model or an unknown step -> FAIL at workspace, before any clone of the app", async () => {
+    for (const [row, want] of [
+      ["| Model | claude-3-opus-20240229 |", "the brief's Model row names claude-3-opus-20240229 for build: allowed are haiku, sonnet, opus (or the tiers small, default, strong)"],
+      ["| Model | review=gpt-4 |", "the brief's Model row names gpt-4 for review"],
+      ["| Model | deploy=opus |", "the brief's Model row is not one name or step=name pairs"],
+      ["| Size | huge |", "the brief's Size row is not one of small, normal, large"],
+    ]) {
+      const rx = rxSetup(ready(), { brief: BRIEF().replace("| Owner role |", `${row}\n| Owner role |`) });
+      const r = await runTask(rx);
+      expect(r.code, r.out).toBe(1);
+      expect(lastLine(r)).toContain(`run-task: workspace: ${want}`);
+      expect(gitCalls(r).filter((c) => c.git.includes("clone") && c.git.includes("https://github.com/owner/erp.git"))).toEqual([]);
+      expect(dockerCalls(r).filter((d) => d[0] === "create")).toEqual([]);
+    }
   });
 
   it("AC1: no Branch row -> <type>/<id>-<name> made from the title; a Branch row of another task or with ../ -> FAIL, nothing cloned", async () => {
@@ -144,8 +202,8 @@ describe.concurrent("run-task.sh: brief to PR", { timeout: TIMEOUT }, () => {
     expect(pushed(rx)).toBe(false);
   });
 
-  it("AC7, U4: SIGTERM while the push token is live -> the token is revoked before the runner exits", async () => {
-    const rx = rxSetup();
+  it("AC7, U4, N-5: SIGTERM while the push token is live (its revoke slow) -> revoked before the runner exits; nothing new starts after the signal (no PR opened, no gate container)", async () => {
+    const rx = rxSetup(slowDelete(3000));
     const r = await runTask(rx, { GATE_TEST_PUSH_SLEEP: "2" }, {}, undefined, killWhen(rx.log, '"tokEnv":true'));
     expect(r.code, r.out).toBe(143);
     expect(lastLine(r)).toMatch(/^run-task: (push|pr): stopped by SIGTERM/);
@@ -155,6 +213,43 @@ describe.concurrent("run-task.sh: brief to PR", { timeout: TIMEOUT }, () => {
     expect(readdirSync(join(rx.runnerDir, "locks"))).toEqual([]);
     expect(metrics(rx)).toHaveLength(1);
     expect(r.state.checkRuns.filter((c) => c.conclusion === "success")).toEqual([]);
+    // N-5: the push finished after the signal, but the runner opened no PR and started no gate step
+    expect(apiCalls(r).filter((c) => c.method === "POST" && c.url === "/repos/owner/erp/pulls")).toEqual([]);
+    expect(creates(r)).toHaveLength(1);
+  });
+
+  it("S-1: Ctrl+C (SIGINT to the process group) during the push, with a slow revoke -> the runner waits for the revoke in flight before it exits", async () => {
+    const rx = rxSetup(slowDelete(2500));
+    const r = await runTask(rx, { GATE_TEST_PUSH_SLEEP: "3" }, {}, undefined, killWhen(rx.log, '"tokEnv":true', "INT", { group: true }));
+    expect(r.code, r.out).toBe(130);
+    expect(lastLine(r)).toBe("run-task: push: stopped by SIGINT");
+    expect(r.calls.filter((c) => (c as { dropped?: boolean }).dropped)).toEqual([]);
+    expect(deletes(r)).toHaveLength(1);
+    expect(Object.values(r.state.tokens).every((t) => t.revoked)).toBe(true);
+    expect(readdirSync(join(rx.runnerDir, "locks"))).toEqual([]);
+    expect(metrics(rx)).toHaveLength(1);
+    expect(metrics(rx)[0]).toMatchObject({ result: "fail", failed_step: "push" });
+    expect(pushed(rx)).toBe(false);
+  });
+
+  it("L-7: a second Ctrl+C while the runner cleans up exits at once and still releases the lock", async () => {
+    const rx = rxSetup(slowDelete(8000));
+    const r = await runTask(rx, { GATE_TEST_PUSH_SLEEP: "3" }, {}, undefined, killWhen(rx.log, '"tokEnv":true', "INT", { group: true, again: 1 }));
+    expect(r.code, r.out).toBe(130);
+    expect(lastLine(r)).toBe("run-task: SIGINT again: stopped at once (the lock is released; a push token still being revoked expires within an hour)");
+    expect(readdirSync(join(rx.runnerDir, "locks"))).toEqual([]);
+  });
+
+  it("L-7, N-4: SIGHUP (the window closed) stops a run like Ctrl+C: container removed, lock released, metrics written, exit 129", async () => {
+    const rx = rxSetup();
+    const r = await runTask(rx, {}, { build: { sleep: 60 } }, undefined, killWhen(rx.log, '"engine":"build"', "HUP"));
+    expect(r.code, r.out).toBe(129);
+    expect(lastLine(r)).toBe("run-task: build: stopped by SIGHUP");
+    const id = dockerCalls(r).find((d) => d[0] === "start")![2];
+    expect(dockerCalls(r)).toContainEqual(["rm", "-f", id]);
+    expect(readdirSync(join(rx.runnerDir, "locks"))).toEqual([]);
+    expect(metrics(rx)).toHaveLength(1);
+    expect(metrics(rx)[0]).toMatchObject({ result: "fail", failed_step: "build" });
   });
 
   it("section 10: the PR call fails (HTTP 500) -> one line at pr, the push token still revoked, scratch kept", async () => {
@@ -330,6 +425,22 @@ describe.concurrent("run-task.sh: the push path (U1-U5)", { timeout: TIMEOUT }, 
     }
     expect(prTextProblem("Adds a CSV export of invoices (src/export.ts).", { paths: ["/home/p/ws-acme"], name: "ws-acme" })).toBe("");
     expect(prTextProblem("in C:\\Users\\P\\ws-acme\\x", { paths: ["C:/Users/p/ws-acme"] })).toBe("the workspace's folder on this computer");
+    // L-8: backslash forms are workspace paths too
+    for (const t of ["see specs\\6c\\x.md", "tasks\\3\\", "(runs\\3\\x.json)", "./specs/6c/review.md", "`tasks/3/notes`"]) expect(prTextProblem(t), t).toBe("a workspace path (specs/<id>/, tasks/<id>/ or runs/<id>/)");
+    // N-1: app routes, URLs and plain words pass
+    for (const t of ["Fixes GET /api/tasks/42 returning 404.", "The runs/2 page now loads.", "See https://example.com/tasks/7", "Deny.txt-like lists", "Users can now edit tasks.", "Adds 3 tasks/day limit", "Supports specs/v2 schema"]) {
+      expect(prTextProblem(t, { name: "ws-acme" }), t).toBe("");
+    }
+  });
+
+  it("N-2: the workspace's name in PR text is ws-<customer>, not the last part of a local origin path", async () => {
+    const rx = rxSetup(ready(), { brief: BRIEF({ summary: "Adds notes to the order page." }) });
+    const notes = join(rx.remote, "notes");
+    git(rx.tmp, "clone", "-q", "--bare", rx.wsBare, notes);
+    git(rx.ws, "remote", "set-url", "origin", notes);
+    const r = await runTask(rx);
+    expect(r.code, r.out).toBe(0);
+    expect((r.state.repos[REPO].pulls["1"] as { body: string }).body).toBe("Adds notes to the order page.\n\nTask 3.\n");
   });
 });
 
