@@ -32,8 +32,8 @@ spec for this task. He asked for ONE PR that fixes everything, at the lowest cos
   risk list and package dates are kept, with the customer as the approver.
 - [x] AC3b (answer 4, review rounds 1 and 2): a PR that deletes, empties or retypes a file, renames a .sql file (or
   renames a file to a .sql name), adds a .sql path that is not a regular file, or adds or changes a .sql file with a
-  statement that deletes or rewrites data (DROP, TRUNCATE, DELETE FROM, UPDATE ... SET, ALTER ... RENAME, ALTER
-  COLUMN ... TYPE; scripts/lib/destructive-sql.awk reads strings and comments as Postgres does, the whole file at once,
+  statement that deletes or rewrites data (DROP, TRUNCATE, DELETE FROM, MERGE, UPDATE ... SET incl. upserts, ALTER ...
+  RENAME, ALTER COLUMN/ATTRIBUTE ... TYPE, EXECUTE with escapes; scripts/lib/destructive-sql.awk reads strings and comments as Postgres does, the whole file at once,
   and counts a file it can't read one way) needs the customer's `destructive-approved` label, with the same rules as
   risky-approved; merge-gate stays red without it and an automatic merge never happens.
 - [x] AC4: the runner clones, fetches and reads the customer's repo with a read token of the App (`gate-app.sh token

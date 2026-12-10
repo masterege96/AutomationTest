@@ -657,7 +657,8 @@ async function rulesetDetails(auth, repo) {
   for (const s of sets) {
     if (!s || !isId(s.id)) stop("a ruleset entry is malformed");
     const { json: d } = await api("GET", `/repos/${repo}/rulesets/${s.id}`, { auth });
-    out.push(d || {});
+    if (!d || typeof d !== "object" || Array.isArray(d)) stop("a ruleset can't be read");
+    out.push(d);
   }
   return out;
 }

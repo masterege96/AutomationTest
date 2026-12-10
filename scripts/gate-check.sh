@@ -377,7 +377,7 @@ ws_gate() {
 #   - a destructive change (destructive-approved, task 6fix): the PR deletes a file, empties one, changes a file's type
 #     (a file to a symlink, say), or renames a .sql file or renames a file to a .sql name (any other rename is not a
 #     deletion); or a .sql file it adds or changes is not a regular file (a symlink or submodule: its real content
-#     isn't in the blob), or holds a statement that deletes or rewrites data (scripts/lib/destructive-sql.awk: DROP,
+#     isn't in the blob; one anywhere in the head's tree counts), or holds a statement that deletes or rewrites data (scripts/lib/destructive-sql.awk: DROP,
 #     TRUNCATE, DELETE FROM, UPDATE ... SET, ALTER ... RENAME, ALTER COLUMN ... TYPE; strings and comments read as
 #     Postgres reads them, the whole file at once).
 ws_risky() {
@@ -432,6 +432,17 @@ ws_risky() {
       *) ws_bad "destructive change: a changed .sql file can't be scanned"; return ;;
     esac
   done < "$WS_T/status"
+  # a .sql symlink already on the base can point at a file the PR changes: any .sql path in the head's tree that is not
+  # a regular file counts (git ls-tree -r -z: "<mode> <type> <oid>\t<path>\0")
+  if [ -z "$del" ]; then
+    if ! wsg -C "$WS_APP" -c core.quotePath=false ls-tree -r -z "$PR_HEAD" > "$WS_T/tree" 2>/dev/null; then
+      ws_bad "destructive change: the PR's files can't be listed"; return
+    fi
+    while IFS= read -r -d '' f; do
+      mode=${f%% *}; f=${f#*$'\t'}
+      case "${f,,}" in *.sql) case "$mode" in 100644|100755) ;; *) del="a .sql path that is not a regular file"; break ;; esac ;; esac
+    done < "$WS_T/tree"
+  fi
   if [ -z "$dep" ]; then echo "  PASS  dependency change: none (no npm, yarn, pnpm or bun manifest, lockfile or config file, nothing under node_modules)"; fi
   if [ -z "$del" ]; then echo "  PASS  destructive change: none (no file deleted, emptied or retyped; no DROP, TRUNCATE, DELETE, UPDATE or ALTER ... RENAME/TYPE in a changed .sql file)"; fi
   [ -n "$dep$del" ] || return

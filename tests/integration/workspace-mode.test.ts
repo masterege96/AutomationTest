@@ -676,6 +676,12 @@ describe("AC4: gate-check in workspace mode", () => {
         [{ "db/m9.sql": "UPDATE users SET email = NULL;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
         [{ "db/m10.sql": "alter table t alter column c type int;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
         [{ "db/m11.sql": "select '/*'; delete /* x */ from users; -- */\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        // gate round 3: upserts, MERGE, a quoted name touching a keyword, ALTER ATTRIBUTE ... TYPE, escapes before EXECUTE
+        [{ "db/m12.sql": "insert into t values (1) on conflict (id) do update set v = 1;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m13.sql": "merge into t using s on t.id = s.id when matched then delete;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m14.sql": "alter table t alter column\"c\"type text using null;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m15.sql": "alter type ty alter attribute a type text cascade;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
+        [{ "db/m16.sql": "do $$ begin execute E'\\x64rop table t'; end $$;\n" }, "", "", "FAIL  destructive change (a .sql statement that deletes or rewrites data) needs the customer's destructive-approved label"],
         [{ "README.md": "" }, "", "", "FAIL  destructive change (an emptied file) needs the customer's destructive-approved label"],
       ];
       for (const [files, events, labels, want] of cases) {
@@ -691,7 +697,7 @@ describe("AC4: gate-check in workspace mode", () => {
         expect(r.out).toContain("PASS  dependency change: none");
       }
       for (const files of [{ "README.md": null, "docs/README.md": "# Shop\n" }, { "db/ok.sql": "create table t (id int); -- drop it later\ninsert into t values (1);\n" }, { "src/dropdown.ts": "export const dropdown = 1;\n" },
-        { "db/fk.sql": "/* drop table x */ create table t (a int references u(id) on update set null on delete cascade);\ngrant select, update, delete on t to authenticated;\ncreate policy p on t for update using (true);\n" }] as Record<string, string | null>[]) {
+        { "db/fk.sql": "/* drop table x */ create table t (a int references u(id) on update set null on delete cascade, b int references u(id) on update cascade on delete set null);\ngrant select, update, delete on t to authenticated;\ncreate policy p on t for update using (true);\n" }] as Record<string, string | null>[]) {
         const ws = makeWorkspace();
         const a = makeApp();
         commit(a.dir, files, "safe");
@@ -706,11 +712,15 @@ describe("AC4: gate-check in workspace mode", () => {
         [(d) => { writeFileSync(join(d, "notes.txt"), "drop table users;\n"); symlinkSync("../notes.txt", join(d, "db", "005.sql")); }, "a .sql path that is not a regular file"],
         [(d) => { git(d, ["mv", "db/base.sql", "db/base.sql.bak"]); }, "a renamed .sql file"],
         [(d) => { rmSync(join(d, "src", "cart.ts")); symlinkSync("../README.md", join(d, "src", "cart.ts")); }, "a file whose type changed"],
+        // gate round 3: the .sql symlink was already on the base; the PR changes only the file it points to
+        [(d) => { writeFileSync(join(d, "db", "target.txt"), "drop table users;\n"); }, "a .sql path that is not a regular file"],
       ];
       for (const [change, why] of odd) {
         const ws = makeWorkspace();
         const a = makeApp();
-        commit(a.dir, { "db/base.sql": "create table t (id int);\n" }, "base sql");
+        commit(a.dir, { "db/base.sql": "create table t (id int);\n", "db/target.txt": "select 1;\n" }, "base sql");
+        symlinkSync("target.txt", join(a.dir, "db", "006.sql"));
+        commit(a.dir, {}, "a .sql symlink");
         a.base = head(a);
         change(a.dir);
         commit(a.dir, {}, "odd");

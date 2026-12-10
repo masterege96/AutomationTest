@@ -226,7 +226,7 @@ describe.concurrent("run-task.sh: brief to PR", { timeout: TIMEOUT }, () => {
     expect(r2.code, r2.out).toBe(1);
     expect(lastLine(r2)).toBe("run-task: workspace: no fix rounds left: earlier runs of task 3 were rejected 1 time(s) and the brief's Fix rounds is 0 (the customer raises it to go on)");
     expect(engineCalls(r2)).toEqual([]);
-    expect(taskHistory(rx.ws, "3")).toEqual({ rounds: 1, spent: 0.75 });
+    expect(taskHistory(rx.ws, "3")).toEqual({ rounds: 1, spent: 0.75, lastStep: "review" });
   });
 
   it("6fix (gate round 2, R2-5): a rerun after a rejection gets the findings the last run committed to the workspace's main; it is a fix round", async () => {
@@ -265,7 +265,7 @@ describe.concurrent("run-task.sh: brief to PR", { timeout: TIMEOUT }, () => {
     const pass = { ...metrics(rx)[0], result: "pass", failed_step: null, merge_gate: "success" };
     writeFileSync(join(rx.ws, "runs", "3", "29991231T235959Z.json"), JSON.stringify(pass));
     expect(metricsProblem(pass)).toBe("");
-    expect(taskHistory(rx.ws, "3")).toEqual({ rounds: 0, spent: 0 });
+    expect(taskHistory(rx.ws, "3")).toEqual({ rounds: 0, spent: 0, lastStep: "" });
   });
 
   it("6fix (gate round 2, R2-3): no Fix rounds row -> 2 rounds; the app repo is cloned with a one-repo read token of the App through the credential helper, revoked after", async () => {

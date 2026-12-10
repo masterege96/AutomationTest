@@ -8,8 +8,10 @@
 #     space, then split into statements at ; outside strings;
 #   - a file Postgres could read two ways (an odd run of backslashes before a quote in a plain '...' string) or that
 #     ends inside a string, identifier or comment is "yes" without a scan.
-# A statement is destructive when it has the word DROP or TRUNCATE; DELETE FROM; UPDATE and later SET (ON UPDATE SET
-# NULL/DEFAULT of a foreign key doesn't count); ALTER and later RENAME; or ALTER [COLUMN] x [SET DATA] TYPE. GRANT,
+# A statement is destructive when it has the word DROP or TRUNCATE; DELETE FROM; MERGE INTO; UPDATE and later SET
+# (INSERT ... ON CONFLICT DO UPDATE SET too; a foreign key's ON UPDATE/ON DELETE action doesn't count); ALTER and later
+# RENAME; ALTER [COLUMN|ATTRIBUTE] x [SET DATA] TYPE; or EXECUTE in a file that has a backslash or a U&'...' string
+# anywhere (escapes can spell a word). A "..." identifier counts as a word of its own ("c"type). GRANT,
 # REVOKE and ALTER DEFAULT PRIVILEGES statements with no ' and no $ are skipped (a privilege named TRUNCATE).
 # Not seen: SQL built from pieces at run time (EXECUTE 'DR' || 'OP ...'), SQL outside .sql files. The security and
 # code review steps read the whole diff. POSIX awk (gawk, mawk), byte-wise: run with LC_ALL=C.
@@ -22,13 +24,20 @@ function destructive(t,   B, E) {
   if (index(t, "\047") == 0 && index(t, "$") == 0 && t ~ /^ ?(grant|revoke|alter default privileges)([^a-z0-9_$]|$)/) return 0
   if (t ~ (B "(drop|truncate)" E)) return 1
   if (t ~ (B "delete from" E)) return 1
-  gsub(/(^|[^a-z0-9_$])on update set (null|default)([^a-z0-9_$]|$)/, " fk ", t)
-  if (t ~ (B "update" E ".*" B "set" E)) return 1
-  if (t ~ (B "alter" E ".*" B "rename" E)) return 1
-  if (t ~ (B "alter (column )?(\"[^\"]*\"|[^ ]+) (set data )?type" E)) return 1
+  if (t ~ (B "merge into" E)) return 1
+  if (esc && t ~ (B "execute" E)) return 1
+  # a foreign key's ON UPDATE / ON DELETE action is not a data change
+  gsub(/(^|[^a-z0-9_$])on (update|delete) (cascade|restrict|no action|set null|set default)([^a-z0-9_$]|$)/, " fk ", t)
+  S = "[^a-z0-9_$](.*[^a-z0-9_$])?"
+  if (t ~ (B "update" S "set" E)) return 1
+  if (t ~ (B "alter" S "rename" E)) return 1
+  if (t ~ (B "alter (column |attribute )?(\"[^\"]*\"|[^ ]+) (set data )?type" E)) return 1
   return 0
 }
 {
+  # any backslash, or a U&'...' / U&"..." string, anywhere in the file (a function body included): escapes can spell
+  # a word that EXECUTE then runs
+  if (index($0, "\\") || tolower($0) ~ /u&["\047]/) esc = 1
   line = $0; n = length(line); i = 1; inword = 0; out = ""
   while (i <= n) {
     c = substr(line, i, 1); nx = substr(line, i + 1, 1)
@@ -57,7 +66,7 @@ function destructive(t,   B, E) {
       out = out semi(c); i++; continue
     }
     if (q == "\"") {
-      if (c == "\"") q = ""
+      if (c == "\"") { q = ""; out = out c " "; i++; continue }
       out = out semi(c); i++; continue
     }
     if (c == "-" && nx == "-") {          # line comment: ends at the newline (or a CR, as in Postgres)
@@ -72,7 +81,8 @@ function destructive(t,   B, E) {
       if (!(c == " " || c == "\t" || c == "\f" || c == "\r" || (c == "\v" && cont == 2))) cont = 0
     }
     if (c == "/" && nx == "*") { depth = 1; cont = 0; inword = 0; i += 2; continue }
-    if (c == "\047" || c == "\"") { q = c; inword = 0; out = out c; i++; continue }
+    if (c == "\"") { q = c; inword = 0; out = out " " c; i++; continue }
+    if (c == "\047") { q = c; inword = 0; out = out c; i++; continue }
     if (!inword && (c == "e" || c == "E") && nx == "\047") { q = "e"; out = out c nx; i += 2; continue }
     if (c == "$" && !inword) {
       j = i + 1

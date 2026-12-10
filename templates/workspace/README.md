@@ -151,7 +151,7 @@ flags, and for each new direct package its publish date and when the package fir
 younger than 90 days) in the run's output and in the PR's Checks section. It is a risky change: the run ends
 `WAITING`, and merge-gate stays red until the customer adds the `risky-approved` label after the last push (the
 operator's label never counts). The same holds for a PR that deletes, empties or retypes a file, or adds a .sql
-statement that deletes or rewrites data (DROP, TRUNCATE, DELETE, UPDATE, ALTER ... RENAME or TYPE): it needs the
+statement that deletes or rewrites data (DROP, TRUNCATE, DELETE, MERGE, UPDATE or upsert, ALTER ... RENAME or TYPE): it needs the
 customer's `destructive-approved` label (task 6fix). This check reads .sql files only; the reviews read the rest. The customer reads the list and adds the label; then run `bash scripts/run-task.sh --workspace <dir> --task <id> --report`: it re-checks
 the PR (no build, nothing pushed) and posts merge-gate success.
 

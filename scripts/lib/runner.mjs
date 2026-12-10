@@ -1466,7 +1466,9 @@ async function run(o, a, carry = { round: 0, spent: 0, findings: "" }) {
         // a rerun after a rejection is a fix round: it gets the findings of the gate files the last run committed to
         // the workspace's main (gate round 2, R2-5), the same as a round inside one run
         if (h.rounds > 0) {
-          carry.findings = ["security-gate.md", "review.md"].map((g) => {
+          // only the gate file of the step that rejected the last run: the other one may be from an older head
+          const last = h.lastStep === "security" ? ["security-gate.md"] : h.lastStep === "review" ? ["review.md"] : [];
+          carry.findings = last.map((g) => {
             const b = blobOf(ctx.ws, "refs/heads/main", `specs/${id}/${g}`);
             const t = b.buf ? b.buf.toString("utf8") : "";
             const r = (/^Result: ([A-Z_]+)/.exec(t) || [])[1];
@@ -1999,18 +2001,18 @@ export function taskHistory(wsDir, id) {
   const d = path.join(wsDir, "runs", id);
   let names = [];
   try { names = fs.readdirSync(d).filter((n) => /^[0-9]{8}T[0-9]{6}Z\.json$/.test(n)).sort(); } catch { return { rounds: 0, spent: 0 }; }
-  let rounds = 0, spent = 0;
+  let rounds = 0, spent = 0, lastStep = "";
   for (const n of names) {
     let m = null;
     try { const st = fs.lstatSync(path.join(d, n)); if (st.isFile() && st.size < 1 << 20) m = JSON.parse(fs.readFileSync(path.join(d, n), "utf8")); } catch { m = null; }
     if (!m || metricsProblem(m) || m.task !== id) continue;
-    if (m.result === "pass") { rounds = 0; spent = 0; continue; }
+    if (m.result === "pass") { rounds = 0; spent = 0; lastStep = ""; continue; }
     spent += m.cost_usd;
     // a rejection, not an engine that failed: the run went on to post its result (a report step) and ended at the
     // step that said FAIL or CHANGES
-    if ((m.failed_step === "security" || m.failed_step === "review") && m.steps.some((x) => x.name === "report")) rounds++;
+    if ((m.failed_step === "security" || m.failed_step === "review") && m.steps.some((x) => x.name === "report")) { rounds++; lastStep = m.failed_step; }
   }
-  return { rounds, spent: Math.round(spent * 1e6) / 1e6 };
+  return { rounds, spent: Math.round(spent * 1e6) / 1e6, lastStep };
 }
 // lastRun (6d-1b, --report): the newest metrics file of this task in the workspace checkout that names a PR and the
 // given head (runs/<id>/<time>.json, written by the runner itself)
