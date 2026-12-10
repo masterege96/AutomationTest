@@ -123,7 +123,8 @@ the last 7 days, `RUNNER_DEP_MIN_AGE_DAYS`) and installs again. Rows the brief c
 
 Allow `package.json` and `package-lock.json` in Allowed paths when the task may change dependencies (an app without a
 lockfile needs `package-lock.json` there for the runner to add one). After the build the runner runs the test command
-on the exact tree it commits, in a container with no network and no token, `node_modules` read-only; a failing test
+on the exact tree it commits, in a container with no network and no token, `node_modules` read-only (it lives in a
+Docker volume of the run, never in a folder on your drive, and is removed when the run ends); a failing test
 stops the run before the commit, prints the last lines of the output and keeps the full output in `test.log` in the
 scratch folder. A change to the dependencies is listed (added, removed, changed, with install-script and new-command
 flags) in the run's output and in the PR's Checks section, and it is a risky change: read the list and add your

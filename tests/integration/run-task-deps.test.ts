@@ -21,6 +21,7 @@ import {
 } from "../../scripts/lib/deps.mjs";
 
 const TIMEOUT = 180_000;
+const volsLeft = (rx: { dockerDir: string }) => { try { return readdirSync(join(rx.dockerDir, "vol")).filter((n) => !n.endsWith(".pid")).sort(); } catch { return []; } };
 const creates = (r: { calls: unknown[] }) => dockerCalls(r as never).filter((d) => d[0] === "create");
 const valuesAfter = (argv: string[], flag: string) => argv.flatMap((a, i) => (a === flag ? [argv[i + 1]] : []));
 const integrity = (s: string) => `sha512-${createHash("sha512").update(s).digest("base64")}`;
@@ -52,12 +53,13 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     const before = npm[1].npm.find((a) => a.startsWith("--before="))!.slice(9);
     expect(Math.abs(Date.parse(before) - (Date.now() - 7 * 86400_000))).toBeLessThan(10 * 60_000);
     for (const n of npm) {
-      // N1: scripts off three ways; N3: only the two files and the runner's npmrc; Q1, N4: one mount, registry network
+      // N1: scripts off three ways; N3: only the two files and the runner's npmrc; Q1, N4: the install folder (and, for
+      // ci, Q6: the run's node_modules volume, its mount point the only other entry), registry network
       expect(n.ignore).toBe(true);
       expect(n.npm).toEqual(expect.arrayContaining(["--ignore-scripts", "--no-audit", "--no-fund", "--userconfig", "/install/runner.npmrc", "--globalconfig", "/install/global.npmrc"]));
       expect(n.env).toEqual(expect.arrayContaining(["NPM_CONFIG_USERCONFIG=/install/runner.npmrc", "NPM_CONFIG_GLOBALCONFIG=/install/global.npmrc"]));
-      expect(n.files.filter((f) => f !== "package-lock.json")).toEqual(["global.npmrc", "package.json", "runner.npmrc"]);
-      expect(n.mounts).toEqual(["/install:rw"]);
+      expect(n.files.filter((f) => f !== "package-lock.json")).toEqual(n.npm[1] === "ci" ? ["global.npmrc", "node_modules", "package.json", "runner.npmrc"] : ["global.npmrc", "package.json", "runner.npmrc"]);
+      expect(n.mounts).toEqual(n.npm[1] === "ci" ? ["/install:rw", "/install/node_modules:rw"] : ["/install:rw"]);
       expect(n.net).toBe("gate-runner-npm-net");
       expect(n.env.map((e) => e.split("=")[0]).sort()).toEqual(["HOME", "HTTPS_PROXY", "HTTP_PROXY", "NPM_CONFIG_AUDIT", "NPM_CONFIG_CACHE", "NPM_CONFIG_FUND", "NPM_CONFIG_GLOBALCONFIG",
         "NPM_CONFIG_IGNORE_SCRIPTS", "NPM_CONFIG_UPDATE_NOTIFIER", "NPM_CONFIG_USERCONFIG", "PATH"]);
@@ -65,7 +67,7 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     }
     const cs = creates(r);
     const tools = cs.filter((c) => c.includes(INSTALL_IMAGE));
-    expect(tools).toHaveLength(4); // three npm runs and the test run, each its own container, from the install image
+    expect(tools).toHaveLength(6); // three npm runs, two walks and the test run, each its own container, from the install image
     for (const c of tools) {
       expect(c.join(" ")).not.toMatch(/secrets|sk-ant-|ghs_|in-build|\/in,/);
       expect(valuesAfter(c, "--user")[0]).not.toMatch(/^0:/);
@@ -77,11 +79,26 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     const build = cs.find((c) => !c.includes(INSTALL_IMAGE))!;
     expect(valuesAfter(build, "--mount").map((m) => /target=([^,]*)/.exec(m)![1])).toEqual(["/work", "/in", "/run/secrets/claude"]);
     for (const c of cs.filter((x) => !x.includes(INSTALL_IMAGE))) expect(valuesAfter(c, "--network")).toEqual(["gate-runner-net"]);
+    // Q6: each ci gets a new volume of this run (labelled with the runner's PID); the image's mount point is copied
+    // into it only there; each walk mounts it read-only with no network; every volume is gone when the run ends
+    const vols = dockerCalls(r).filter((d) => d[0] === "volume" && d[1] === "create").map((d) => d[d.length - 1]);
+    expect(vols).toHaveLength(2);
+    for (const v of vols) expect(v).toMatch(/^gate-run-[0-9a-z]+-nm[12]$/);
+    const ci = tools.filter((c) => c.includes("ci"));
+    expect(ci.map((c) => valuesAfter(c, "--mount")[1])).toEqual(vols.map((v) => `type=volume,source=${v},target=/install/node_modules`));
+    const walks = tools.filter((c) => c.includes("/walker/walk.mjs"));
+    expect(walks.map((c) => valuesAfter(c, "--mount")[1])).toEqual(vols.map((v) => `type=volume,source=${v},target=/nm,readonly,volume-nocopy`));
+    for (const w of walks) {
+      expect(valuesAfter(w, "--network")).toEqual(["none"]);
+      expect(valuesAfter(w, "--mount")[0]).toMatch(/^type=bind,source=[^,]*\/walker-[12],target=\/walker,readonly$/);
+    }
+    expect(dockerCalls(r).filter((d) => d[0] === "volume" && d[1] === "rm").map((d) => d[d.length - 1]).sort()).toEqual([...vols].sort());
+    expect(readdirSync(join(rx.dockerDir, "vol"))).toEqual([]);
     // X1-X3: the test container
-    const tc = tools[3];
+    const tc = tools[5];
     expect(valuesAfter(tc, "--network")).toEqual(["none"]);
-    expect(valuesAfter(tc, "--mount").map((m) => m.replace(/source=[^,]*,/, ""))).toEqual(["type=bind,target=/work", "type=bind,target=/work/node_modules,readonly"]);
-    expect(valuesAfter(tc, "--mount")[1]).toMatch(/source=[^,]*\/install-2\/node_modules,/);
+    expect(valuesAfter(tc, "--mount").map((m) => m.replace(/source=[^,]*,/, ""))).toEqual(["type=bind,target=/work", "type=volume,target=/work/node_modules,readonly,volume-nocopy"]);
+    expect(valuesAfter(tc, "--mount")[1]).toBe(`type=volume,source=${vols[1]},target=/work/node_modules,readonly,volume-nocopy`);
     for (const [f, v] of [["--pids-limit", "256"], ["--memory", "2g"], ["--memory-swap", "2g"], ["--cpus", "2"]]) expect(valuesAfter(tc, f)).toEqual([v]);
     expect(valuesAfter(tc, "--ulimit")).toEqual(["nofile=4096:4096", "nproc=1024:1024"]);
     const t = testCalls(r);
@@ -121,7 +138,7 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     expect(npmCalls(r).map((n) => n.npm[1])).toEqual(["ci"]);
     expect(testCalls(r)[0].test).toEqual(["npm", "run", "test:unit"]);
     expect(testCalls(r)[0].nm).toEqual(["leftpad"]);
-    expect(testCalls(r)[0].nmSrc).toMatch(/\/install-1\/node_modules$/);
+    expect(testCalls(r)[0].nmSrc).toMatch(/\/vol\/gate-run-[0-9a-z]+-nm1$/);
     expect(blob(rx, "node_modules/evil/index.js")).toBe("");
     expect(r.out).not.toContain("dependency change");
     expect(metrics(rx)[0]).toMatchObject({ tests: "pass", deps_added: 0, deps_removed: 0, deps_changed: 0 });
@@ -322,7 +339,7 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     const rx = app({ appFiles: { ...APP, ".npmrc": "registry=https://evil.test\nscript-shell=/tmp/x\n" } });
     const r = await runTask(rx);
     expect(r.code, r.out).toBe(0);
-    for (const n of npmCalls(r)) expect(n.files).toEqual(["global.npmrc", "package-lock.json", "package.json", "runner.npmrc"]);
+    for (const n of npmCalls(r)) expect(n.files).toEqual(["global.npmrc", "node_modules", "package-lock.json", "package.json", "runner.npmrc"]);
     const bx = app({ brief: DEPS_BRIEF("| Dependencies | vitest |", `${ALLOWED}\n.npmrc`.replace(".npmrc", "*rc")) });
     const b = await runTask(bx, {}, { build: { write: { ".npmrc": "ignore-scripts=false\n" } } });
     expect(b.code, b.out).toBe(1);
@@ -374,9 +391,37 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
       expect(r.code, r.out).toBe(1);
       expect(lastLine(r)).toContain(want);
       expect(lastLine(r)).toMatch(/^run-task: install: /);
-      expect(readdirSync(scratchDirs(rx)[0]).filter((d) => d.startsWith("install-"))).toEqual([]);
+      expect(readdirSync(scratchDirs(rx)[0]).filter((d) => d.startsWith("install-") || d.startsWith("walker-"))).toEqual([]);
+      expect(volsLeft(rx)).toEqual([]); // Q6: the volume too
       expect(creates(r).filter((c) => !c.includes(INSTALL_IMAGE))).toEqual([]); // no build
     }));
+  });
+
+  it("Q6: the volume can't be made, the walk gives no answer, or Docker reports a host folder or another volume at node_modules -> FAIL, no build, no volume left; a stopped run's volume is removed at the next preflight, a live run's kept", async () => {
+    const cases: [string, string][] = [
+      ["volume-fail", "run-task: install: docker could not create the node_modules volume"],
+      ["walk-garbage", "run-task: install: the check of node_modules didn't finish (exit 0)"],
+      ["volume-as-bind", "the container's mount /work/node_modules differs from the one asked for: the container was removed before it started"],
+      ["volume-other", "the container's mount /work/node_modules differs from the one asked for: the container was removed before it started"],
+    ];
+    await Promise.all(cases.map(async ([mode, want]) => {
+      const rx = app();
+      const r = await runTask(rx, { GATE_TEST_DOCKER: mode });
+      expect(r.code, r.out).toBe(1);
+      expect(lastLine(r)).toContain(want);
+      expect(volsLeft(rx)).toEqual([]);
+      expect(pushed(rx)).toBe(false);
+    }));
+    const rx = app();
+    const vd = join(rx.dockerDir, "vol");
+    mkdirSync(join(vd, "gate-run-old111111-nm1"), { recursive: true });
+    writeFileSync(join(vd, "gate-run-old111111-nm1.pid"), "999999"); // no such process
+    mkdirSync(join(vd, "gate-run-live22222-nm1"), { recursive: true });
+    writeFileSync(join(vd, "gate-run-live22222-nm1.pid"), String(process.pid)); // alive
+    const r = await runTask(rx);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("run-task: preflight: removed volume gate-run-old111111-nm1 left by a stopped run (pid 999999)");
+    expect(volsLeft(rx)).toEqual(["gate-run-live22222-nm1"]);
   });
 
   it("Q1, X2: Docker reports an extra mount or the token file on an install or test container, or a network on the test container -> removed before it starts, FAIL", async () => {
@@ -397,6 +442,7 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
     expect(lastLine(r)).toBe("run-task: install: npm ci failed (exit 1); nothing was installed");
     expect(r.out).toContain("   | npm ERR! 500 Internal Server Error");
     expect(creates(r).filter((c) => !c.includes(INSTALL_IMAGE))).toEqual([]);
+    expect(volsLeft(rx)).toEqual([]);
   });
 
   it("AC5: preflight FAILs when the registry network is not internal, its proxy is down, the install image or the record of it is missing, or a proxy filter changed since setup", async () => {
@@ -406,6 +452,9 @@ describe.concurrent("run-task.sh: install and test steps (6d)", { timeout: TIMEO
       [{}, { record: { image: RECORD().image, network: "gate-runner-net", proxy: "gate-runner-egress" } }, "engine.json has no install image (the runner's install and test steps are newer than your setup): run bash scripts/run-task.sh setup", 1],
       [{}, { record: { ...RECORD(), installImage: "gate-runner-install:local" } }, "engine.json: the install image is not an image id", 2],
       [{}, { record: { ...RECORD(), filters: { ...RECORD().filters, npm: "0".repeat(64) } } }, "the registry proxy's filter (scripts/lib/engine/npm-egress/filter) differs from the one setup built", 1],
+      // Q6: a setup from before the volume (its install image has no node_modules mount point), or an older Dockerfile
+      [{}, { record: { ...RECORD(), filters: { egress: RECORD().filters.egress, npm: RECORD().filters.npm } } }, "the install image is older than the runner (node_modules now lives in a Docker volume): run bash scripts/run-task.sh setup", 1],
+      [{}, { record: { ...RECORD(), filters: { ...RECORD().filters, install: "0".repeat(64) } } }, "the install image's Dockerfile (scripts/lib/engine/install/Dockerfile) differs from the one setup built", 1],
     ];
     await Promise.all(cases.map(async ([env, o, want, code]) => {
       const r = await runTask(app(o), env);
@@ -540,22 +589,37 @@ describe("deps.mjs and the runner's 6d parts: pure", () => {
     expect(b("| Test | npm test && x |").err).toContain("the brief's Test row is not one of");
   });
 
-  it("Q1, X2: checkMounts has one fixed list per container: install gets /install only (rw), test /work and /work/node_modules (read-only), neither the token file", () => {
+  it("Q1, X2, Q6: checkMounts has one fixed list per container: lock /install only (rw), install /install and the run's node_modules volume (rw), walk /walker and the volume (read-only), test /work and the volume (read-only), none the token file", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rt-tm-")));
     try {
       const runDir = join(root, "run");
-      for (const d of ["install-1/node_modules", "test-work"]) mkdirSync(join(runDir, d), { recursive: true });
+      for (const d of ["install-1/node_modules", "test-work", "walker-1"]) mkdirSync(join(runDir, d), { recursive: true });
       const tok = join(root, "token"); writeFileSync(tok, "x");
-      const ctx = { runDir, token: { real: tok }, wsReal: "" };
+      const vol = "gate-run-abc123def-nm1";
+      const ctx = { runDir, token: { real: tok }, wsReal: "", runId: "abc123def", volumes: new Set([vol]) };
       const inst = { src: join(runDir, "install-1"), dst: "/install", ro: false };
-      expect(() => checkMounts(ctx, [inst], "install")).not.toThrow();
-      expect(() => checkMounts(ctx, [{ ...inst, ro: true }], "install")).toThrow("not the fixed one");
+      const nmv = { vol, dst: "/install/node_modules", ro: false };
+      expect(() => checkMounts(ctx, [inst], "lock")).not.toThrow();
+      expect(() => checkMounts(ctx, [inst, nmv], "lock")).toThrow("not the fixed one");
+      expect(() => checkMounts(ctx, [inst, nmv], "install")).not.toThrow();
+      expect(() => checkMounts(ctx, [inst], "install")).toThrow("not the fixed one");
+      expect(() => checkMounts(ctx, [{ ...inst, ro: true }, nmv], "install")).toThrow("not the fixed one");
       expect(() => checkMounts(ctx, [inst, { src: tok, dst: "/run/secrets/claude", ro: true }], "install")).toThrow("not the fixed one");
-      expect(() => checkMounts(ctx, [{ src: tok, dst: "/install", ro: false }], "install")).toThrow("must not have it");
-      const t = [{ src: join(runDir, "test-work"), dst: "/work", ro: false }, { src: join(runDir, "install-1", "node_modules"), dst: "/work/node_modules", ro: true }];
+      expect(() => checkMounts(ctx, [{ src: tok, dst: "/install", ro: false }], "lock")).toThrow("must not have it");
+      // Q6: node_modules is this run's own volume, never a host folder, another run's volume or one it didn't make
+      expect(() => checkMounts(ctx, [inst, { src: join(runDir, "install-1", "node_modules"), dst: "/install/node_modules", ro: false }], "install")).toThrow("not this run's own node_modules volume");
+      expect(() => checkMounts(ctx, [inst, { ...nmv, vol: "gate-run-other99x-nm1" }], "install")).toThrow("not this run's own node_modules volume");
+      expect(() => checkMounts({ ...ctx, volumes: new Set() }, [inst, nmv], "install")).toThrow("not this run's own node_modules volume");
+      expect(() => checkMounts(ctx, [{ vol, dst: "/install", ro: false }, nmv], "install")).toThrow("not this run's own node_modules volume");
+      const wk = [{ src: join(runDir, "walker-1"), dst: "/walker", ro: true }, { vol, dst: "/nm", ro: true }];
+      expect(() => checkMounts(ctx, wk, "walk")).not.toThrow();
+      expect(() => checkMounts(ctx, [wk[0], { ...wk[1], ro: false }], "walk")).toThrow("not the fixed one");
+      expect(() => checkMounts(ctx, [{ ...wk[0], src: tok }, wk[1]], "walk")).toThrow("must not have it");
+      const t = [{ src: join(runDir, "test-work"), dst: "/work", ro: false }, { vol, dst: "/work/node_modules", ro: true }];
       expect(() => checkMounts(ctx, t, "test")).not.toThrow();
       expect(() => checkMounts(ctx, [t[0], { ...t[1], ro: false }], "test")).toThrow("not the fixed one");
-      expect(() => checkMounts(ctx, [t[0], { ...t[1], src: root }], "test")).toThrow("not inside this run's scratch folder");
+      expect(() => checkMounts(ctx, [t[0], { src: join(runDir, "install-1", "node_modules"), dst: "/work/node_modules", ro: true }], "test")).toThrow("not this run's own node_modules volume");
+      expect(() => checkMounts(ctx, [{ ...t[0], src: root }, t[1]], "test")).toThrow("not inside this run's scratch folder");
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

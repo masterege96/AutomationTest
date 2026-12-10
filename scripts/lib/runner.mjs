@@ -54,7 +54,7 @@ import https from "node:https";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { esc } from "./scan.mjs";
-import { binProblem, depChanges, lockProblem, nameOk, newDirectProblem, packageProblem, testArgv, walkModules } from "./deps.mjs";
+import { binProblem, depChanges, lockProblem, nameOk, newDirectProblem, packageProblem, testArgv } from "./deps.mjs";
 import { sddlProblem, sidFromWhoami } from "./gate-app.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -384,6 +384,16 @@ function removeLeftovers() {
       say(`run-task: preflight: removed container ${m[1].slice(0, 12)} left by a stopped run (pid ${m[2]})`);
     }
   }
+  // Q6: and its node_modules volumes (after its containers, which hold them)
+  const v = docker(["volume", "ls", "--filter", "label=gate-runner.pid", "--format", '{{.Name}} {{.Label "gate-runner.pid"}}'], { soft: true, timeout: 60_000 });
+  if (v.status !== 0) return;
+  for (const l of v.stdout.split(/\r?\n/)) {
+    const m = /^(\S+) ([0-9]{1,10})$/.exec(l.trim());
+    if (m && VOL_RE.test(m[1]) && Number(m[2]) !== process.pid && !pidAlive(Number(m[2]))) {
+      docker(["volume", "rm", "-f", m[1]], { soft: true, timeout: 60_000 });
+      say(`run-task: preflight: removed volume ${m[1]} left by a stopped run (pid ${m[2]})`);
+    }
+  }
 }
 // the image and network record written by `setup` next to the token file (E2: an image id, never a tag)
 function engineRecord(dir) {
@@ -401,10 +411,13 @@ function engineRecord(dir) {
   if (typeof j.npmNetwork !== "string" || !DNAME_RE.test(j.npmNetwork) || typeof j.npmProxy !== "string" || !DNAME_RE.test(j.npmProxy) || j.npmNetwork === j.network || j.npmProxy === j.proxy) stop("engine.json is malformed (the registry network and proxy): run setup again", 2);
   const fl = j.filters;
   if (!fl || typeof fl !== "object" || !/^[0-9a-f]{64}$/.test(fl.egress || "") || !/^[0-9a-f]{64}$/.test(fl.npm || "")) stop("engine.json is malformed (the proxies' filter hashes): run setup again", 2);
-  return { image: j.image, network: j.network, proxy: j.proxy, installImage: j.installImage, npmNetwork: j.npmNetwork, npmProxy: j.npmProxy, filters: { egress: fl.egress, npm: fl.npm } };
+  // Q6: the install image's Dockerfile as setup built it (older setups have none: the image lacks the volume's mount point)
+  if (fl.install === undefined) stop("the install image is older than the runner (node_modules now lives in a Docker volume): run bash scripts/run-task.sh setup", 1);
+  if (!/^[0-9a-f]{64}$/.test(fl.install)) stop("engine.json is malformed (the install image's hash): run setup again", 2);
+  return { image: j.image, network: j.network, proxy: j.proxy, installImage: j.installImage, npmNetwork: j.npmNetwork, npmProxy: j.npmProxy, filters: { egress: fl.egress, npm: fl.npm, install: fl.install } };
 }
 // the proxies' filter files as the framework has them (N4): setup records their hashes, preflight compares
-export const FILTERS = { egress: "egress/filter", npm: "npm-egress/filter" };
+export const FILTERS = { egress: "egress/filter", npm: "npm-egress/filter", install: "install/Dockerfile" };
 const filterHash = (k) => { try { return createHash("sha256").update(fs.readFileSync(path.join(ENGINES, ...FILTERS[k].split("/")))).digest("hex"); } catch { return ""; } };
 function dockerChecks(rec) {
   const id = docker(["image", "inspect", "--format", "{{.Id}}", rec.image], { soft: true });
@@ -420,23 +433,34 @@ function dockerChecks(rec) {
   if (nn.status !== 0 || nn.stdout.trim() !== "true") stop(`the Docker network ${rec.npmNetwork} is missing or not internal (no route out but the registry proxy): run setup`);
   const np = docker(["container", "inspect", "--format", "{{.State.Running}}", rec.npmProxy], { soft: true });
   if (np.status !== 0 || np.stdout.trim() !== "true") stop(`the registry proxy container ${rec.npmProxy} is not running: run setup (or docker start ${rec.npmProxy})`);
-  for (const k of Object.keys(FILTERS)) if (filterHash(k) !== rec.filters[k]) stop(`the ${k === "npm" ? "registry" : "egress"} proxy's filter (scripts/lib/engine/${FILTERS[k]}) differs from the one setup built: run bash scripts/run-task.sh setup`);
+  for (const k of Object.keys(FILTERS)) if (filterHash(k) !== rec.filters[k]) stop(`${k === "install" ? "the install image's Dockerfile" : `the ${k === "npm" ? "registry" : "egress"} proxy's filter`} (scripts/lib/engine/${FILTERS[k]}) differs from the one setup built: run bash scripts/run-task.sh setup`);
 }
 
 // I1: every mount source is the run's own folder (or the token file), never a home, secrets folder, the framework,
 // a workspace, a drive root or the Docker socket; no comma or quote (Docker's --mount syntax). One fixed list per
-// kind of container (6d Q1, X2): engine /work /in /run/secrets/claude; install /install (rw) only; test /work (rw
-// copy) and /work/node_modules (read-only). Only the engine gets the token file.
+// kind of container (6d Q1, X2): engine /work /in /run/secrets/claude; lock /install (rw) only; install /install (rw)
+// and node_modules; walk /walker (read-only) and node_modules (read-only); test /work (rw copy) and node_modules
+// (read-only). Only the engine gets the token file. node_modules is always this run's own Docker volume (Q6), never a
+// host folder: Docker Desktop can't make npm's .bin symlinks in a folder shared from a Windows drive.
 export const MOUNT_LISTS = Object.freeze({
   engine: [["/work", null], ["/in", true], ["/run/secrets/claude", true]],
-  install: [["/install", false]],
+  lock: [["/install", false]],
+  install: [["/install", false], ["/install/node_modules", false]],
+  walk: [["/walker", true], ["/nm", true]],
   test: [["/work", false], ["/work/node_modules", true]],
 });
+const VOLUME_DST = Object.freeze({ install: "/install/node_modules", walk: "/nm", test: "/work/node_modules" });
+export const VOL_RE = /^gate-run-[0-9a-z]{6,20}-nm[0-9]{1,3}$/;
 export function checkMounts(ctx, mounts, kind = "engine") {
   const home = realOf(hostPath(process.env.HOME || "") || "/nonexistent");
   const want = MOUNT_LISTS[kind];
   if (!want || mounts.length !== want.length || mounts.some((m, i) => m.dst !== want[i][0] || (want[i][1] !== null && m.ro !== want[i][1]))) stop("internal: the mount list is not the fixed one", 2);
   for (const m of mounts) {
+    // Q6: the node_modules mount, and only it, is a volume this run made (never a host folder, never another run's)
+    if (VOLUME_DST[kind] === m.dst || m.vol !== undefined) {
+      if (VOLUME_DST[kind] !== m.dst || typeof m.vol !== "string" || m.src !== undefined || !VOL_RE.test(m.vol) || !m.vol.startsWith(`gate-run-${ctx.runId}-`) || !ctx.volumes || !ctx.volumes.has(m.vol)) stop(`internal: the mount ${m.dst} is not this run's own node_modules volume`, 2);
+      continue;
+    }
     if (kind !== "engine" && ctx.token && same(realOf(m.src), ctx.token.real)) stop("the token file is mounted into a container that must not have it", 2);
     const real = realOf(m.src);
     if (!real) stop(`a mount source doesn't exist (${m.dst})`, 2);
@@ -486,6 +510,10 @@ function inspectProblem(ctx, j, mounts, want = { image: ctx.rec.image, network: 
   if (!got || got.length !== mounts.length) return "the container's mounts differ from the ones asked for (an extra or missing mount)";
   for (const m of mounts) {
     const g = got.filter((x) => x && x.Destination === m.dst);
+    if (m.vol !== undefined) {
+      if (g.length !== 1 || g[0].Type !== "volume" || g[0].Name !== m.vol || g[0].RW !== !m.ro) return `the container's mount ${m.dst} differs from the one asked for`;
+      continue;
+    }
     if (g.length !== 1 || g[0].Type !== "bind" || g[0].RW !== !m.ro || !sameHost(g[0].Source, realOf(m.src))) return `the container's mount ${m.dst} differs from the one asked for`;
   }
   const env = Array.isArray(cfg.Env) ? cfg.Env.map(String) : [];
@@ -598,7 +626,7 @@ https-proxy=${proxy}
 async function toolStep(ctx, kind, label, mounts, envs, cmd, { limit, log, watch } = {}) {
   if (ctx.stopping) await new Promise(() => {});
   checkMounts(ctx, mounts, kind);
-  const network = kind === "install" ? ctx.rec.npmNetwork : "none";
+  const network = kind === "install" || kind === "lock" ? ctx.rec.npmNetwork : "none";
   const [u, g] = ctx.user.split(":");
   const cname = `gate-run-${ctx.runId}-${label}`;
   const argv = ["create", "--rm", "--name", cname, "--label", `gate-runner.pid=${process.pid}`, "--user", ctx.user,
@@ -608,7 +636,10 @@ async function toolStep(ctx, kind, label, mounts, envs, cmd, { limit, log, watch
     ...(kind === "test" ? ["--pids-limit", "256", "--memory", "2g", "--memory-swap", "2g", "--cpus", "2", "--ulimit", "nofile=4096:4096", "--ulimit", "nproc=1024:1024"]
       : ["--pids-limit", "512", "--memory", "4g", "--cpus", "2"]),
     "--network", network, "--workdir", mounts[0].dst,
-    ...mounts.flatMap((m) => ["--mount", `type=bind,source=${dockerSrc(m.src)},target=${m.dst}${m.ro ? ",readonly" : ""}`]),
+    // a volume mount copies the image's (empty, mode 0777) /install/node_modules into the new volume once, so the
+    // container's user can write it; the walk and the test never copy anything into it
+    ...mounts.flatMap((m) => ["--mount", m.vol !== undefined ? `type=volume,source=${m.vol},target=${m.dst}${m.ro ? ",readonly" : ""}${kind === "install" ? "" : ",volume-nocopy"}`
+      : `type=bind,source=${dockerSrc(m.src)},target=${m.dst}${m.ro ? ",readonly" : ""}`]),
     ...Object.entries(envs).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
     ctx.rec.installImage, ...cmd];
   const made = docker(argv);
@@ -639,6 +670,45 @@ function readRegular(p, max) {
   return fs.readFileSync(p);
 }
 const INSTALL_FILES = ["package.json", "package-lock.json", "runner.npmrc", "global.npmrc", "node_modules"];
+// Q6: node_modules lives in a Docker volume of this run (labelled with the runner's PID, so a killed run's volume is
+// removed by the next preflight); each install gets a new one and every one is removed when the run ends
+function newVolume(ctx, n) {
+  const name = `gate-run-${ctx.runId}-nm${n}`;
+  if (!VOL_RE.test(name)) stop("internal: the volume name is malformed", 2);
+  const r = docker(["volume", "create", "--label", `gate-runner.pid=${process.pid}`, name], { soft: true, timeout: 60_000 });
+  if (r.status !== 0 || r.stdout.trim().split(/\r?\n/).pop() !== name) stop("docker could not create the node_modules volume");
+  (ctx.volumes ||= new Set()).add(name);
+  return name;
+}
+function dropVolume(ctx, name) {
+  if (!name) return;
+  docker(["volume", "rm", "-f", name], { soft: true, timeout: 60_000 });
+  if (ctx.volumes) ctx.volumes.delete(name);
+}
+export function dropVolumes(ctx) { for (const v of [...(ctx.volumes || [])]) dropVolume(ctx, v); }
+// walkInVolume (Q2-Q4 for a volume): the same walkModules, run in a container from the install image with no network
+// and no token, node_modules read-only; its one answer is the last line of its output, as JSON
+const WALKER = `import { walkModules } from "./deps.mjs";
+const [b, f] = process.argv.slice(2).map(Number);
+process.stdout.write("\\n" + JSON.stringify(walkModules("/nm", { bytes: b, files: f, win: false })) + "\\n");
+`;
+async function walkInVolume(ctx, vol, n) {
+  const d = path.join(ctx.runDir, `walker-${n}`);
+  fs.mkdirSync(d, { mode: 0o755 });
+  try {
+    fs.copyFileSync(path.join(FW, "scripts", "lib", "deps.mjs"), path.join(d, "deps.mjs"));
+    fs.writeFileSync(path.join(d, "walk.mjs"), WALKER, { flag: "wx", mode: 0o644 });
+    const bytes = ctx.maxModulesMb << 20;
+    const r = await toolStep(ctx, "walk", `walk${n}`, [{ src: d, dst: "/walker", ro: true }, { vol, dst: "/nm", ro: true }], { HOME: "/home/agent", PATH: TOOL_PATH },
+      ["node", "/walker/walk.mjs", String(bytes), String(MAX_FILES)], { limit: ctx.installTimeout });
+    const last = r.code === 0 ? r.out.split(/\r?\n/).filter((l) => l.trim()).pop() : "";
+    let j = null;
+    try { j = JSON.parse(last || "null"); } catch { j = null; }
+    if (j && typeof j.err === "string" && j.err.length <= 400) return { err: j.err.replace(/[^\x20-\x7e]/g, "?") };
+    if (!j || !Number.isSafeInteger(j.files) || !Number.isSafeInteger(j.bytes) || j.files < 0 || j.bytes < 0) return { err: `the check of node_modules didn't finish (exit ${r.code})` };
+    return { files: j.files, bytes: j.bytes };
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+}
 const sha256hex = (b) => createHash("sha256").update(b).digest("hex");
 // npmInstall (N1-N9, Q1-Q5): one install from package.json (checked) and a lockfile (checked) or none, into a fresh
 // folder of this run. resolve: the runner makes or updates the lockfile first (npm install --package-lock-only
@@ -653,9 +723,10 @@ async function npmInstall(ctx, pkgBuf, lockBuf, resolve) {
   // npm 10 refuses one file as both user and global config ("double-loading config"): the global one is a second,
   // empty runner-written file (the user config wins over it anyway)
   const flags = ["--ignore-scripts", "--no-audit", "--no-fund", "--userconfig", "/install/runner.npmrc", "--globalconfig", "/install/global.npmrc"];
-  const fresh = (name, lb) => {
+  const fresh = (name, lb, nm) => {
     const d = path.join(ctx.runDir, name);
     fs.mkdirSync(d, { mode: 0o700 });
+    if (nm) fs.mkdirSync(path.join(d, "node_modules"), { mode: 0o755 }); // only the volume's mount point
     fs.writeFileSync(path.join(d, "package.json"), pkgBuf, { flag: "wx", mode: 0o644 });
     if (lb) fs.writeFileSync(path.join(d, "package-lock.json"), lb, { flag: "wx", mode: 0o644 });
     fs.writeFileSync(path.join(d, "runner.npmrc"), NPMRC(proxy), { flag: "wx", mode: 0o644 });
@@ -676,7 +747,7 @@ async function npmInstall(ctx, pkgBuf, lockBuf, resolve) {
     const d = fresh(`install-${n}-lock`, lb);
     const before = new Date(Date.now() - ctx.minAgeDays * 86400_000).toISOString();
     say(`run-task: install: resolving package-lock.json (registry only, versions published before ${before.slice(0, 10)}, scripts off)`);
-    const r = await toolStep(ctx, "install", `install${n}-lock`, [{ src: d, dst: "/install", ro: false }], envs,
+    const r = await toolStep(ctx, "lock", `install${n}-lock`, [{ src: d, dst: "/install", ro: false }], envs,
       ["npm", "install", "--package-lock-only", ...flags, `--before=${before}`], { limit: ctx.installTimeout });
     if (r.code !== 0) fs.rmSync(d, { recursive: true, force: true });
     npmFailed(r, "install --package-lock-only");
@@ -689,23 +760,28 @@ async function npmInstall(ctx, pkgBuf, lockBuf, resolve) {
   const bp = binProblem(lk.entries);
   if (bp) stop(bp);
   const lockSha = sha256hex(lb);
-  const dir = fresh(`install-${n}`, lb);
-  const r = await toolStep(ctx, "install", `install${n}`, [{ src: dir, dst: "/install", ro: false }], envs, ["npm", "ci", ...flags], { limit: ctx.installTimeout });
-  const fail = (why) => { fs.rmSync(dir, { recursive: true, force: true }); stop(why); };
-  if (r.code !== 0) { fs.rmSync(dir, { recursive: true, force: true }); npmFailed(r, "ci"); }
+  const dir = fresh(`install-${n}`, lb, true);
+  const vol = newVolume(ctx, n);
+  const fail = (why) => { fs.rmSync(dir, { recursive: true, force: true }); dropVolume(ctx, vol); stop(why); };
+  let r;
+  try {
+    r = await toolStep(ctx, "install", `install${n}`, [{ src: dir, dst: "/install", ro: false }, { vol, dst: "/install/node_modules", ro: false }], envs, ["npm", "ci", ...flags], { limit: ctx.installTimeout });
+  } catch (e) { fs.rmSync(dir, { recursive: true, force: true }); dropVolume(ctx, vol); throw e; }
+  if (r.code !== 0) { fs.rmSync(dir, { recursive: true, force: true }); dropVolume(ctx, vol); npmFailed(r, "ci"); }
   // N7: what was installed is what was checked (npm ci never writes either file; a package that did is refused)
   const after = readRegular(path.join(dir, "package-lock.json"), 32 << 20);
   const pkgAfter = readRegular(path.join(dir, "package.json"), 1 << 20);
   if (!after || sha256hex(after) !== lockSha || !pkgAfter || !pkgAfter.equals(pkgBuf)) fail("package-lock.json or package.json changed during the install: refused");
+  // the host folder holds only the volume's empty mount point; the packages are in the volume
   const nm = path.join(dir, "node_modules");
   let st = null;
   try { st = fs.lstatSync(nm); } catch { st = null; }
-  if (st && !st.isDirectory()) fail("node_modules after the install is not a folder");
-  if (!st) fs.mkdirSync(nm, { mode: 0o755 });
-  const w = walkModules(nm, { bytes: ctx.maxModulesMb << 20, files: MAX_FILES, win: WIN });
-  if (w.err) fail(w.err);
+  if (!st || !st.isDirectory() || fs.readdirSync(nm).length) fail("node_modules in the install folder is not the volume's empty mount point: refused");
   for (const e of fs.readdirSync(dir)) if (!INSTALL_FILES.includes(e)) fail(`the install wrote ${esc(e.slice(0, 60))} next to node_modules: refused`);
-  return { dir, lockBuf: lb, lockSha, entries: lk.entries, files: w.files, bytes: w.bytes };
+  let w;
+  try { w = await walkInVolume(ctx, vol, n); } catch (e) { fs.rmSync(dir, { recursive: true, force: true }); dropVolume(ctx, vol); throw e; }
+  if (w.err) fail(w.err);
+  return { dir, vol, lockBuf: lb, lockSha, entries: lk.entries, files: w.files, bytes: w.bytes };
 }
 // blobIn: a regular file of <tree-ish> or null when it is not there (a symlink or submodule at that path stops the run)
 function blobIn(repo, ref, p) {
@@ -1064,7 +1140,7 @@ async function installAfterImport(ctx, changed, wsDir) {
         const nd = newDirectProblem(ctx.basePkgJson ? ctx.basePkgJson.direct : null, pk.direct, ctx.brief.deps);
         if (nd) stop(nd);
         const from = ctx.inst ? ctx.inst.lockBuf : null;
-        if (ctx.inst) { fs.rmSync(ctx.inst.dir, { recursive: true, force: true }); ctx.inst = null; } // Q5: never reused
+        if (ctx.inst) { fs.rmSync(ctx.inst.dir, { recursive: true, force: true }); dropVolume(ctx, ctx.inst.vol); ctx.inst = null; } // Q5: never reused
         ctx.inst = await npmInstall(ctx, finalPkg, from, true);
       }
       const lockNow = ctx.inst.lockBuf;
@@ -1170,7 +1246,7 @@ async function testStep(ctx, changed, finalPkg) {
   const t0 = Date.now();
   let r;
   try {
-    r = await toolStep(ctx, "test", "test", [{ src: work, dst: "/work", ro: false }, { src: path.join(ctx.inst.dir, "node_modules"), dst: "/work/node_modules", ro: true }],
+    r = await toolStep(ctx, "test", "test", [{ src: work, dst: "/work", ro: false }, { vol: ctx.inst.vol, dst: "/work/node_modules", ro: true }],
       { HOME: "/home/agent", PATH: TOOL_PATH, CI: "true", NODE_ENV: "test", NPM_CONFIG_OFFLINE: "true", NPM_CONFIG_YES: "false", NPM_CONFIG_UPDATE_NOTIFIER: "false", NPM_CONFIG_FUND: "false", NPM_CONFIG_AUDIT: "false" },
       cmd, { limit: ctx.testTimeout, log, watch });
   } catch (e) { ctx.metrics.tests = "fail"; throw e; } finally { fs.rmSync(work, { recursive: true, force: true }); } // X4: never imported or committed
@@ -1647,6 +1723,7 @@ exec "$RUNNER_NODE" "$RUNNER_LEAK" "$RUNNER_REPO" "$RUNNER_RANGE" --branch "$RUN
     ACTIVE = null; // from here to the exit nothing waits, so a signal can't land between the metrics and the lock
     ctx.metrics.ended = now();
     writeMetrics(ctx, wsDir);
+    dropVolumes(ctx);
     releaseLock(ctx);
     if (!keep && ctx.runDir) fs.rmSync(ctx.runDir, { recursive: true, force: true });
     if (last) say(last);
@@ -1680,6 +1757,7 @@ function onSignal(sig) {
   ctx.stopping = true;
   const failed = STEPS.includes(ctx.step) ? ctx.step : "preflight";
   try { if (ctx.container) docker(["rm", "-f", ctx.container], { soft: true, timeout: 60_000 }); } catch { /* the next preflight removes it */ }
+  try { dropVolumes(ctx); } catch { /* the next preflight removes them */ }
   revokeAll(ctx).catch(() => {}).finally(() => {
     if (ctx.metrics.result !== "pass") ctx.metrics.failed_step = failed;
     ctx.metrics.ended = now();
@@ -1834,8 +1912,8 @@ async function setup(o) {
       "--tmpfs", "/tmp", "--tmpfs", "/run", "--pids-limit", "64", "--memory", "128m", "--network", "bridge", img]);
     docker(["network", "connect", net, px]);
   }
-  const filters = { egress: filterHash("egress"), npm: filterHash("npm") };
-  if (!filters.egress || !filters.npm) stop("a proxy's filter file can't be read");
+  const filters = { egress: filterHash("egress"), npm: filterHash("npm"), install: filterHash("install") };
+  if (!filters.egress || !filters.npm || !filters.install) stop("a proxy's filter file or the install Dockerfile can't be read");
   const recFile = path.join(tok.dir, "engine.json");
   const tmp = `${recFile}.${randomBytes(4).toString("hex")}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify({ image, proxyImage, network, proxy, installImage, npmProxyImage, npmNetwork, npmProxy, filters }, null, 2)}\n`, { flag: "wx", mode: 0o600 });

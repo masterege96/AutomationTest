@@ -44,6 +44,22 @@ if (a0 === "network" && a1 === "inspect") {
   if (argv[2] !== "--format" && !fs.existsSync(path.join(D, "net-" + name))) process.exit(1); // setup: not made yet
   out(mode === "network-open" || (mode === "npm-network-open" && name === "gate-runner-npm-net") ? "false" : "true"); process.exit(0);
 }
+// volumes (6d Q6): a folder D/vol/<name> with its owner pid in D/vol/<name>.pid; GATE_TEST_DOCKER=volume-fail refuses create
+const VD = path.join(D, "vol");
+const volDir = (n) => path.join(VD, n);
+if (a0 === "volume" && a1 === "create") {
+  if (mode === "volume-fail") { process.stderr.write("fake docker: no space\n"); process.exit(1); }
+  const name = argv[argv.length - 1], li = argv.indexOf("--label");
+  fs.mkdirSync(volDir(name), { recursive: true });
+  fs.writeFileSync(volDir(name) + ".pid", li > 0 ? argv[li + 1].split("=")[1] : "");
+  out(name); process.exit(0);
+}
+if (a0 === "volume" && a1 === "rm") { const n = argv[argv.length - 1]; fs.rmSync(volDir(n), { recursive: true, force: true }); fs.rmSync(volDir(n) + ".pid", { force: true }); process.exit(0); }
+if (a0 === "volume" && a1 === "ls") {
+  let names = []; try { names = fs.readdirSync(VD).filter((n) => n.endsWith(".pid")); } catch {}
+  for (const f of names) out(f.slice(0, -4) + " " + fs.readFileSync(path.join(VD, f), "utf8"));
+  process.exit(0);
+}
 if (a0 === "network" && a1 === "create") { fs.writeFileSync(path.join(D, "net-" + argv[argv.length - 1]), ""); process.exit(0); }
 if (a0 === "container" && a1 === "inspect" && argv[2] === "--format") { const name = argv[argv.length - 1]; out(mode === "proxy-down" || (mode === "npm-proxy-down" && name === "gate-runner-npm-egress") ? "false" : "true"); process.exit(0); }
 const parse = (av) => {
@@ -51,7 +67,8 @@ const parse = (av) => {
   for (let i = 1; i < av.length; i++) {
     const x = av[i];
     if (x === "--mount") { const o = Object.fromEntries(av[++i].split(",").map((kv) => { const j = kv.indexOf("="); return j < 0 ? [kv, true] : [kv.slice(0, j), kv.slice(j + 1)]; }));
-      c.mounts.push({ Type: o.type, Source: o.source, Destination: o.target, RW: !o.readonly }); }
+      c.mounts.push(o.type === "volume" ? { Type: "volume", Name: o.source, Source: "/var/lib/docker/volumes/" + o.source + "/_data", Destination: o.target, RW: !o.readonly, nocopy: !!o["volume-nocopy"] }
+        : { Type: o.type, Source: o.source, Destination: o.target, RW: !o.readonly }); }
     else if (x === "-e") c.env.push(av[++i]);
     else if (x === "--network") c.net = av[++i];
     else if (x === "--cap-drop") c.capDrop.push(av[++i]);
@@ -74,7 +91,9 @@ if (a0 === "container" && a1 === "inspect") {
   if (mode === "extra-mount") c.mounts.push({ Type: "bind", Source: process.env.HOME, Destination: "/host", RW: true });
   if (mode === "swap-mount") c.mounts.find((m) => m.Destination === "/work").Source = process.env.HOME; // same count, another source
   if (mode === "inspect-env") c.env.push("GH_TOKEN=ghs_x");
-  const kind = c.mounts.some((m) => m.Destination === "/install") ? "install" : c.mounts.some((m) => m.Destination === "/work/node_modules") ? "test" : "engine";
+  const kind = c.mounts.some((m) => m.Destination === "/install") ? "install" : c.mounts.some((m) => m.Destination === "/work/node_modules") ? "test" : c.mounts.some((m) => m.Destination === "/walker") ? "walk" : "engine";
+  if (mode === "volume-as-bind" && kind === "test") { const m = c.mounts.find((x) => x.Destination === "/work/node_modules"); m.Type = "bind"; m.Source = process.env.HOME; delete m.Name; }
+  if (mode === "volume-other" && kind === "test") c.mounts.find((x) => x.Destination === "/work/node_modules").Name = "gate-run-other-nm1";
   if (mode === "tool-extra-mount" && kind !== "engine") c.mounts.push({ Type: "bind", Source: process.env.HOME, Destination: "/host", RW: true });
   if (mode === "tool-net" && kind === "test") c.net = "bridge";
   if (mode === "tool-token" && kind !== "engine") c.mounts.push({ Type: "bind", Source: "/x", Destination: "/run/secrets/claude", RW: false });
@@ -92,11 +111,25 @@ if (a0 === "container" && a1 === "inspect") {
 if (a0 === "start") {
   const id = argv[2];
   const c = parse(JSON.parse(fs.readFileSync(path.join(D, id + ".json"), "utf8")));
-  const src = (d) => (c.mounts.find((m) => m.Destination === d) || {}).Source;
+  const mnt = (d) => c.mounts.find((m) => m.Destination === d) || {};
+  const src = (d) => (mnt(d).Type === "volume" ? volDir(mnt(d).Name) : mnt(d).Source);
+  if (src("/walker")) {
+    // the walk container: the runner's own walker, run here on the volume's folder in place of /nm
+    const t = fs.mkdtempSync(path.join(D, "walker-"));
+    for (const f of fs.readdirSync(src("/walker"))) fs.copyFileSync(path.join(src("/walker"), f), path.join(t, f));
+    const w = path.join(t, "walk.mjs");
+    fs.writeFileSync(w, fs.readFileSync(w, "utf8").replace('walkModules("/nm"', "walkModules(" + JSON.stringify(src("/nm")))); 
+    fs.appendFileSync(process.env.GATE_TEST_LOG, JSON.stringify({ walk: c.cmd, net: c.net, mounts: c.mounts.map((m) => m.Destination + (m.RW ? ":rw" : ":ro")) }) + "\n");
+    if (mode === "walk-garbage") { out("not json"); process.exit(0); }
+    const ch = cp.spawn(process.execPath, [w, ...c.cmd.slice(2)], { stdio: ["ignore", "inherit", "inherit"] });
+    fs.writeFileSync(path.join(D, id + ".pid"), String(ch.pid));
+    ch.on("close", (code, sig) => process.exit(sig ? 137 : code));
+    return;
+  }
   const tool = src("/install") ? process.env.GATE_TEST_NPM : src("/work/node_modules") ? process.env.GATE_TEST_TESTER : "";
   if (tool) {
     const tenv = { PATH: process.env.PATH, GATE_TEST_LOG: process.env.GATE_TEST_LOG, GATE_TEST_PLAN: process.env.GATE_TEST_PLAN || "{}", GATE_TEST_REGISTRY: process.env.GATE_TEST_REGISTRY || "",
-      GATE_TEST_DOCKER_DIR: D, INSTALL: src("/install") || "", WORK: src("/work") || "", NM: src("/work/node_modules") || "", ARGV: JSON.stringify(c.cmd), CENV: JSON.stringify(c.env), NET: c.net,
+      GATE_TEST_DOCKER_DIR: D, INSTALL: src("/install") || "", NMDIR: src("/install/node_modules") || "", WORK: src("/work") || "", NM: src("/work/node_modules") || "", ARGV: JSON.stringify(c.cmd), CENV: JSON.stringify(c.env), NET: c.net,
       MOUNTS: JSON.stringify(c.mounts.map((m) => m.Destination + (m.RW ? ":rw" : ":ro"))) };
     const ch = cp.spawn(process.execPath, [tool], { env: tenv, stdio: ["ignore", "inherit", "inherit"] });
     fs.writeFileSync(path.join(D, id + ".pid"), String(ch.pid));
@@ -151,6 +184,7 @@ process.exit(p.exit ?? 0);
 export const FAKE_NPM = String.raw`
 const fs = require("fs"), path = require("path"), cp = require("child_process"), crypto = require("crypto");
 const I = process.env.INSTALL, argv = JSON.parse(process.env.ARGV), env = JSON.parse(process.env.CENV);
+const NMD = process.env.NMDIR || path.join(I, "node_modules"); // the volume (6d Q6)
 const plan = (JSON.parse(process.env.GATE_TEST_PLAN || "{}").npm) || {};
 let reg = {}; try { reg = JSON.parse(fs.readFileSync(process.env.GATE_TEST_REGISTRY, "utf8")); } catch {}
 const ui = argv.indexOf("--userconfig");
@@ -203,11 +237,11 @@ if (argv[1] === "install") {
 }
 if (argv[1] === "ci") {
   const lock = JSON.parse(fs.readFileSync(path.join(I, "package-lock.json"), "utf8"));
-  const binDir = path.join(I, "node_modules", ".bin");
+  const binDir = path.join(NMD, ".bin");
   for (const [k, e] of Object.entries(lock.packages)) {
     if (!k) continue;
     const n = k.split("node_modules/").pop(), m = (reg[n] || {})[e.version] || {};
-    const d = path.join(I, ...k.split("/"));
+    const d = path.join(NMD, ...k.split("/").slice(1));
     fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(path.join(d, "package.json"), JSON.stringify({ name: n, version: e.version }));
     for (const [f, t] of Object.entries(m.files || {})) { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), t); }
@@ -293,7 +327,7 @@ export interface Rx extends Fx { remote: string; bare: string; wsBare: string; r
 export const INSTALL_IMAGE = "sha256:" + "d".repeat(64);
 const fileHash = (p: string) => createHash("sha256").update(readFileSync(join(ROOT, "scripts", "lib", "engine", p))).digest("hex");
 export const RECORD = () => ({ image: IMAGE, network: "gate-runner-net", proxy: "gate-runner-egress", installImage: INSTALL_IMAGE, npmNetwork: "gate-runner-npm-net", npmProxy: "gate-runner-npm-egress",
-  filters: { egress: fileHash("egress/filter"), npm: fileHash("npm-egress/filter") } });
+  filters: { egress: fileHash("egress/filter"), npm: fileHash("npm-egress/filter"), install: fileHash("install/Dockerfile") } });
 // a fake registry entry: a version published `days` ago
 export const pub = (days: number, o: Record<string, unknown> = {}) => ({ time: new Date(Date.now() - days * 86400_000).toISOString(), license: "MIT", ...o });
 export const REGISTRY_DEFAULT = {
